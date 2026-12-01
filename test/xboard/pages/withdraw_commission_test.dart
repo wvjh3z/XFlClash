@@ -265,8 +265,8 @@ void main() {
         await _setup(tester, service, brand);
         expect(find.text(statusBalance), findsOneWidget);
         expect(find.text(statusCount), findsOneWidget);
+        expect(find.text('重新检测'), findsNothing);
         if (count == null) {
-          expect(find.text('重新检测'), findsOneWidget);
           expect(find.text('0 次 · 未达标'), findsNothing);
         }
         if (count == 9 && balance == 200) {

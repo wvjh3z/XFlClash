@@ -680,7 +680,7 @@ class _GroupTabBar extends StatelessWidget {
                 ]
               : null,
         ),
-        // 竖排（桌面分组栏）：名左 + 节点数徽标右（原型 .vtab .cnt）。横排只显示名。
+        // 桌面分组名独占可用宽度；Android 宽布局沿用已有数量徽标。
         child: vertical
             ? Row(
                 children: [
@@ -696,8 +696,10 @@ class _GroupTabBar extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  _CountBadge(count: g.nodes.length, selected: on),
+                  if (Theme.of(context).platform == TargetPlatform.android) ...[
+                    const SizedBox(width: 8),
+                    _CountBadge(count: g.nodes.length, selected: on),
+                  ],
                 ],
               )
             : XbEmojiText(

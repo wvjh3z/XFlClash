@@ -396,12 +396,9 @@ class _WithdrawCommissionDialogState
         SizedBox(height: 8 + 4 * space),
         Text(_checking ? '正在检测提现条件…' : balance == null || records == null ? '暂时无法核实提现条件。' : _eligible ? '两项条件均已满足。' : '暂未满足提现条件。',
           style: TextStyle(fontSize: 12, color: muted)),
-        if (!_checking && (balance == null || records == null))
-          ...[
-            if (xbIsRecoverableReadError(_balanceError) || xbIsRecoverableReadError(_recordsError))
-              const Text('网络暂时不可用，恢复连接后会重新核对失败项。'),
-            TextButton(onPressed: () => _checkEligibility(), child: const Text('重新检测')),
-          ],
+        if (!_checking && (xbIsRecoverableReadError(_balanceError) ||
+            xbIsRecoverableReadError(_recordsError)))
+          const Text('网络暂时不可用，恢复连接后会重新核对失败项。'),
         const SizedBox(height: 8),
         Text('提现前请先联系在线客服。提交后由人工审核。',
           style: TextStyle(fontSize: 12, color: muted)),

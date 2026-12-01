@@ -78,6 +78,10 @@ void main() {
 
     // 左侧分组栏标志「线路分组」（仅 master-detail 出现）。
     expect(find.text('线路分组'), findsOneWidget);
+    final mobile = ThemeData().platform == TargetPlatform.android;
+    for (final count in ['2', '1']) {
+      expect(find.text(count), mobile ? findsOneWidget : findsNothing);
+    }
 
     // 选中「香港」组的两节点都在，双列并排。
     final aRect = tester.getRect(find.text('港A', findRichText: true));
@@ -92,5 +96,6 @@ void main() {
     // 节点网格在分组栏右侧。
     final railRight = tester.getTopRight(find.text('线路分组')).dx;
     expect(aRect.left, greaterThan(railRight), reason: '节点应在左侧分组栏右侧');
-  });
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.macOS,
+      TargetPlatform.linux, TargetPlatform.android}));
 }
