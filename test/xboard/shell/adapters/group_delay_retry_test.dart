@@ -195,6 +195,7 @@ void main() {
       expect(millis(40), findsOneWidget, reason: step);
     }
     await t.pump(); original('manual group completed');
+    final originalColor = t.widget<Text>(millis(30)).style!.color;
     h.adapter.selectNode(h.ref, 'HK', 'HK1');
     await t.pump(); expect(actions.selection['HK'], 'HK1'); original('selection');
     Future<void> vpn(bool value) async {
@@ -202,6 +203,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 310)); await t.pump();
     }
     await vpn(true); expect(verified, greaterThan(0)); original('VPN connected');
+    expect(t.widget<Text>(millis(30)).style!.color, originalColor);
     expect(find.byTooltip('上次测速，仅供参考'), findsNWidgets(2));
     final reply = Completer<Delay>();
     when(() => core.testDelay(any())).thenAnswer((_) => reply.future);

@@ -381,7 +381,7 @@ class _DelayTextState extends ConsumerState<_DelayText> {
         style: TextStyle(
           fontSize: 13.5,
           fontWeight: FontWeight.w500,
-          color: sample.previous ? scheme.onSurfaceVariant : adapter.delayColor(delay) ?? scheme.onSurfaceVariant,
+          color: adapter.delayColor(delay) ?? scheme.onSurfaceVariant,
           fontFeatures: const [FontFeature.tabularFigures()],
         ),
     );
