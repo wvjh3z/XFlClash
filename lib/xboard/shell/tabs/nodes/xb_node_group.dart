@@ -355,7 +355,8 @@ class _DelayTextState extends ConsumerState<_DelayText> {
     final adapter = widget.adapter;
     final proxyName = widget.proxyName;
     final testUrl = widget.testUrl;
-    final delay = adapter.nodeDelay(ref, proxyName: proxyName, testUrl: testUrl);
+    final sample = adapter.nodeSample(ref, proxyName: proxyName, testUrl: testUrl);
+    final delay = sample.value;
     // 首页多次取最低 / 分组失败重试期间隐藏中间结果，整轮结束后才解除转圈。
     final measuring = ref.watch(xbMeasuringNodesProvider).contains(proxyName) ||
         adapter.nodeTesting(ref, proxyName: proxyName, testUrl: testUrl);
@@ -375,17 +376,16 @@ class _DelayTextState extends ConsumerState<_DelayText> {
         child: Icon(Icons.bolt, size: 18, color: scheme.onSurfaceVariant),
       );
     }
-    return GestureDetector(
-      onTap: _test,
-      child: Text(
+    final label = Text(
         delay > 0 ? '${xbLatencyDisplay(delay)}${widget.compactUnit ? 'ms' : ' ms'}' : '超时',
         style: TextStyle(
           fontSize: 13.5,
           fontWeight: FontWeight.w500,
-          color: adapter.delayColor(delay) ?? scheme.onSurfaceVariant,
+          color: sample.previous ? scheme.onSurfaceVariant : adapter.delayColor(delay) ?? scheme.onSurfaceVariant,
           fontFeatures: const [FontFeature.tabularFigures()],
         ),
-      ),
     );
+    return GestureDetector(onTap: _test, child: sample.previous
+        ? Tooltip(message: '上次测速，仅供参考', child: label) : label);
   }
 }

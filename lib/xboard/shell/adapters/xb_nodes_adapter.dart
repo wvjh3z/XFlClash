@@ -33,21 +33,29 @@ const _kBuiltinProxies = {'DIRECT', 'REJECT', 'GLOBAL', 'PASS', 'COMPATIBLE'};
 
 final _nodesOwnerAliveProvider = Provider<bool Function()>((ref) => () => ref.mounted);
 
-typedef _SampleKey = (String, String?);
-final _verifiedNodeDelays = NotifierProvider<_VerifiedDelays, Map<_SampleKey, int>>(_VerifiedDelays.new);
-class _VerifiedDelays extends Notifier<Map<_SampleKey, int>> {
-  final _values = <_SampleKey, int>{};
+// Presentation history only. Core selection, sorting and the home card never read it.
+typedef _SampleKey = (String, String);
+typedef _RouteSample = ({int value, int epoch});
+final _sampleKey = Provider.autoDispose.family<_SampleKey, (String, String?)>((ref, row) {
+  final target = ref.watch(realSelectedProxyStateProvider(row.$1));
+  final override = target.testUrl?.trim();
+  return (target.proxyName, override != null && override.isNotEmpty
+      ? override : ref.watch(realTestUrlProvider(row.$2)));
+});
+final _verifiedNodeDelays = NotifierProvider<_VerifiedDelays, Map<_SampleKey, _RouteSample>>(_VerifiedDelays.new);
+class _VerifiedDelays extends Notifier<Map<_SampleKey, _RouteSample>> {
+  final _values = <_SampleKey, _RouteSample>{};
   @override
-  Map<_SampleKey, int> build() {
-    ref.watch(verifiedRouteEpochProvider);
+  Map<_SampleKey, _RouteSample> build() {
     ref.watch(authStateProvider);
     ref.watch(currentProfileIdProvider);
     _values.clear();
     return const {};
   }
-  void put(_SampleKey key, int value) {
-    if (_values[key] == value) return;
-    _values[key] = value;
+  void put(_SampleKey key, int value, int epoch) {
+    final sample = (value: value, epoch: epoch);
+    if (_values[key] == sample) return;
+    _values[key] = sample;
     state = UnmodifiableMapView(_values);
   }
 }
@@ -278,10 +286,18 @@ class XbNodesAdapter {
   /// 某节点当前延迟（ms）；null = 未测 / 0 = 测速中 / >0 ms / <0 超时（语义同 FlClash）。
   /// 经本 adapter 收口 `delayProvider`（适配层铁律，Tab 不直接 import FlClash provider）。
   int? nodeDelay(WidgetRef ref, {required String proxyName, String? testUrl}) {
-    if (ref.watch(verifiedRouteEpochProvider) != 0) {
-      return ref.watch(_verifiedNodeDelays.select((map) => map[(proxyName, testUrl)]));
+    return nodeSample(ref, proxyName: proxyName, testUrl: testUrl).value;
+  }
+
+  ({int? value, bool previous}) nodeSample(WidgetRef ref, {required String proxyName, String? testUrl}) {
+    final epoch = ref.watch(verifiedRouteEpochProvider);
+    if (ref.watch(_verifiedNodeDelays.select((map) => map.isNotEmpty))) {
+      final key = ref.watch(_sampleKey((proxyName, testUrl)));
+      final sample = ref.watch(_verifiedNodeDelays.select((map) => map[key]));
+      if (sample != null) return (value: sample.value, previous: sample.epoch != epoch);
     }
-    return ref.watch(delayProvider(proxyName: proxyName, testUrl: testUrl));
+    final fallback = epoch == 0 ? ref.watch(delayProvider(proxyName: proxyName, testUrl: testUrl)) : null;
+    return (value: fallback, previous: false);
   }
 
   bool nodeTesting(WidgetRef ref, {required String proxyName, String? testUrl}) {
@@ -360,7 +376,10 @@ class XbNodesAdapter {
       milliseconds: container.read(appSettingProvider).delayTestTimeout,
     );
     int? best;
-    measuring.start(proxyName);
+    // Home owns its own progress indicator. Do not hide a manual list result
+    // while refreshing the independent home latency.
+    final showRowProgress = !container.read(_verifiedNodeDelays).containsKey((proxyName, testUrl));
+    if (showRowProgress) measuring.start(proxyName);
     try {
       for (var i = 0; i < rounds && current(); i++) {
         Delay? delay;
@@ -397,7 +416,7 @@ class XbNodesAdapter {
     } finally {
       selection.close();
       // A failed write or a disposed page must never skip reference-count release.
-      measuring.finish(proxyName);
+      if (showRowProgress) measuring.finish(proxyName);
       // Disposed owner / changed session may still own the latest ticket.
       if (home.isCurrent(generation) && active != null &&
           (!context.mounted || !active())) {
@@ -520,8 +539,8 @@ class XbNodesAdapter {
       if (!current()) return;
       final target = computeRealSelectedProxyState(p.name,
         groups: container.read(groupsProvider), selectedMap: container.read(selectedMapProvider));
-      final targetUrl = target.testUrl?.isNotEmpty == true
-          ? target.testUrl! : container.read(realTestUrlProvider(testUrl));
+      final targetUrl = target.testUrl?.trim().isNotEmpty == true
+          ? target.testUrl!.trim() : container.read(realTestUrlProvider(testUrl));
       // 整轮（含失败重试）保持测速态，避免 -1 → 转圈 → 延迟的中间跳变。
       measuring.start(p.name);
       try {
@@ -544,8 +563,8 @@ class XbNodesAdapter {
           container.read(delayDataSourceProvider.notifier).setDelay(
             Delay(name: target.proxyName, url: targetUrl, value: -1));
         }
-        if (network != 0 && current()) {
-          container.read(_verifiedNodeDelays.notifier).put((p.name, testUrl), result?.value ?? -1);
+        if (current()) {
+          container.read(_verifiedNodeDelays.notifier).put((target.proxyName, targetUrl), result?.value ?? -1, network);
         }
       } finally {
         measuring.finish(p.name);
@@ -591,10 +610,11 @@ class XbNodesAdapter {
     final alive = c.read(_nodesOwnerAliveProvider);
     final revision = c.read(authStateProvider.notifier).sessionRevision;
     final profile = c.read(currentProfileIdProvider);
+    final key = c.read(_sampleKey((proxyName, testUrl)));
     final result = await testNodeInContainer(c, proxyName: proxyName, type: type, testUrl: testUrl);
-    if (epoch != 0 && alive() && c.read(verifiedRouteEpochProvider) == epoch &&
+    if (alive() && c.read(verifiedRouteEpochProvider) == epoch &&
         c.read(currentProfileIdProvider) == profile && c.read(authStateProvider.notifier).sessionRevision == revision) {
-      c.read(_verifiedNodeDelays.notifier).put((proxyName, testUrl), result?.value ?? -1);
+      c.read(_verifiedNodeDelays.notifier).put(key, result?.value ?? -1, epoch);
     }
     return result;
   }

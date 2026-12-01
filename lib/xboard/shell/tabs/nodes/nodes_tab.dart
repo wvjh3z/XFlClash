@@ -10,7 +10,6 @@ library;
 import 'dart:async';
 import '../../../providers/subscription_sync_status.dart';
 import '../../../providers/xboard_connectivity_provider.dart';
-import '../../../providers/network_recovery_provider.dart';
 
 import 'package:fl_clash/xboard/widgets/xb_emoji_text.dart';
 import 'package:material_ui/material_ui.dart';
@@ -78,7 +77,6 @@ class _NodesTabState extends ConsumerState<NodesTab>
   /// 旧节点保留显示（不清空），写入成功后 profile 重载自动覆盖。
   bool _refreshing = false;
   int _refreshGeneration = 0;
-  int _sampledEpoch = 0;
   Object? _readOwner;
   Timer? _waitTimer;
   Completer<void>? _uiWait;
@@ -416,25 +414,6 @@ class _NodesTabState extends ConsumerState<NodesTab>
     );
     final revision = ref.read(authStateProvider.notifier).sessionRevision;
 
-    final epoch = ref.watch(verifiedRouteEpochProvider);
-    if (epoch > _sampledEpoch && current.nodes.isNotEmpty &&
-        TickerMode.valuesOf(context).enabled && ModalRoute.isCurrentOf(context) != false) {
-      _sampledEpoch = epoch;
-      final target = current.nodes.firstWhere((node) => node.name == current.currentSelected,
-          orElse: () => current.nodes.first);
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        if (!mounted || ref.read(verifiedRouteEpochProvider) != epoch ||
-            ref.read(authStateProvider.notifier).sessionRevision != revision ||
-            !TickerMode.valuesOf(context).enabled || ModalRoute.isCurrentOf(context) == false) {
-          return;
-        }
-        try {
-          await adapter.testNode(ref, proxyName: target.name, type: target.type, testUrl: target.testUrl);
-        } catch (_) {
-          // Leave it unmeasured; never start a group-wide storm on reconnect.
-        }
-      });
-    }
     final nativeMobileGroups = Theme.of(context).platform == TargetPlatform.android;
     return LayoutBuilder(
       builder: (context, constraints) {
