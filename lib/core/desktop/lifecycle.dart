@@ -66,6 +66,7 @@ final class _TransportConnectionWaiter {
   TransportConnected? _connection;
   Object? _error;
   StackTrace? _stackTrace;
+  bool deadlineExpired = false;
 
   _TransportConnectionWaiter(
     Stream<DesktopTransportEvent> events,
@@ -101,6 +102,7 @@ final class _TransportConnectionWaiter {
     );
     _timer = Timer(timeout, () {
       if (!_settled.isCompleted) {
+        deadlineExpired = true;
         _error = TimeoutException(
           'Core transport connection timed out',
           timeout,
@@ -421,6 +423,9 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
         sessionId: sessionId,
         address: _transport.address,
       );
+      if (attempt != null) {
+        attempt.connectionTimedOutDuringLaunch = connectionWaiter.deadlineExpired;
+      }
       attempt?.acquired(lease);
       if (lease.sessionId != sessionId) {
         await releaseLease();

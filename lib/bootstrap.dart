@@ -7,6 +7,7 @@ import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/config/xb_brand_defaults.dart';
 import 'package:fl_clash/xboard/widgets/xb_welcome_dialog.dart';
+import 'package:fl_clash/xboard/services/sentry_bootstrap.dart';
 import 'package:fl_clash/common/launch.dart';
 import 'package:fl_clash/common/migration.dart';
 import 'package:fl_clash/common/tray.dart';
@@ -174,7 +175,7 @@ class Bootstrap {
       autoLaunch?.updateStatus(_container.read(appSettingProvider).autoLaunch),
     );
     if (!_container.read(appSettingProvider).silentLaunch) {
-      unawaited(window?.show());
+      unawaited(window?.show().then((_) => SentryBootstrap.windowsLaunchShown()));
     } else {
       unawaited(window?.hide());
     }

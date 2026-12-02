@@ -204,6 +204,13 @@ class XboardModule {
   static Future<void> bootstrapAsync(ProviderContainer container) async {
     if (_asyncStarted) return; // single-flight
     _asyncStarted = true;
+    if (defaultTargetPlatform == TargetPlatform.windows) {
+      SentryBootstrap.considerWindowsLaunch(
+        silent: container.read(appSettingProvider).silentLaunch,
+        firstGuest: container.read(firstLaunchProvider),
+        authenticated: container.read(authStateProvider) == AuthState.authenticated,
+      );
+    }
     _bootBusy = true;
     final race = _raceController;
     final owner = _bootCancel = CancelToken();

@@ -23,6 +23,7 @@ enum CoreStartupReason {
   sessionMismatch,
   exitedBeforeHandshake,
   handshakeTimeout,
+  connectionTimeoutDuringLaunch,
   ipcHandshakeFailed,
   peerPidMismatch,
   unexpected,
@@ -61,7 +62,18 @@ typedef CoreStartupObserver = void Function(CoreStartupDiagnostic diagnostic);
 /// observer; it has no process control and never receives the original error.
 CoreStartupObserver? desktopCoreStartupObserver;
 
+/// Optional one-shot performance observer; it never controls the Core.
+enum ColdStartPoint { coreStart, ipcReady, launcherResolved, leaseAcquired, peerSeen }
+void Function(ColdStartPoint)? desktopColdStartPoint;
+
 final class CoreStartupAttempt {
+  CoreStartupAttempt() : _point = desktopColdStartPoint {
+    // Only the first attempt belongs to the cold start, never a later restart.
+    desktopColdStartPoint = null;
+    _point?.call(ColdStartPoint.coreStart);
+  }
+  final void Function(ColdStartPoint)? _point;
+  bool connectionTimedOutDuringLaunch = false;
   final _clock = Stopwatch()..start();
   var stage = CoreStartupStage.bindIpc;
   CoreProcessOwner? _owner;
@@ -72,17 +84,20 @@ final class CoreStartupAttempt {
   bool _exitObservationEnded = false;
 
   void ipcReady() {
+    _point?.call(ColdStartPoint.ipcReady);
     _ipcReadyMs = _clock.elapsedMilliseconds;
     stage = CoreStartupStage.resolveLauncher;
   }
 
   void launching(CoreProcessLauncher launcher) {
+    _point?.call(ColdStartPoint.launcherResolved);
     stage = CoreStartupStage.startProcess;
     if (launcher is DirectCoreLauncher) _owner = CoreProcessOwner.direct;
     if (launcher is HelperLauncher) _owner = CoreProcessOwner.helper;
   }
 
   void acquired(CoreProcessLease lease) {
+    _point?.call(ColdStartPoint.leaseAcquired);
     _owner = lease.owner;
     _leaseAcquiredMs = _clock.elapsedMilliseconds;
     if (lease is DirectCoreLease) {
@@ -94,7 +109,10 @@ final class CoreStartupAttempt {
     }
   }
 
-  void peerSeen() => _peerSeenMs ??= _clock.elapsedMilliseconds;
+  void peerSeen() {
+    _point?.call(ColdStartPoint.peerSeen);
+    _peerSeenMs ??= _clock.elapsedMilliseconds;
+  }
 
   void endExitObservation() => _exitObservationEnded = true;
 
@@ -118,7 +136,9 @@ final class CoreStartupAttempt {
           when _exitCode != null && _peerSeenMs == null =>
         CoreStartupReason.exitedBeforeHandshake,
       (CoreStartupStage.handshake, TimeoutException()) =>
-        CoreStartupReason.handshakeTimeout,
+        connectionTimedOutDuringLaunch
+            ? CoreStartupReason.connectionTimeoutDuringLaunch
+            : CoreStartupReason.handshakeTimeout,
       (CoreStartupStage.handshake, _) => CoreStartupReason.ipcHandshakeFailed,
       _ => CoreStartupReason.unexpected,
     };

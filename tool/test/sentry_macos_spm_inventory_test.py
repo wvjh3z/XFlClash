@@ -805,7 +805,10 @@ class SpmInventoryTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 tool.write_text("#!" + sys.executable + "\n" + code + "\n")
                 tool.chmod(0o755)
-                dumper = inventory.ManifestDumper(swift=str(tool), environment={}, timeout=.2)
+                # Only the sleeping fixture tests the deadline. Allow the other
+                # fixtures time to start Python on a busy macOS runner.
+                timeout = 0.2 if timed_out else 10
+                dumper = inventory.ManifestDumper(swift=str(tool), environment={}, timeout=timeout)
                 output = io.StringIO()
                 started = time.monotonic()
                 with mock.patch.object(inventory, "MANIFEST_STDOUT_LIMIT", 256), \
@@ -820,7 +823,7 @@ class SpmInventoryTests(unittest.TestCase):
                 if exit_code is not None:
                     self.assertEqual(row["exit_code"], exit_code)
                 self.assertLessEqual(row["stdout_bytes"], 256)
-                self.assertLess(time.monotonic() - started, 3)
+                self.assertLess(time.monotonic() - started, timeout + 3)
                 self.assertEqual(output.getvalue(), "")
                 self.assertNotIn("private", json.dumps(report))
                 self.assertNotIn(str(self.project), json.dumps(report))

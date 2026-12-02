@@ -13,6 +13,8 @@ import 'package:fl_clash/models/models.dart' show ProxiesTabState, Group, Proxy,
 import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/providers/config.dart' show patchClashConfigProvider;
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/providers/subscription_sync_status.dart';
+import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/nodes_tab.dart';
@@ -226,6 +228,20 @@ void main() {
     expect(find.text('刷新节点', findRichText: true), findsOneWidget);
     expect(find.byKey(const ValueKey('nodes-guest-badge')), findsNothing);
     expect(find.byKey(const ValueKey('nodes-guest-login-gradient')), findsNothing);
+  });
+
+  testWidgets('内核未就绪时显示本机校验状态而非网络故障', (tester) async {
+    await pumpNodes(tester, auth: AuthState.authenticated, extraOverrides: [
+      userProfileProvider.overrideWith((_) async => throw StateError('offline')),
+    ]);
+    final container = ProviderScope.containerOf(tester.element(find.byType(NodesTab)));
+    container.read(subscriptionSyncStatusProvider.notifier).publish(
+      XbSyncOutcome.coreUnavailable,
+      container.read(authStateProvider.notifier).sessionRevision,
+    );
+    await tester.pump();
+    expect(find.text('本机代理内核未就绪'), findsOneWidget);
+    expect(find.text('请检查网络后刷新节点。'), findsNothing);
   });
 
   testWidgets('空列表且资料读取失败不引导购买', (tester) async {

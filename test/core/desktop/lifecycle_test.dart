@@ -586,14 +586,16 @@ void main() {
     await lifecycle.close();
   });
 
-  test(
-    'connection timeout cleans the lease returned by the launcher',
+  for (final slowLaunch in [false, true]) {
+    test(
+    'connection timeout cleans the lease (delayed launch: $slowLaunch)',
     () async {
       final diagnostics = <CoreStartupDiagnostic>[];
       desktopCoreStartupObserver = diagnostics.add;
       addTearDown(() => desktopCoreStartupObserver = null);
       final transport = FakeDesktopCoreTransport();
       final launcher = FakeLauncher(owner: CoreProcessOwner.direct, pid: 42);
+      if (slowLaunch) launcher.startGate = Completer<void>();
       final lifecycle = DesktopCoreLifecycle(
         transportFactory: () => transport,
         launcherResolver: MutableLauncherResolver(launcher),
@@ -609,6 +611,10 @@ void main() {
       final start = lifecycle.start();
       transport.ready();
       await launcher.started;
+      if (slowLaunch) {
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        launcher.startGate!.complete();
+      }
 
       await expectLater(
         start,
@@ -622,12 +628,15 @@ void main() {
       );
       expect(launcher.lease.stopCount, 1);
       final diagnostic = diagnostics.single;
-      expect(diagnostic.reason, CoreStartupReason.handshakeTimeout);
+      expect(diagnostic.reason, slowLaunch
+          ? CoreStartupReason.connectionTimeoutDuringLaunch
+          : CoreStartupReason.handshakeTimeout);
       expect(diagnostic.leaseAcquired, isTrue);
       expect(diagnostic.exitCode, isNull);
       await lifecycle.close();
     },
   );
+  }
 
   test(
     'confirmed exit without disconnect replaces transport before restart',

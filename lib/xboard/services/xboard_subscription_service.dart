@@ -44,6 +44,7 @@ enum XbSyncOutcome {
   subscriptionExpired,
   trafficExhausted,
   authExpired,
+  coreUnavailable,
   failed,
   skipped,
 }
@@ -52,6 +53,18 @@ enum XbSyncOutcome {
 /// 返回已排序去重的 host 串（首发在前 + 地区序替补，R4.2 `subscriptionCandidates()`）；
 /// 空列表 → [EncryptedSubscriptionService] 退回原 URL host 兜底。
 typedef SubscriptionCandidatesProvider = List<String> Function();
+
+final class _ValidationCandidate {
+  const _ValidationCandidate({required this.owner, required this.revision,
+    required this.bytes, required this.winnerHost, required this.vpnActive,
+    required this.recordWinner});
+  final String owner;
+  final int revision;
+  final Uint8List bytes;
+  final String? winnerHost;
+  final bool vpnActive;
+  final void Function(String)? recordWinner;
+}
 
 class XboardSubscriptionService {
   XboardSubscriptionService({
@@ -134,9 +147,29 @@ class XboardSubscriptionService {
   bool _disposed = false;
   CancelToken? _downloadCancel;
   String _stage = 'idle';
+  _ValidationCandidate? _candidate;
+  Timer? _candidateExpiry;
+
+  void _clearCandidate() {
+    _candidateExpiry?.cancel();
+    _candidateExpiry = null;
+    _candidate = null;
+  }
+
+  Future<void> onCoreReady() async {
+    final pending = _inFlight;
+    if (pending != null) await pending.future;
+    final candidate = _candidate;
+    if (candidate == null ||
+        !_isCurrent(candidate.revision) || _inFlight != null) {
+      return;
+    }
+    await _sync(isRetry: true, validation: candidate);
+  }
 
   void dispose() {
     _disposed = true;
+    _clearCandidate();
     _retryGeneration++;
     _retryTimer?.cancel();
     _retryTimer = null;
@@ -179,7 +212,7 @@ class XboardSubscriptionService {
           await _ownsSession(owner, revision) &&
           generation == _retryGeneration &&
           _isCurrent(revision)) {
-        await _sync(isRetry: true);
+        await _sync(isRetry: true, validation: _candidate);
       }
     } catch (_) {
       debugPrint('[Subscription] retry session_check_failed');
@@ -200,16 +233,24 @@ class XboardSubscriptionService {
   String? _cleanupOwnerHash;
 
   /// R7 主同步（single-flight + force 队列，§ A）。
-  Future<XbSyncOutcome> sync({bool force = false}) => _sync(force: force);
+  Future<XbSyncOutcome> sync({bool force = false}) {
+    final candidate = _candidate;
+    if (!force && candidate != null && _isCurrent(candidate.revision)) {
+      return _sync(isRetry: true, validation: candidate);
+    }
+    return _sync(force: force);
+  }
 
   Future<XbSyncOutcome> _sync({
     bool force = false,
     bool isRetry = false,
+    _ValidationCandidate? validation,
   }) async {
     if (_disposed || _loggingOut || _reconciling) {
       return XbSyncOutcome.skipped; // 登出期间不同步（θ-8）。
     }
     final inFlight = _inFlight;
+    if (force) _clearCandidate();
     if (inFlight != null) {
       if (force) _pendingForce = true; // 队列上限 1，多个 force 合并。
       return inFlight.future;
@@ -217,6 +258,7 @@ class XboardSubscriptionService {
     _retryTimer?.cancel();
     _retryTimer = null;
     if (!isRetry) {
+      _clearCandidate();
       _retryGeneration++;
       _retryAttempt = 0;
     }
@@ -235,9 +277,20 @@ class XboardSubscriptionService {
       }
       // 在网络请求前捕获归属，不能在 A 下载完成后才读取已属于 B 的 Token。
       ownerHash = userIdHashFromToken(token);
-      outcome = await _doSync(ownerHash, revision);
+      if (validation != null) {
+        if (!identical(_candidate, validation) || validation.owner != ownerHash ||
+            validation.revision != revision) {
+          if (identical(_candidate, validation)) _clearCandidate();
+          outcome = XbSyncOutcome.skipped;
+        } else {
+          outcome = await _applyCandidate(validation, replay: true);
+        }
+      } else {
+        outcome = await _doSync(ownerHash, revision);
+      }
       if (_pendingForce && await _ownsSession(ownerHash, revision)) {
         _pendingForce = false;
+        _clearCandidate();
         outcome = await _doSync(ownerHash, revision);
       }
     } catch (e, s) {
@@ -266,7 +319,9 @@ class XboardSubscriptionService {
         '[Subscription] sync stage=$_stage result=${outcome.name} '
         'ms=${watch.elapsedMilliseconds} retry=$_retryAttempt',
       );
-      if (outcome == XbSyncOutcome.failed && ownerHash != null) {
+      if ((outcome == XbSyncOutcome.failed ||
+          (outcome == XbSyncOutcome.coreUnavailable && _candidate != null)) &&
+          ownerHash != null) {
         _scheduleRetry(ownerHash, revision);
       }
     }
@@ -321,12 +376,24 @@ class XboardSubscriptionService {
       return _mapFetchFailure(result.failure!);
     }
 
-    // 3. 写 file 型 profile（明文 YAML 字节）+ 维护外挂索引（去重：同用户同 flavor 一个 profile）。
+    return _applyCandidate(_ValidationCandidate(
+      bytes: result.yamlBytes!, winnerHost: _hostOf(result.winnerUrl),
+      vpnActive: vpnActive, recordWinner: recordWinner,
+      owner: ownerHash, revision: revision,
+    ), replay: false);
+  }
+
+  Future<XbSyncOutcome> _applyCandidate(_ValidationCandidate candidate, {required bool replay}) async {
+    final ownerHash = candidate.owner;
+    final revision = candidate.revision;
+    bool current() => _isCurrent(revision) && (!replay || identical(_candidate, candidate));
+    _retryable = false;
+    _transportFailure = false;
     final writeOutcome = await _db.profileMutations.run(
       _flavorId,
       ownerHash,
       () async {
-        if (!await _ownsSession(ownerHash, revision)) {
+        if (!await _ownsSession(ownerHash, revision) || !current()) {
           return XbSyncOutcome.skipped;
         }
         _stage = 'lookup_profile';
@@ -361,8 +428,10 @@ class XboardSubscriptionService {
           final newId = await _port.putFileProfile(
             profileId: existingId,
             recoveryOwner: ProfileRecoveryOwner(_flavorId, ownerHash),
-            yamlBytes: result.yamlBytes!,
+            yamlBytes: candidate.bytes,
             label: '我的套餐',
+            // Once the write starts it owns the mutation lane. A forced refresh
+            // runs after it; only an actual session end may delete this profile.
             isSessionCurrent: () => _isCurrent(revision),
             beforeWrite: (id) async {
               if (!await _ownsSession(ownerHash, revision)) {
@@ -404,17 +473,29 @@ class XboardSubscriptionService {
               where: 'subscription putProfile (validation/persistence)',
             );
           }
-          return XbSyncOutcome.failed;
+          return _retryable ? XbSyncOutcome.coreUnavailable : XbSyncOutcome.failed;
         }
 
         return XbSyncOutcome.ok;
       },
     );
+    if (writeOutcome == XbSyncOutcome.coreUnavailable && current() && !_pendingForce) {
+      if (!replay) {
+        _candidate = candidate;
+        _candidateExpiry = Timer(const Duration(minutes: 2), () {
+          _retryTimer?.cancel();
+          _retryGeneration++;
+          _clearCandidate();
+        });
+      }
+    } else if (identical(_candidate, candidate)) {
+      _clearCandidate();
+    }
     if (writeOutcome != XbSyncOutcome.ok) return writeOutcome;
 
     // 4. 回馈命中 host（接线层可更新竞速 current sub；纯通知，失败无害）。
-    final host = _hostOf(result.winnerUrl);
-    if (host != null && vpnActive == _vpnActive()) recordWinner?.call(host);
+    final host = candidate.winnerHost;
+    if (host != null && candidate.vpnActive == _vpnActive()) candidate.recordWinner?.call(host);
     _stage = 'complete';
 
     return XbSyncOutcome.ok;

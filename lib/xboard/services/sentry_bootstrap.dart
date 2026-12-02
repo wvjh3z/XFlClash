@@ -7,7 +7,7 @@
 /// v0.9.1 在 main 的早期监测初始化前设置底座 handler；bootstrap.attach 不再覆盖它。
 /// [rechainFlutterError] 保留为 initProvider 就绪时的幂等兜底，不重复包裹 SDK handler。
 ///
-/// **当前配置**：sendDefaultPii=false + tracesSampleRate=0；事件、面包屑和标签
+/// **当前配置**：sendDefaultPii=false；仅 Windows 手动冷启动采样例外，其他 trace 默认关闭。事件、面包屑和标签
 /// 保留原始诊断内容，不安装自定义脱敏回调。`dsn==null`（dev / 用户 opt-out）全 no-op。
 ///
 /// **DD-23 8 类 tag**：bootstrap.stage / envelope_source / decryption_failure / endpoint.current /
@@ -16,6 +16,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math';
 
 import 'package:fl_clash/core/desktop/startup_diagnostic.dart';
 import 'package:flutter/foundation.dart'
@@ -31,6 +32,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'core_startup_report_budget.dart';
 import 'sentry_native_storage.dart';
 import 'sentry_process_tags.dart';
+import 'windows_startup_sample.dart';
 
 /// Sentry tag key（DD-23 8 类）。
 class SentryTagKeys {
@@ -216,6 +218,10 @@ class SentryBootstrap {
   static SentryBootstrapRuntime _runtime = const _SdkRuntime();
   static const _coreStartupBudgetKey = 'xb_sentry_core_start_budget_v1';
   static CoreStartupReportBudget _coreStartupBudget = _newCoreStartupBudget();
+  static const _startupOp = 'app.start.windows';
+  static final _startupPerformanceBudget = _newCoreStartupBudget('xb_win_start_perf_v1');
+  static WindowsStartupSample? _sample;
+  static bool _consideredLaunch = false;
   static Future<void> _pending = Future.value();
   static Future<void>? _applicationStartup;
   static _StartupPreferenceRead? _initialPreferenceRead;
@@ -344,6 +350,26 @@ class SentryBootstrap {
         }
         options.sendDefaultPii = configuration.sendDefaultPii;
         options.tracesSampleRate = configuration.tracesSampleRate;
+        if (_tags['xb.platform'] == 'windows') {
+          options.tracesSampler = (context) =>
+              context.transactionContext.operation == _startupOp ? 1.0 : 0.0;
+          options.beforeSendTransaction = (transaction, _) {
+            if (!_enabled || transaction.transaction != 'windows.cold_start') return null;
+            final trace = transaction.contexts.trace;
+            transaction.contexts = Contexts()..trace = trace;
+            transaction.tags = {
+              if (transaction.tags?['startup.scene'] case final String scene)
+                'startup.scene': scene,
+            };
+            transaction.user = null;
+            transaction.request = null;
+            transaction.breadcrumbs = null;
+            // The numeric summary is already on contexts.trace.data.
+            // ignore: deprecated_member_use
+            transaction.extra = null;
+            return transaction;
+          };
+        }
         options.attachScreenshot = false;
         // Keep the existing automatic collection scope explicit.
         // ignore: experimental_member_use
@@ -377,6 +403,8 @@ class SentryBootstrap {
 
   static Future<void> _stop() async {
     _enabled = false;
+    _sample?.cancel();
+    _sample = null;
     desktopCoreStartupObserver = null;
     if (identical(FlutterError.onError, _wrapper) && _wrapper != null) {
       FlutterError.onError = _chainedHandler;
@@ -439,16 +467,53 @@ class SentryBootstrap {
     );
   }
 
-  static CoreStartupReportBudget _newCoreStartupBudget() =>
+  static CoreStartupReportBudget _newCoreStartupBudget([String key = _coreStartupBudgetKey]) =>
       CoreStartupReportBudget(
         read: () async => (await SharedPreferences.getInstance()).getString(
-          _coreStartupBudgetKey,
+          key,
         ),
         write: (value) async => (await SharedPreferences.getInstance()).setString(
-          _coreStartupBudgetKey,
+          key,
           value,
         ),
       );
+
+  static void considerWindowsLaunch({
+    required bool silent,
+    required bool firstGuest,
+    required bool authenticated,
+  }) {
+    if (_consideredLaunch || _tags['xb.platform'] != 'windows') return;
+    _consideredLaunch = true;
+    if (silent || !_enabled ||
+        !supportsDesktopCoreStartup(_configuration?.environment, 'windows') ||
+        Random().nextDouble() >= 0.05) {
+      return;
+    }
+    final scene = authenticated ? 'authenticated' : firstGuest ? 'first_guest' : 'guest';
+    final started = DateTime.now().toUtc();
+    final sample = WindowsStartupSample((fields) {
+      _bestEffort(() async {
+        final owner = _sample;
+        if (owner == null || !_enabled ||
+            !await _startupPerformanceBudget.reserve('startup') ||
+            !_enabled || !identical(owner, _sample)) {
+          return;
+        }
+        final transaction = Sentry.startTransaction('windows.cold_start', _startupOp,
+            startTimestamp: started, bindToScope: false);
+        transaction.setTag('startup.scene', scene);
+        for (final entry in fields.entries) {
+          transaction.setData(entry.key, entry.value);
+        }
+        await transaction.finish();
+      });
+    });
+    _sample = sample;
+    sample.start();
+  }
+
+  static void windowsLaunchShown() => _sample?.shown();
 
   @visibleForTesting
   static bool supportsDesktopCoreStartup(
@@ -692,6 +757,9 @@ class SentryBootstrap {
 
   /// 测试重置。
   static void resetForTest() {
+    _sample?.cancel();
+    _sample = null;
+    _consideredLaunch = false;
     if (_wrapper != null && identical(FlutterError.onError, _wrapper)) {
       FlutterError.onError = _chainedHandler;
     }

@@ -9,6 +9,11 @@
 
 ## 按底座版本查阅
 
+### v0.9.3 · [Actions #190](https://github.com/wvjh3z/XFlClash/actions/runs/46722237714) 品牌 B build 45
+
+`d297e24b` 的 macOS Intel 在符号工具自检中失败：`sentry_macos_spm_inventory_test.py` 用 Python 子进程模拟 Swift manifest 错误退出（预期退出码 7），实际先被测试设置的 0.2 秒时限判为超时。同一用例在本机 Linux 单独运行通过；没有证据确定 runner 当时的具体延迟来源。Android、两种 Windows 和两种 Linux 成功，macOS ARM 作业取消。工作区修复：非超时样例使用 10 秒，故意休眠的超时负控仍使用 0.2 秒；耗时断言允许各自时限加 3 秒清理余量，生产策略不变。Linux 受控验证：对子进程额外延迟 0.5 秒，旧版三个非超时样例均失败，修订后四种结果及脱敏断言均通过；无延迟时也通过。正式 macOS 作业待复验。
+
+
 | 底座版本 | 经验记录 | 适用范围 |
 | --- | --- | --- |
 | v0.8.93 | [完整历史复盘](v0.8.93.md) | 历史事件及跨平台教训；不是当前工具链指南 |

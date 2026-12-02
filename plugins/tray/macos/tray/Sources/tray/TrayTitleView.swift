@@ -6,7 +6,18 @@ final class TrayTitleView: NSView {
     private static let font = NSFont.systemFont(ofSize: 8.75)
     private static let lineHeight: CGFloat = 9
 
-    private var lines: [NSAttributedString] = [] {
+    private struct MeasuredLine {
+        let text: NSAttributedString
+        let width: CGFloat
+
+        init(_ string: String, attributes: [NSAttributedString.Key: Any]) {
+            let text = NSAttributedString(string: string, attributes: attributes)
+            self.text = text
+            width = text.size().width
+        }
+    }
+
+    private var lines: [MeasuredLine] = [] {
         didSet { needsDisplay = true }
     }
 
@@ -31,10 +42,13 @@ final class TrayTitleView: NSView {
 
         lines = title.isEmpty
             ? []
-            : title.components(separatedBy: "\n").map {
-                NSAttributedString(string: $0, attributes: attributes)
+            : title.components(separatedBy: "\n").enumerated().map { index, string in
+                if lines.indices.contains(index), lines[index].text.string == string {
+                    return lines[index]
+                }
+                return MeasuredLine(string, attributes: attributes)
             }
-        let textWidth = lines.map { ceil($0.size().width) }.max() ?? 0
+        let textWidth = ceil(lines.map(\.width).max() ?? 0)
         titleWidth = max(TrayTitleView.width, textWidth)
         isHidden = title.isEmpty
 
@@ -57,8 +71,8 @@ final class TrayTitleView: NSView {
         var baseline = ((bounds.height - blockHeight) / 2 + capHeight) * scale
         baseline = baseline.rounded() / scale
         for line in lines {
-            let width = line.size().width
-            line.draw(
+            let width = line.width
+            line.text.draw(
                 with: NSRect(x: bounds.width - width, y: baseline, width: width, height: 0),
                 options: []
             )

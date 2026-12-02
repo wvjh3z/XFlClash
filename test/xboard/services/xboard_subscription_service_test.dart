@@ -512,10 +512,12 @@ void main() {
           ],
         );
         port.writeError = const ProfileValidationUnavailable('core not ready');
-        expect(await s.sync(), XbSyncOutcome.failed);
+        expect(await s.sync(), XbSyncOutcome.coreUnavailable);
         port.writeError = null;
         s.recoverPending();
         await Future<void>.delayed(const Duration(milliseconds: 100));
+        verify(() => service.getSubscribeUrl()).called(1);
+        expect(adapter.hits, hasLength(1));
         expect(port.fileCalls, 2);
         expect((await db.allRows()).length, 1);
         await Future<void>.delayed(const Duration(milliseconds: 40));
@@ -534,13 +536,36 @@ void main() {
           ],
         );
         port.writeError = const ProfileValidationUnavailable('core not ready');
-        expect(await s.sync(), XbSyncOutcome.failed);
+        expect(await s.sync(), XbSyncOutcome.coreUnavailable);
         await Future<void>.delayed(const Duration(milliseconds: 160));
         s.recoverPending();
         await Future<void>.delayed(const Duration(milliseconds: 40));
         expect(port.fileCalls, 3);
+        when(() => service.getSubscribeUrl()).thenThrow(StateError('offline'));
+        port.writeError = null;
+        await s.onCoreReady();
+        expect(port.fileCalls, 4);
+        expect(port.profiles, hasLength(1));
+        verify(() => service.getSubscribeUrl()).called(1);
       },
     );
+    test('$brand manual refresh drops the old candidate even if the new download fails', () async {
+      var offline = false;
+      final adapter = _StubAdapter((options) async {
+        if (offline) throw DioException(requestOptions: options);
+        return _plain(cipher);
+      });
+      final sync = sut(encWith(adapter), flavorId: brand);
+      port.writeError = const ProfileValidationUnavailable('core not ready');
+      expect(await sync.sync(), XbSyncOutcome.coreUnavailable);
+      port.writeError = null;
+      offline = true;
+      expect(await sync.sync(force: true), XbSyncOutcome.failed);
+      await sync.onCoreReady();
+      expect(port.profiles, isEmpty);
+      expect(port.fileCalls, 1);
+      expect(adapter.hits.length, 2);
+    });
     test('$brand validation retry cannot cross session or disposal', () async {
       var revision = 1;
       final s = sut(
@@ -550,7 +575,7 @@ void main() {
         retryDelays: const [Duration(milliseconds: 10)],
       );
       port.writeError = const ProfileValidationUnavailable('core not ready');
-      expect(await s.sync(), XbSyncOutcome.failed);
+      expect(await s.sync(), XbSyncOutcome.coreUnavailable);
       revision++;
       s.recoverPending();
       await Future<void>.delayed(const Duration(milliseconds: 40));
@@ -567,7 +592,7 @@ void main() {
           retryDelays: const [Duration(seconds: 60)],
         );
         port.writeError = const ProfileValidationUnavailable('core not ready');
-        expect(await s.sync(), XbSyncOutcome.failed);
+        expect(await s.sync(), XbSyncOutcome.coreUnavailable);
         if (end == 'dispose') {
           s.dispose();
         } else {

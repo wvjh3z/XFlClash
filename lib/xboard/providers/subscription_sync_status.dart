@@ -5,7 +5,7 @@ import '../models/xb_domain_subscription.dart';
 
 typedef SubscriptionSyncStatus = ({int revision, XbSyncOutcome outcome});
 
-enum NodeReadPhase { idle, loading, failed }
+enum NodeReadPhase { idle, loading, failed, coreUnavailable }
 final nodeReadPhaseProvider = NotifierProvider<NodeReadPhaseNotifier, NodeReadPhase>(NodeReadPhaseNotifier.new);
 class NodeReadPhaseNotifier extends Notifier<NodeReadPhase> {
   @override
@@ -29,6 +29,10 @@ class SubscriptionSyncStatusNotifier extends Notifier<SubscriptionSyncStatus?> {
 
   void publish(XbSyncOutcome outcome, int revision) {
     if (ref.read(authStateProvider.notifier).sessionRevision != revision) return;
+    if (outcome == XbSyncOutcome.coreUnavailable) {
+      ref.read(nodeReadPhaseProvider.notifier).set(NodeReadPhase.coreUnavailable);
+      return;
+    }
     ref.read(nodeReadPhaseProvider.notifier).set(outcome == XbSyncOutcome.failed ? NodeReadPhase.failed : NodeReadPhase.idle);
     if (outcome == XbSyncOutcome.failed || outcome == XbSyncOutcome.skipped) return;
     completion++;

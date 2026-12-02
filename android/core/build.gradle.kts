@@ -1,5 +1,6 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
@@ -74,6 +75,9 @@ abstract class GomobileBind : DefaultTask() {
     @get:Inject
     abstract val execOperations: ExecOperations
 
+    @get:Inject
+    abstract val fileSystemOperations: FileSystemOperations
+
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val sources: ConfigurableFileCollection
@@ -140,8 +144,9 @@ abstract class GomobileBind : DefaultTask() {
             commandLine(go, "list", "-f", "{{.DefaultGODEBUG}}", "./cmd/core")
             standardOutput = godebug
         }
+        val bindDirectory = if ("android/arm64" in targets.get()) prepareArm64Module(go) else moduleDirectory.get().asFile
         execOperations.exec {
-            workingDir(moduleDirectory)
+            workingDir(bindDirectory)
             environment("PATH", path)
             environment("ANDROID_HOME", sdkDirectory.get().asFile.path)
             environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.path)
@@ -176,6 +181,52 @@ abstract class GomobileBind : DefaultTask() {
                 }
             }
         }
+    }
+
+    private fun prepareArm64Module(go: String): File {
+        val core = moduleDirectory.get().asFile
+        val location = ByteArrayOutputStream()
+        execOperations.exec {
+            workingDir(core)
+            commandLine(go, "list", "-find", "-f", "{{.Dir}}", "golang.org/x/sys/cpu")
+            standardOutput = location
+        }
+        val sys = File(location.toString().trim()).parentFile
+        val source = "cpu/cpu_linux_arm64.go"
+        val bytes = sys.resolve(source).readBytes()
+        // Pin the input: review this workaround rather than applying it blindly after an x/sys update.
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        check(digest == "1f0f5c5f113cf222529b724855e636312388dc5f2bac1d4b71620422ea9baf4a") {
+            "Review Android ARM64 CPU detection: unexpected $source in golang.org/x/sys"
+        }
+        val privateSys = temporaryDir.resolve("android-sys")
+        fileSystemOperations.sync {
+            from(sys) { exclude(source) }
+            into(privateSys)
+        }
+        // A kernel version alone does not guarantee EL0 can read ID_AA64ISAR0_EL1.
+        // Only the failed-HWCAP path changes; reuse upstream's /proc/cpuinfo fallback.
+        val patched = bytes.toString(Charsets.UTF_8).replace(
+            "if linuxKernelCanEmulateCPUID() {\n\t\t\treadARM64Registers()\n\t\t} else {\n\t\t\treadLinuxProcCPUInfo()\n\t\t}",
+            "readLinuxProcCPUInfo()",
+        )
+        check("readARM64Registers()\n" !in patched) { "Android CPU probe was not replaced" }
+        privateSys.resolve(source).writeText(patched)
+
+        // gomobile propagates local go.mod replacements to its generated JNI module.
+        // Keep both the checkout and shared module cache immutable during concurrent builds.
+        val privateCore = temporaryDir.resolve("android-core")
+        fileSystemOperations.sync {
+            from(core) { exclude("Clash.Meta/**") }
+            into(privateCore)
+        }
+        execOperations.exec {
+            workingDir(privateCore)
+            commandLine(go, "mod", "edit",
+                "-replace=github.com/metacubex/mihomo=${core.resolve("Clash.Meta").absolutePath}",
+                "-replace=golang.org/x/sys=${privateSys.absolutePath}")
+        }
+        return privateCore
     }
 
     private fun ByteArray.replaceUtf8Constant(old: String, new: String): ByteArray {

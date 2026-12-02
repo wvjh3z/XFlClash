@@ -16,7 +16,10 @@
 /// - bootstrapReady / firstLaunch：✅ UI 可 watch
 library;
 
+import 'dart:async';
 import 'subscription_sync_status.dart';
+import '../../providers/providers.dart' show coreStatusProvider;
+import '../../enum/enum.dart' show CoreStatus;
 
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart'
     show AppUpdateModel, TokenStorage, XBoardSDK;
@@ -209,6 +212,11 @@ XboardSubscriptionService subscriptionService(Ref ref) {
         ref.read(injectedRaceControllerProvider)?.subscriptionCandidates() ??
         const <String>[],
   );
+  ref.listen(coreStatusProvider, (previous, next) {
+    if (next == CoreStatus.connected && previous != next) {
+      unawaited(service.onCoreReady());
+    }
+  });
   ref.onDispose(service.dispose);
   return service;
 }

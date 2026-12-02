@@ -226,6 +226,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
     }
     if (mounted && outcome != XbSyncOutcome.ok) {
       final msg = switch (outcome) {
+        XbSyncOutcome.coreUnavailable => '本机代理内核未就绪，暂时无法校验线路',
         XbSyncOutcome.subscriptionExpired => '套餐已过期，请前往续费 / 购买',
         XbSyncOutcome.trafficExhausted => '本周期流量已用尽，请重置流量或更改套餐',
         XbSyncOutcome.noSubscription => '当前套餐无可用线路，请购买套餐',
@@ -378,6 +379,13 @@ class _NodesTabState extends ConsumerState<NodesTab>
     // 无节点时保留空态，刷新状态由顶部按钮表达。
     if (view.isEmpty) {
       final phase = ref.watch(nodeReadPhaseProvider);
+      if (phase == NodeReadPhase.coreUnavailable) {
+        return _emptyShell(const XbEmptyState(
+          icon: Icons.hourglass_empty,
+          title: '本机代理内核未就绪',
+          description: '已下载线路配置。若线路未自动出现，请刷新节点。',
+        ));
+      }
       if (phase != NodeReadPhase.idle || ref.watch(interfaceUnavailableProvider) ||
           profile.hasError || profile.isLoading) {
         final loading = phase == NodeReadPhase.loading || (phase != NodeReadPhase.failed && profile.isLoading);
