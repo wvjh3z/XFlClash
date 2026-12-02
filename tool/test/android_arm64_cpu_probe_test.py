@@ -13,6 +13,44 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class Arm64CpuProbeTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0,
+                         "read-only module cache requires an unprivileged POSIX user")
+    def test_private_module_copy_is_writable_and_repeatable(self):
+        build = (ROOT / "android/core/build.gradle.kts").read_text()
+        start = build.index('        fileSystemOperations.sync {', build.index('val privateSys ='))
+        copy = build[start:build.index('\n        }', start) + len('\n        }')]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "cache"
+            for name in ("cpu/input.go", "plan9/nested/asm_plan9_386.s"):
+                path = source / name
+                path.parent.mkdir(parents=True)
+                path.write_text("fixture\n")
+                path.chmod(0o400)
+            for path in source.rglob("*"):
+                if path.is_dir():
+                    path.chmod(0o500)
+            source.chmod(0o500)
+            (root / "settings.gradle.kts").write_text('rootProject.name = "copy-fixture"\n')
+            (root / "build.gradle.kts").write_text('''
+abstract class CopyModule : DefaultTask() {
+    @get:Inject abstract val fileSystemOperations: FileSystemOperations
+    @TaskAction fun copyModule() {
+        val sys = project.file("cache")
+        val privateSys = project.file("copy")
+        val source = "cpu/cpu_linux_arm64.go"
+''' + copy + '''
+    }
+}
+tasks.register<CopyModule>("copyModule")
+''')
+            for _ in range(2):
+                subprocess.run(["gradle", "--offline", "-q", "copyModule"], cwd=root, check=True)
+                (root / "copy/cpu/cpu_linux_arm64.go").write_text("patch\n")
+                (root / "copy/plan9/nested/asm_plan9_386.s").write_text("replace\n")
+            self.assertEqual((source / "plan9/nested/asm_plan9_386.s").read_text(), "fixture\n")
+            self.assertFalse(os.access(source / "cpu", os.W_OK))
+
     def test_actual_jni_library_omits_unsafe_probe(self):
         go = shutil.which("go")
         gradle = shutil.which("gradle")

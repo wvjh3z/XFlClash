@@ -199,9 +199,12 @@ abstract class GomobileBind : DefaultTask() {
         check(digest == "1f0f5c5f113cf222529b724855e636312388dc5f2bac1d4b71620422ea9baf4a") {
             "Review Android ARM64 CPU detection: unexpected $source in golang.org/x/sys"
         }
-        val privateSys = temporaryDir.resolve("android-sys")
+        // Do not reuse a partial copy left read-only by older Gradle runs.
+        val privateSys = temporaryDir.resolve("android-sys-writable")
         fileSystemOperations.sync {
             from(sys) { exclude(source) }
+            dirPermissions { unix("rwx------") }
+            filePermissions { unix("rw-------") }
             into(privateSys)
         }
         // A kernel version alone does not guarantee EL0 can read ID_AA64ISAR0_EL1.

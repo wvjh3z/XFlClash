@@ -42,13 +42,17 @@ class SymbolError(RuntimeError):
     pass
 
 
-def run_cli(cli: str, arguments: list[str]) -> str:
+CLI_PROCESSING_WAIT_SECONDS = 300
+
+
+def run_cli(cli: str, arguments: list[str], *, retry_late_processing: bool = False) -> str:
     # No token on the command line; never relay verbose diagnostics, response
     # bodies, configuration, or absolute paths into public CI output.
     upload = arguments[:2] == ["debug-files", "upload"]
     deadline = time.monotonic() + 900
     for attempt in range(3 if upload else 1):
-        remaining = deadline - time.monotonic()
+        started = time.monotonic()
+        remaining = deadline - started
         if remaining <= 0:
             raise UploadError("cli_timeout", phase="upload")
         result = subprocess.run(
@@ -60,9 +64,15 @@ def run_cli(cli: str, arguments: list[str]) -> str:
             break
         failure = cli_failure(result.returncode, result.stdout, result.stderr)
         # The staged companions and explicit ID filter are unchanged. Retry
-        # only classified transient transport/5xx errors, within the original
-        # total CLI budget. Auth, invalid input and unknown failures stay fatal.
-        if failure.category not in {"transport_error", "server_error"} or attempt == 2:
+        # Linux x64 #194: the CLI returned a generic processing failure after
+        # its wait window. Elapsed time is not proof of success. Allow one new
+        # receipt for exactly these files; the normal GET confirmation still follows.
+        retryable = failure.category in {"transport_error", "server_error"}
+        if (retry_late_processing and failure.category == "symbol_processing_failed"
+                and time.monotonic() - started >= CLI_PROCESSING_WAIT_SECONDS):
+            retryable = True
+            retry_late_processing = False
+        if not retryable or attempt == 2:
             failure.diagnostic["attempts"] = attempt + 1
             raise failure
         delay = (2, 5)[attempt]
@@ -852,7 +862,7 @@ def main(argv: list[str] | None = None) -> int:
                 upload_arguments = [
                     "debug-files", "upload", "--org", "ka-chiu-lee",
                     "--project", PROJECTS[args.flavor], "--no-sources",
-                    "--no-zips", "--wait-for", "300",
+                    "--no-zips", "--wait-for", str(CLI_PROCESSING_WAIT_SECONDS),
                 ]
                 # CLI 2.58.4 compares --require-all IDs with newly uploaded
                 # files, so already processed files incorrectly fail a retry.
@@ -866,7 +876,10 @@ def main(argv: list[str] | None = None) -> int:
                 upload_arguments.append(str(stage))
                 upload_started = time.monotonic()
                 try:
-                    output = run_cli(cli, upload_arguments)
+                    if args.platform == "linux" and dart_architectures == {"x64"}:
+                        output = run_cli(cli, upload_arguments, retry_late_processing=True)
+                    else:
+                        output = run_cli(cli, upload_arguments)
                 except UploadError as error:
                     evidence["upload"] = error.diagnostic
                     # Only a processing-stage failure may be reconciled by GET.

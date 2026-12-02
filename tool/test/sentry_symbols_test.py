@@ -426,6 +426,29 @@ class CliMetadataTest(unittest.TestCase):
         self.assertTrue(all(c.args == run.call_args.args for c in run.call_args_list))
         self.assertTrue(all(0 < c.kwargs['timeout'] <= 900 for c in run.call_args_list))
 
+    def test_linux_long_processing_failure_requires_a_new_cli_receipt(self):
+        failed = subprocess.CompletedProcess([], 1, '', 'some symbols did not process correctly')
+        done = subprocess.CompletedProcess([], 0, '> File processing complete:', '')
+        for seconds, responses, success in [(302.5, [failed, done], True),
+                                            (302.5, [failed, failed], False),
+                                            (2, [failed], False)]:
+            clock = [0.0]
+            def invoke(*args, **kwargs):
+                clock[0] += seconds
+                return responses.pop(0)
+            with self.subTest(seconds=seconds, success=success), \
+                 mock.patch.object(symbols.subprocess, 'run', side_effect=invoke) as run, \
+                 mock.patch.object(symbols.time, 'monotonic', side_effect=lambda: clock[0]), \
+                 mock.patch.object(symbols.time, 'sleep'):
+                args = ['debug-files', 'upload', '--wait-for', '300', '--id', DEBUG_ID, '/stage']
+                if success:
+                    self.assertIn('File processing complete', symbols.run_cli('cli', args, retry_late_processing=True))
+                else:
+                    with self.assertRaises(symbols.UploadError):
+                        symbols.run_cli('cli', args, retry_late_processing=True)
+                self.assertFalse(responses)
+                self.assertTrue(all(c.args == run.call_args.args for c in run.call_args_list))
+
     def test_upload_permanent_errors_never_retry(self):
         for error in ['HTTP status: 401', 'HTTP status: 403', 'invalid debug', 'unclassified', 'HTTP status: 429']:
             with self.subTest(error=error), \
@@ -532,7 +555,7 @@ class NativeElfSymbolsTest(unittest.TestCase):
     def write_manifest(self):
         (self.native / "manifest.json").write_text(json.dumps(self.manifest))
 
-    def cli(self, executable, arguments):
+    def cli(self, executable, arguments, *, retry_late_processing=False):
         self.calls.append(arguments)
         if arguments == ["--version"]:
             return "sentry-cli 2.58.4\n"

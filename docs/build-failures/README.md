@@ -9,6 +9,13 @@
 
 ## 按底座版本查阅
 
+### v0.9.3 · [Actions #194](https://github.com/wvjh3z/XFlClash/actions/runs/46941359641) 品牌 B build 45
+
+`6ae83f9b` attempt 1 总状态 cancelled，但有两个独立失败。Android `:core:bindCore` 把 x/sys 复制到 `build/core/tmp/bindCore/android-sys` 时写 `plan9/asm_plan9_386.s` 遇到 Permission denied；这是 DAISHU-2N 私有构建副本的准备阶段。应对照只读模块源和普通用户目标目录权限，不改共享 module cache。Linux AMD64 已完成打包和原生符号准备，但符号证据 JSON 记录 `upload.phase=upload`、`symbol_processing_failed`、退出码 1、一次 302.5 秒；未标明失败文件，不据耗时判为超时。Windows AMD64、Linux ARM64、macOS AMD64 成功；另两项 ARM64（Windows、macOS）及编号回写取消。本次工作区修复如下，正式构建未重跑。
+
+- Android：Gradle Sync 将只读源目录模式带入目标，普通用户向目标子目录复制时收到 Permission denied。新任务副本设置目录 0700、文件 0600，使用新的临时目录名避开旧任务残留；不改共享 Go 模块。指定主机非 root + 只读源负控复现，修订后连续两次同步、目标写入与源权限核对通过；另以真实 Android ARM64 gomobile/JNI 夹具验证符号正负控。
+- Linux AMD64：事后使用 #194 本批库存逐项 GET，18/18 的 debug ID、格式、架构和 features 匹配。不能回推失败当时状态，也不能仅凭用时称为超时。修订只在 Linux x64 的通用 processing failure 单次 CLI 用时达 300 秒时追加至多一次相同命令重试，沿用 900 秒总预算及总尝试上限；不将该错误直接转为 GET 放行。继续失败仍阻断，重试成功走原有完成回执和逐项确认门禁。受控验证覆盖晚失败再成功、连续失败、早失败、缺失服务端库存、认证及权限失败；未上传真实符号。
+
 ### v0.9.3 · [Actions #190](https://github.com/wvjh3z/XFlClash/actions/runs/46722237714) 品牌 B build 45
 
 `d297e24b` 的 macOS Intel 在符号工具自检中失败：`sentry_macos_spm_inventory_test.py` 用 Python 子进程模拟 Swift manifest 错误退出（预期退出码 7），实际先被测试设置的 0.2 秒时限判为超时。同一用例在本机 Linux 单独运行通过；没有证据确定 runner 当时的具体延迟来源。Android、两种 Windows 和两种 Linux 成功，macOS ARM 作业取消。工作区修复：非超时样例使用 10 秒，故意休眠的超时负控仍使用 0.2 秒；耗时断言允许各自时限加 3 秒清理余量，生产策略不变。Linux 受控验证：对子进程额外延迟 0.5 秒，旧版三个非超时样例均失败，修订后四种结果及脱敏断言均通过；无延迟时也通过。正式 macOS 作业待复验。
