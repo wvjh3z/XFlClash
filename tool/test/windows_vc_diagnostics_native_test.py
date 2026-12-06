@@ -6,7 +6,9 @@ This supplements, rather than replaces, the complete maker/ISCC preflight.
 from pathlib import Path
 import argparse
 import json
+import os
 import subprocess
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 HARNESS = r'''
@@ -45,7 +47,6 @@ end;
 procedure TestClassification;
 var
   MessageText: String;
-  NeedsRestart: Boolean;
 begin
   XbVcHasReport := False;
   XbVcHasRedist := False;
@@ -80,11 +81,20 @@ begin
   AssertDiagnostic(Pos(CustomMessage('XbVcPrepare'), MessageText) > 0, 'local preparation error classified');
   XbVcLocalFailureCode := 0;
   XbVcStopCode := 1;
-  NeedsRestart := False;
-  MessageText := XbPrepareVCRuntime(NeedsRestart);
-  AssertDiagnostic((MessageText <> '') and (XbVcStopCode = 1) and not NeedsRestart,
-    'cached failure still blocks without reboot');
-  AssertDiagnostic(XbVcPage = nil, 'cached failure does not execute checker');
+  XbVcChecked := True;
+  XbFinishVCRuntime;
+  AssertDiagnostic((XbVcStopCode = 1) and (XbVcPage = nil), 'finalizer cannot run twice');
+  XbVcReportedCode := 3010;
+  XbVcKind := 'reboot';
+  XbVcRedistCode := 3010;
+  AssertDiagnostic(XbVcConfirmedRestart(3010), 'confirmed reboot');
+  XbVcRedistCode := 1641;
+  AssertDiagnostic(XbVcConfirmedRestart(3010), 'initiated reboot normalized');
+  XbVcCaptureError := True;
+  AssertDiagnostic(not XbVcConfirmedRestart(3010), 'incomplete capture rejects reboot');
+  XbVcCaptureError := False;
+  XbVcKind := 'checker';
+  AssertDiagnostic(not XbVcConfirmedRestart(3010), 'checker code collision rejects reboot');
   XbVcStopCode := 0;
 end;
 
@@ -124,6 +134,237 @@ begin
   end;
 end;
 '''
+
+
+def click_fixture_retry(pid_file, process):
+    """Click only the Retry button in the synthetic installer's own modal."""
+    import ctypes
+    from ctypes import wintypes as w
+    ui = ctypes.windll.user32
+    callback = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    ui.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
+    ui.EnumWindows.argtypes = [callback, w.LPARAM]
+    ui.EnumChildWindows.argtypes = [w.HWND, callback, w.LPARAM]
+    ui.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+    ui.SendMessageTimeoutW.argtypes = [w.HWND, w.UINT, w.WPARAM, ctypes.c_void_p,
+                                        w.UINT, w.UINT, ctypes.POINTER(ctypes.c_size_t)]
+    deadline = time.monotonic() + 60
+    observed = set()
+    while time.monotonic() < deadline and process.poll() is None:
+        if pid_file.is_file() and pid_file.stat().st_size:
+            expected = int(pid_file.read_text())
+            clicked = []
+
+            @callback
+            def child(hwnd, _):
+                text = ctypes.create_unicode_buffer(128)
+                result = ctypes.c_size_t()
+                ui.SendMessageTimeoutW(hwnd, 0xD, len(text), text, 2, 200, ctypes.byref(result))
+                caption = text.value.replace('&', '').strip()
+                if caption and len(caption) <= 25:
+                    observed.add(caption)
+                if caption in ('Retry', '重试', '重试(R)'):
+                    clicked.append(bool(ui.PostMessageW(hwnd, 0xF5, 0, 0)))
+                    return False
+                return True
+
+            @callback
+            def window(hwnd, _):
+                owner = w.DWORD()
+                ui.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+                if owner.value == expected:
+                    ui.EnumChildWindows(hwnd, child, 0)
+                return not clicked
+
+            ui.EnumWindows(window, 0)
+            if any(clicked):
+                return
+        time.sleep(0.1)
+    raise RuntimeError(f'Owned fixture retry unavailable: pid file={pid_file.exists()}, controls={sorted(observed)}')
+
+
+def test_finish_flow(iscc, output, header, source):
+    """Exercise the real wizard events with a synthetic redist result and no system changes."""
+    template = (ROOT / 'windows/packaging/exe/inno_setup.iss').read_text(encoding='utf-8-sig')
+    events = template[template.index('function RunProxyCleanup'):template.index('function InitializeUninstall')]
+    events = events.replace('{{EXECUTABLE_NAME}}', 'client.exe')
+    events = events.replace('procedure CurPageChanged(', 'procedure ProductionPageChanged(')
+    # Run the actual page handler and inspect the radio buttons *before* the
+    # fixture selects Later as a safety interlock. Never exercise a real reboot.
+    events += r'''
+function FixtureProcessId: LongWord;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+procedure CurPageChanged(CurPageID: Integer);
+var
+  Good: Boolean;
+begin
+  ProductionPageChanged(CurPageID);
+  Log('Fixture page ' + IntToStr(CurPageID));
+  if WizardSilent then exit;
+  if (CurPageID = wpReady) and (GetEnv('XB_VC_FIXTURE_CODE') = '1618') then
+    SaveStringToFile(ExtractFileDir(GetEnv('XB_VC_FIXTURE_LOG')) + '\retry-pid',
+      IntToStr(FixtureProcessId), False);
+  if CurPageID = wpFinished then begin
+    if XbVcPendingRestart then
+      Good := WizardForm.YesRadio.Visible and WizardForm.NoRadio.Visible and
+        WizardForm.NoRadio.Checked and not WizardForm.YesRadio.Checked and not WizardForm.RunList.Visible
+    else Good := XbCanStartApp and WizardForm.RunList.Visible;
+    SaveStringToFile(ExpandConstant('{app}\finish-choice'), IntToStr(Ord(Good)), False);
+    if WizardForm.NoRadio.Visible then WizardForm.NoRadio.Checked := True;
+  end;
+  if ((CurPageID = wpWelcome) or (CurPageID = wpSelectDir) or
+      (CurPageID = wpReady) or (CurPageID = wpFinished)) then
+    PostMessage(WizardForm.NextButton.Handle, $00F5, 0, 0);
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := (CurPageID <> wpFinished) or WizardSilent or not XbVcPendingRestart or
+    (WizardForm.NoRadio.Checked and not WizardForm.YesRadio.Checked);
+end;
+'''
+    fixture = output / 'finish'
+    fixture.mkdir()
+    (fixture / 'xb_vc_runtime.ps1').write_text(r'''
+param($ConfigPath, $PayloadPath, $LogPath)
+$ErrorActionPreference = 'Stop'
+$dir = Split-Path -Parent $env:XB_VC_FIXTURE_LOG
+if (!(Test-Path "$dir\installed\client.exe") -or !(Test-Path "$dir\installed\app.lnk")) { exit 77 }
+$alreadyChecked = Test-Path $env:XB_VC_FIXTURE_LOG
+Add-Content $env:XB_VC_FIXTURE_LOG 'checked'
+$exitCode = [int]$env:XB_VC_FIXTURE_CODE
+if ($exitCode -eq 1618) {
+    if ($alreadyChecked) { exit 0 }
+    [Console]::Out.WriteLine('XBVC_KIND=redist-exit')
+    [Console]::Out.WriteLine('XBVC_REDIST_EXIT=1618')
+    [Console]::Out.WriteLine('XBVC_RESULT=1618')
+}
+if ($exitCode -eq 3010 -or $exitCode -eq 1641) {
+    [Console]::Out.WriteLine('XBVC_KIND=reboot')
+    [Console]::Out.WriteLine("XBVC_REDIST_EXIT=$exitCode")
+    [Console]::Out.WriteLine('XBVC_RESULT=3010')
+    exit 3010
+}
+exit $exitCode
+''', encoding='utf-8-sig')
+    for name in ('xb_vc_runtime.json', 'xb_vc_redist.x64.exe'):
+        (fixture / name).write_text('fixture')
+    compiler = Path(os.environ['SystemRoot']) / 'Microsoft.NET/Framework/v4.0.30319/csc.exe'
+    policy_test = fixture / 'policy-test.exe'
+    subprocess.run([compiler, '/nologo', '/platform:anycpu', '/main:InstallerProxyPolicyTest',
+                    f'/out:{policy_test}', ROOT / 'tool/windows/InstallerProxyCleanup.cs',
+                    ROOT / 'tool/test/InstallerProxyPolicyTest.cs'], check=True)
+    subprocess.run([policy_test], check=True, timeout=15)
+    # Keep the production Inno extraction, arguments and capture/stop/clear
+    # sequence. Substitute only the destructive operations and WinINet mutation.
+    helper = fixture / 'cleanup.cs'
+    helper.write_text(r'''using System; using System.IO; class Helper {
+      static int Main(string[] args) {
+        if (args.Length != 3 || !File.Exists(args[1])) return 1;
+        if (args[0] == "capture") File.WriteAllText(args[2], args[1]);
+        else if (args[0] != "clear" || File.ReadAllText(args[2]) != args[1]) return 2;
+        File.AppendAllText(Path.Combine(Path.GetDirectoryName(
+            Environment.GetEnvironmentVariable("XB_VC_FIXTURE_LOG")), "order"), args[0] + ";");
+        return 0;
+      }
+    }''')
+    subprocess.run([compiler, '/nologo', f'/out:{fixture / "xb_proxy_cleanup.exe"}', helper], check=True)
+    for version in ('old', 'new'):
+        program = fixture / f'{version}.cs'
+        program.write_text('using System; using System.IO; class Client { static void Main() { '
+                           'File.AppendAllText(Path.Combine(Path.GetDirectoryName('
+                           'Environment.GetEnvironmentVariable("XB_VC_FIXTURE_LOG")), "launches"), '
+                           f'"{version}"); }} }}')
+        subprocess.run([compiler, '/nologo', f'/out:{fixture / (version + ".exe")}', program], check=True)
+    entries = r'''
+[Files]
+Source: "xb_proxy_cleanup.exe"; Flags: dontcopy
+Source: "new.exe"; DestDir: "{app}"; DestName: "client.exe"; Flags: ignoreversion; AfterInstall: RecordCopy
+Source: "xb_vc_runtime.ps1"; Flags: dontcopy
+Source: "xb_vc_redist.x64.exe"; Flags: dontcopy
+Source: "xb_vc_runtime.json"; Flags: dontcopy
+[Icons]
+Name: "{app}\app"; Filename: "{app}\client.exe"
+'''
+    launch_entry = template.split('[Run]\n')[1].replace('{{EXECUTABLE_NAME}}', 'client.exe')
+    launch_entry = launch_entry.replace('{{DISPLAY_NAME}}', 'fixture')
+    launch_entry = launch_entry.replace("{% if PRIVILEGES_REQUIRED == 'admin' %}runascurrentuser{% endif %}", '')
+    # Wait for the harmless marker so result assertions do not race the process.
+    assert ' nowait postinstall' in launch_entry
+    entries += '[Run]\n' + launch_entry.replace(' nowait postinstall', ' waituntilterminated postinstall')
+    stubs = r'''
+procedure RecordCopy;
+begin
+  SaveStringToFile(ExpandConstant('{app}\copies'), 'x', True);
+end;
+procedure FixtureMark(Value: String);
+begin
+  SaveStringToFile(ExtractFileDir(GetEnv('XB_VC_FIXTURE_LOG')) + '\order', Value + ';', True);
+end;
+procedure UnregisterHelperService; begin FixtureMark('unregister'); end;
+procedure KillProcesses; begin FixtureMark('stop'); end;
+'''
+    source = source.replace('procedure XbFinishVCRuntime;', stubs + '\nprocedure XbFinishVCRuntime;')
+    old_clear = template[template.index('procedure ClearStaleProxy;'):template.index('function PointsIntoApp')]
+    script = fixture / 'finish.iss'
+    script.write_text(header.replace('CreateAppDir=no', 'CreateAppDir=yes\nDisableProgramGroupPage=yes\nDirExistsWarning=no') +
+                      entries + source + old_clear.replace('{{EXECUTABLE_NAME}}', 'client.exe') +
+                      events, encoding='utf-8-sig')
+    subprocess.run([iscc, str(script)], cwd=fixture, check=True)
+    cases = []
+    for code, expected in [(0, 0), (3010, 3010), (1641, 3010), (1, 4000)]:
+        case = fixture / str(code)
+        case.mkdir()
+        installed = case / 'installed'
+        installed.mkdir()
+        if code != 0:
+            (installed / 'client.exe').write_bytes((fixture / 'old.exe').read_bytes())
+            (installed / 'clientCore.exe').touch()
+        log = case / 'calls.txt'
+        run = subprocess.run([fixture / 'diagnostic-harness.exe', '/VERYSILENT', '/NORESTART',
+                              '/SUPPRESSMSGBOXES', '/SP-', f'/DIR={installed}'], timeout=90,
+                             env={**os.environ, 'XB_VC_FIXTURE_LOG': str(log), 'XB_VC_FIXTURE_CODE': str(code)})
+        ok = (run.returncode == expected and log.exists() and
+              log.read_text().splitlines() == ['checked'] and
+              (installed / 'copies').read_bytes() == b'x' and not (case / 'launches').exists()
+              and (case / 'order').read_text() == ('unregister;stop;' if code == 0 else 'capture;unregister;stop;clear;'))
+        cases.append({'checker': code, 'expected': expected, 'exit': run.returncode, 'passed': ok})
+    for language, code in [('english', 3010), ('chineseSimplified', 3010), ('english', 1618)]:
+        case = fixture / (language + str(code))
+        case.mkdir()
+        installed = case / 'installed'
+        installed.mkdir()
+        (installed / 'client.exe').write_bytes((fixture / 'old.exe').read_bytes())
+        (installed / 'clientCore.exe').touch()
+        log = case / 'calls.txt'
+        installer_log = case / 'fixture-setup.log'
+        try:
+            run = subprocess.Popen([fixture / 'diagnostic-harness.exe', '/SP-', f'/LANG={language}',
+                                    f'/DIR={installed}', f'/LOG={installer_log}'],
+                                   env={**os.environ, 'XB_VC_FIXTURE_LOG': str(log), 'XB_VC_FIXTURE_CODE': str(code)})
+            try:
+                if code == 1618:
+                    click_fixture_retry(case / 'retry-pid', run)
+                run.wait(timeout=90)
+            finally:
+                if run.poll() is None:
+                    subprocess.run(['taskkill', '/PID', str(run.pid), '/T', '/F'], timeout=15)
+        except (subprocess.TimeoutExpired, RuntimeError):
+            if installer_log.exists():
+                lines = installer_log.read_text(encoding='utf-8-sig', errors='replace').splitlines()
+                print('\n'.join(line for line in lines if any(marker in line for marker in
+                    ('Fixture page', 'prerequisite result', 'Retry/Cancel', 'Message box', 'runtime installer'))), flush=True)
+            raise
+        retry = code == 1618
+        launches = case / 'launches'
+        ok = (run.returncode == 0 and (installed / 'finish-choice').read_bytes() == b'1'
+              and log.read_text().splitlines() == ['checked'] * (2 if retry else 1)
+              and (installed / 'copies').read_bytes() == b'x'
+              and (case / 'order').read_text() == 'capture;unregister;stop;clear;'
+              and (launches.read_text() if launches.exists() else '') == ('new' if retry else ''))
+        cases.append({'language': language, 'mode': 'retry' if retry else 'restart-later',
+                      'exit': run.returncode, 'passed': ok})
+    return cases
 
 
 def main():
@@ -183,6 +424,9 @@ def main():
                 break
     report['passed'] = (result.returncode == 0 and len(report['cases']) == 4
                         and all(case['exit'] == 0 for case in report['cases']))
+    if report['passed']:
+        report['finish_cases'] = test_finish_flow(args.iscc, args.output.resolve(), header, source)
+        report['passed'] = all(case['passed'] for case in report['finish_cases'])
     (args.output / 'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(report))
     return 0 if report['passed'] else 1

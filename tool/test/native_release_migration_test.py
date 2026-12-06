@@ -42,7 +42,7 @@ class NativeInputTests(unittest.TestCase):
         with self.assertRaises(UnicodeDecodeError):
             original(ROOT/'windows/packaging/exe/vc_runtime.iss', encoding='cp1252')
         names = ['test_arm_flutter_source_ref_and_macos_pods_follow_pinned_baseline',
-                 'test_installer_checks_runtime_before_owned_cleanup',
+                 'test_installer_finishes_runtime_after_owned_cleanup',
                  'test_formal_entries_have_no_deleted_native_build_commands']
         with mock.patch.object(Path, 'read_text', cp1252_default):
             result = unittest.TestResult()
@@ -113,13 +113,13 @@ class NativeInputTests(unittest.TestCase):
         for mode in ('Debug','Release'):
             self.assertIn(f'Pods-Runner.{mode.lower()}.xcconfig',(ROOT/f'macos/Flutter/Flutter-{mode}.xcconfig').read_text(encoding='utf-8'))
 
-    def test_installer_checks_runtime_before_owned_cleanup(self):
+    def test_installer_finishes_runtime_after_owned_cleanup(self):
         template=(ROOT/'windows/packaging/exe/inno_setup.iss').read_text(encoding='utf-8')
         include=(ROOT/'windows/packaging/exe/vc_runtime.iss').read_text(encoding='utf-8')
         self.assertEqual((template+include).count('function PrepareToInstall('),1)
-        entry=template.split('function PrepareToInstall(',1)[1].split('procedure CurStepChanged',1)[0]
-        self.assertLess(entry.index('XbPrepareVCRuntime'),entry.index('UnregisterHelperService'))
-        self.assertLess(entry.index('if Result <>'),entry.index('UnregisterHelperService'))
+        entry=template.split('function PrepareToInstall(',1)[1].split('function NeedRestart',1)[0]
+        self.assertNotIn('XbFinishVCRuntime',entry)
+        self.assertIn('XbFinishVCRuntime;',template.split('function NeedRestart',1)[1])
         self.assertIn('CurUninstallStepChanged',template)
 
     def test_real_hook_regression_is_on_formal_path_after_dependencies(self):

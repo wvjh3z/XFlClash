@@ -169,7 +169,7 @@ function Invoke-XbRedist([string]$Path, [string]$Action, [string]$Log) {
     try {
         if (!$process.WaitForExit(600000)) {
             # Do not kill Windows Installer halfway through a system update.
-            # Stop this app installation and tell the user to wait/retry.
+            # Do not launch the app or retry the redist while this child may still be running.
             Write-XbRuntimeLog 'result=timeout; child not terminated'
             $script:XbRuntimeResultKind = 'redist-timeout'
             return 4004
@@ -210,7 +210,7 @@ function Install-XbRuntime($Config, [string]$Payload, [string]$Log) {
     if (@($registered | Where-Object { $_ -eq $bundled }).Count -gt 0) { $action = '/repair' }
     Write-XbRuntimeLog "decision=$action"
     $code = Invoke-XbRedist $Payload $action $Log
-    # Never silently continue before reboot, even if the registry already changed.
+    # Setup can finish copying the app, but must not launch it before reboot.
     if ($code -eq 3010 -or $code -eq 1641) {
         $script:XbRuntimeResultKind = 'reboot'
         return 3010

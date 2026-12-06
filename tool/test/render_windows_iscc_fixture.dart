@@ -103,6 +103,8 @@ Future<void> main(List<String> args) async {
         final payload = File('build/windows-prerequisites/vc_redist.x64.exe');
         payload.parent.createSync(recursive: true);
         payload.writeAsStringSync('preflight payload only');
+        File('${payload.parent.path}/xb_proxy_cleanup.exe')
+            .writeAsStringSync('preflight cleanup helper only');
         final policy =
             jsonDecode(File('tool/windows/vc_runtime.json').readAsStringSync())
                 as Map;

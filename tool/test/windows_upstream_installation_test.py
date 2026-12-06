@@ -13,18 +13,18 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def body(source, name):
-    match = re.search(r'(?:function|procedure)\s+' + name + r'\b[^\n]*\nbegin\n(.*?)\nend;', source, re.S)
+    match = re.search(r'(?:function|procedure)\s+' + name + r'\b[^\n]*\n(?:var\n[^;]+;\n)?begin\n(.*?)\nend;', source, re.S)
     assert match, name
     return re.sub(r'//[^\n]*\n\s*', '', match[1].strip())
 
 
 def check_order(source):
-    assert body(source, 'PrepareToInstall') == """Result := XbPrepareVCRuntime(NeedsRestart);
-  if Result <> '' then exit;
+    assert body(source, 'PrepareToInstall') == """Captured := RunProxyCleanup('capture');
   UnregisterHelperService;
   KillProcesses;
+  if Captured then RunProxyCleanup('clear');
   Result := '';"""
-    assert body(source, 'CurStepChanged') == 'if CurStep = ssPostInstall then\n    ClearStaleProxy;'
+    assert body(source, 'CurStepChanged') == 'if CurStep = ssPostInstall then XbFinishVCRuntime;'
     assert body(source, 'InitializeUninstall') == 'UnregisterHelperService;\n  KillProcesses;\n  ClearStaleProxy;\n  Result := True;'
     for retired in ('RunOwnedInstallationPhase', 'XbFinalizeInstall', 'BeforeInstall:', 'DeinitializeSetup', 'stop_brand_installation.ps1'):
         assert retired not in source, retired
@@ -35,9 +35,10 @@ class InstallerTests(unittest.TestCase):
         source = (ROOT / 'windows/packaging/exe/inno_setup.iss').read_text(encoding='utf-8')
         check_order(source)
         for old, new in [
+            ("  if Captured then RunProxyCleanup('clear');", "  ClearStaleProxy;"),
             ('  UnregisterHelperService;\n  KillProcesses;', '  KillProcesses;\n  UnregisterHelperService;'),
             ('ssPostInstall', 'ssInstall'),
-            ("  if Result <> '' then exit;", ''),
+            ("  Captured := RunProxyCleanup('capture');", ''),
             ('  ClearStaleProxy;', ''),
         ]:
             with self.subTest(mutation=old), self.assertRaises(AssertionError):

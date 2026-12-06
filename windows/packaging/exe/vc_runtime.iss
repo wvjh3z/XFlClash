@@ -15,11 +15,16 @@ Source: "{#XbRuntimeTools}vc_runtime.ps1"; DestName: "xb_vc_runtime.ps1"; Flags:
 Source: "{#XbRoot}build\windows-prerequisites\vc_runtime.json"; DestName: "xb_vc_runtime.json"; Flags: dontcopy
 
 [CustomMessages]
+chineseSimplified.XbVcIncomplete=客户端文件已安装，运行环境尚未就绪
+english.XbVcIncomplete=Application files installed; runtime not ready
+chineseSimplified.XbVcFinishFailed=请先解决运行库问题，再运行安装程序修复。可点击“复制诊断信息”查看详情。
+english.XbVcFinishFailed=Resolve the runtime issue before running Setup to repair the installation. Select Copy diagnostics for details.
+
 chineseSimplified.XbVcTitle=检查必要组件
-chineseSimplified.XbVcDescription=安装前检查运行环境。
+chineseSimplified.XbVcDescription=客户端文件已安装，正在配置运行环境。
 chineseSimplified.XbVcProgress=正在检查或安装 Microsoft Visual C++ 运行库，请稍候……
-chineseSimplified.XbVcFailed=必要组件尚未就绪（代码 %1）。客户端尚未安装或更新。%n%2%n%4%n如提示需要重启，请保存工作后手动重启电脑，再重新运行此安装程序；重启后仍出现此提示，请提供诊断日志（如已生成）：%3 及同前缀的 .wrapper.txt / .stdout.txt / .stderr.txt / .diagnostic.txt 文件
-chineseSimplified.XbVcReboot=运行库更新需要重启。请保存工作，手动重启电脑后重新运行此安装程序。
+chineseSimplified.XbVcFailed=必要组件尚未就绪（代码 %1）。客户端文件已安装，但暂时无法启动。%n%2%n%4%n诊断日志（如已生成）：%3 及同前缀的 .wrapper.txt / .stdout.txt / .stderr.txt / .diagnostic.txt 文件
+chineseSimplified.XbVcReboot=运行库已安装，重启电脑后即可使用客户端，无需重新安装。
 chineseSimplified.XbVcBusy=系统正在安装其他程序，请等待完成后重试。
 chineseSimplified.XbVcTimeout=运行库安装超过等待时间，可能仍在后台继续。请等待系统安装完成后重试，不要同时重复安装。
 chineseSimplified.XbVcDamaged=系统中较新的运行库文件不完整。请在“应用和功能”中修复 Microsoft Visual C++ 运行库后重试。
@@ -47,11 +52,11 @@ chineseSimplified.XbVcStagePayload=校验内置运行库文件
 chineseSimplified.XbVcStageLaunch=启动 VC++ 运行库安装程序
 chineseSimplified.XbVcStageWait=等待 VC++ 运行库安装程序
 chineseSimplified.XbVcStageVerify=安装后复核运行库
-english.XbVcTitle=Checking prerequisites
-english.XbVcDescription=Check the runtime requirements before installation.
+english.XbVcTitle=Finishing setup
+english.XbVcDescription=Application files are installed. Checking runtime requirements.
 english.XbVcProgress=Checking or installing Microsoft Visual C++ Runtime. Please wait...
-english.XbVcFailed=Prerequisites are not ready (code %1). The app has not been installed or updated.%n%2%n%4%nIf a restart is requested, save your work, restart Windows manually, then run this installer again. If this message appears again after the restart, provide the diagnostic logs (if generated): %3 and matching .wrapper.txt / .stdout.txt / .stderr.txt / .diagnostic.txt files
-english.XbVcReboot=The runtime update requires a restart. Save your work, restart Windows manually, then run this installer again.
+english.XbVcFailed=Prerequisites are not ready (code %1). Application files are installed, but the app is not ready to start.%n%2%n%4%nDiagnostic logs (if available): %3 and matching .wrapper.txt / .stdout.txt / .stderr.txt / .diagnostic.txt files
+english.XbVcReboot=The runtime is installed. Restart Windows to use the app. You do not need to run Setup again.
 english.XbVcBusy=Another installation is in progress. Wait for it to finish and retry.
 english.XbVcTimeout=The runtime installer exceeded the wait limit and may still be running. Wait for Windows installation to finish before retrying.
 english.XbVcDamaged=A newer system runtime has missing or outdated files. Repair Microsoft Visual C++ Runtime in Apps and Features, then retry.
@@ -84,6 +89,7 @@ english.XbVcStageVerify=Verify installed runtime
 var
   XbVcPage: TOutputProgressWizardPage;
   XbVcStopCode: Integer;
+  XbVcChecked, XbVcPendingRestart, XbVcExtracted: Boolean;
   XbVcLogPath: String;
   XbVcStage, XbVcKind, XbVcHost, XbVcErrorText: String;
   XbVcLaunchStatus, XbVcPowerShellPath, XbVcWorkingDir: String;
@@ -331,7 +337,14 @@ begin
   Result := FmtMessage(CustomMessage('XbVcFailed'), [IntToStr(Code), Hint, LogPath, Detail]);
 end;
 
-function XbPrepareVCRuntime(var NeedsRestart: Boolean): String;
+function XbVcConfirmedRestart(Code: Integer): Boolean;
+begin
+  Result := (Code = 3010) and not XbVcCaptureError and XbVcHasReport and
+    (XbVcReportedCode = Code) and (XbVcKind = 'reboot') and XbVcHasRedist and
+    ((XbVcRedistCode = 3010) or (XbVcRedistCode = 1641));
+end;
+
+function XbCheckVCRuntime: String;
 var
   Code: Integer;
   LogPath, Params, PowerShellPath: String;
@@ -345,16 +358,13 @@ begin
       GetDateTimeString('yyyymmdd-hhnnss', '-', ':') + '-' +
       ExtractFileName(RemoveBackslashUnlessRoot(ExpandConstant('{tmp}'))) + '.log';
   LogPath := XbVcLogPath;
-  if XbVcStopCode <> 0 then begin
-    Result := XbVcError(XbVcStopCode, LogPath);
-    exit;
-  end;
   if XbVcPage = nil then
     XbVcPage := CreateOutputProgressPage(CustomMessage('XbVcTitle'), CustomMessage('XbVcDescription'));
   XbVcPage.SetText(CustomMessage('XbVcProgress'), '');
   XbVcPage.Show;
   try
     try
+      Started := False;
       XbVcStage := 'preparation';
       XbVcLaunchStatus := 'not-attempted';
       XbVcLocalFailureCode := 0;
@@ -367,9 +377,12 @@ begin
       XbVcCaptureError := False;
       XbVcStdoutSaved := False;
       XbVcStderrSaved := False;
-      ExtractTemporaryFile('xb_vc_redist.x64.exe');
-      ExtractTemporaryFile('xb_vc_runtime.ps1');
-      ExtractTemporaryFile('xb_vc_runtime.json');
+      if not XbVcExtracted then begin
+        ExtractTemporaryFile('xb_vc_redist.x64.exe');
+        ExtractTemporaryFile('xb_vc_runtime.ps1');
+        ExtractTemporaryFile('xb_vc_runtime.json');
+        XbVcExtracted := True;
+      end;
       Params := '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' +
         XbVcCommand(ExpandConstant('{tmp}\xb_vc_runtime.ps1'),
           ExpandConstant('{tmp}\xb_vc_runtime.json'),
@@ -423,9 +436,8 @@ begin
         XbVcHasRedist := False;
       end;
       Log('VC runtime prerequisite result: ' + IntToStr(Code) + '; log: ' + LogPath);
-      if Code <> 0 then begin
-        // Stop before copying app files. Do not request automatic OS reboot,
-        // including for silent installations. A fresh setup run must check again.
+      XbVcPendingRestart := Started and XbVcConfirmedRestart(Code);
+      if (Code <> 0) and not XbVcPendingRestart then begin
         XbVcStopCode := Code;
         Result := XbVcError(Code, LogPath);
       end;
@@ -439,4 +451,34 @@ begin
   finally
     XbVcPage.Hide;
   end;
+end;
+
+// NeedRestart runs after files and icons. Inno skips it when another action
+// already requested a reboot; ssPostInstall then calls this same one-shot gate.
+procedure XbFinishVCRuntime;
+var
+  ErrorText: String;
+  Retryable: Boolean;
+begin
+  if XbVcChecked then exit;
+  XbVcChecked := True;
+  repeat
+    // Fail closed even if creating the progress page or formatting diagnostics raises.
+    XbVcStopCode := 4009;
+    ErrorText := XbCheckVCRuntime;
+    if ErrorText = '' then begin
+      XbVcStopCode := 0;
+      if XbVcCopyButton <> nil then XbVcCopyButton.Visible := False;
+      exit;
+    end;
+    Log(ErrorText);
+    if WizardSilent then exit;
+    Retryable := not XbVcCaptureError and XbVcHasReport and
+      (XbVcReportedCode = XbVcStopCode) and (XbVcKind = 'redist-exit') and
+      XbVcHasRedist and (XbVcRedistCode = XbVcStopCode);
+    if not Retryable then begin
+      MsgBox(ErrorText, mbError, MB_OK);
+      exit;
+    end;
+  until MsgBox(ErrorText, mbError, MB_RETRYCANCEL) <> IDRETRY;
 end;

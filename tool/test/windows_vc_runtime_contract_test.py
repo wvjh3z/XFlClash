@@ -10,29 +10,6 @@ sys.path.insert(0,str(ROOT / "tool"))
 from checkout_distributor import RELATIVE as DISTRIBUTOR_SOURCE
 
 
-def assert_prepare_order(template):
-    """Keep prerequisite rejection ahead of the current brand's stop operation."""
-    matches = re.findall(
-        r"function\s+PrepareToInstall\([^;]+;\s*begin\b(.*?)\bend\s*;",
-        template, re.S | re.I,
-    )
-    assert len(matches) == 1, "Expected one PrepareToInstall body"
-    entry = matches[0]
-    actions = [
-        r"Result\s*:=\s*XbPrepareVCRuntime\(NeedsRestart\)\s*;",
-        r"if\s+Result\s*<>\s*''\s+then\s+exit\s*;",
-        r"UnregisterHelperService\s*;",
-        r"KillProcesses\s*;",
-        r"Result\s*:=\s*''\s*;",
-    ]
-    positions = []
-    for action in actions:
-        found = list(re.finditer(action, entry, re.I))
-        assert len(found) == 1, "Required installer action missing or duplicated"
-        positions.append(found[0].start())
-    assert positions == sorted(positions), "Stop must follow prerequisite success"
-
-
 class RuntimeContractTest(unittest.TestCase):
     def read(self, name):
         return (ROOT / name).read_text(encoding="utf-8")
@@ -79,10 +56,9 @@ class RuntimeContractTest(unittest.TestCase):
         self.assertIn("nocompression", entries[0])
         self.assertNotIn("[UninstallRun]", source)
         self.assertNotIn("[Run]", source)
-        self.assertIn("function XbPrepareVCRuntime", source)
+        self.assertIn("function XbCheckVCRuntime", source)
         template = self.read("windows/packaging/exe/inno_setup.iss")
         self.assertEqual(template.count("function PrepareToInstall("), 1)
-        assert_prepare_order(template)
         self.assertIn("ExecAndCaptureOutput(PowerShellPath,", source)
         self.assertIn("{sysnative}\\WindowsPowerShell", source)
         self.assertIn("Params, ExpandConstant('{tmp}'), SW_HIDE", source)
@@ -90,38 +66,20 @@ class RuntimeContractTest(unittest.TestCase):
         self.assertIn("finally\n    XbVcPage.Hide", source)
         self.assertNotIn("NeedsRestart := True", source)
 
-    def test_prepare_order_accepts_checkout_newlines_and_spacing(self):
+    def test_runtime_finalization_and_reboot_policy(self):
         template = self.read("windows/packaging/exe/inno_setup.iss")
-        assert_prepare_order(template.replace("\n", "\r\n"))
-        assert_prepare_order(template.replace("if Result <> '' then exit;", "if  Result<>''  then\n exit ;"))
-
-    def test_prepare_order_rejects_early_stop_and_missing_failure_guard(self):
-        template = self.read("windows/packaging/exe/inno_setup.iss")
-        stop = "  UnregisterHelperService;\n  KillProcesses;\n  Result := '';"
-        self.assertEqual(template.count(stop), 1)
-        moved = template.replace(stop, "").replace("  Result := XbPrepareVCRuntime(NeedsRestart);", stop + "\n  Result := XbPrepareVCRuntime(NeedsRestart);")
-        with self.assertRaises(AssertionError):
-            assert_prepare_order(moved)
-        with self.assertRaises(AssertionError):
-            assert_prepare_order(template.replace("if Result <> '' then exit;", ""))
-        with self.assertRaises(AssertionError):
-            assert_prepare_order(template.replace("  KillProcesses;", ""))
-
-    def test_restart_message_explicitly_tells_user_to_reboot_and_rerun(self):
-        source = self.read("windows/packaging/exe/vc_runtime.iss")
-        self.assertIn("chineseSimplified.XbVcReboot=运行库更新需要重启。请保存工作，手动重启电脑后重新运行此安装程序。", source)
-        self.assertIn("english.XbVcReboot=The runtime update requires a restart. Save your work, restart Windows manually, then run this installer again.", source)
-        for lang in ("chineseSimplified", "english"):
-            self.assertIn("如提示需要重启，请保存工作后手动重启电脑" if lang == "chineseSimplified" else "If a restart is requested, save your work, restart Windows manually", source)
-            self.assertIn("重新运行此安装程序" if lang == "chineseSimplified" else "run this installer again", source)
-        self.assertIn("(XbVcKind = 'reboot') and (Code = 3010) and XbVcHasRedist and", source)
-        self.assertNotIn("XbVcRetry", source)
-        self.assertNotIn("x64 运行库", source)
-        self.assertNotIn("x64 Runtime", source)
-        # Every nonzero prerequisite result flows through XbVcError, which
-        # installs the copy-diagnostics button; silent installs stay text-only.
-        self.assertIn("XbVcShowCopyButton;", source)
-        self.assertIn("if WizardSilent then exit;", source)
+        runtime = self.read("windows/packaging/exe/vc_runtime.iss")
+        self.assertNotIn("XbCheckVCRuntime", template.split("function NeedRestart", 1)[0])
+        self.assertIn("XbFinishVCRuntime;\n  Result := XbVcPendingRestart and not WizardSilent;",
+                      re.sub(r"  //[^\n]*\n", "", template))
+        for guard in ["RestartApplications=no", "Check: XbCanStartApp", "skipifsilent",
+                      "WizardForm.NoRadio.Checked := True", "WizardSilent and XbVcPendingRestart then Result := 3010",
+                      "if XbVcStopCode <> 0 then Result := 4000"]:
+            self.assertIn(guard, template)
+        self.assertIn("XbVcPendingRestart := Started and XbVcConfirmedRestart(Code)", runtime)
+        self.assertIn("if WizardSilent then exit;", runtime)
+        self.assertNotIn("restart Windows manually, then run this installer again", runtime)
+        self.assertIn("MB_RETRYCANCEL", runtime)
 
     def test_errors_localized_and_reentry_does_not_launch_another_installer(self):
         source = self.read("windows/packaging/exe/vc_runtime.iss")
@@ -129,7 +87,7 @@ class RuntimeContractTest(unittest.TestCase):
         en = set(re.findall(r"^english\.(XbVc\w+)=", source, re.M))
         self.assertEqual(zh, en)
         self.assertTrue(set(re.findall(r"CustomMessage\('(XbVc\w+)'\)", source)) <= zh)
-        self.assertLess(source.index("if XbVcStopCode <> 0"), source.index("ExtractTemporaryFile"))
+        self.assertIn("if XbVcChecked then exit;", source)
         self.assertIn("XbVcStopCode := Code", source)
 
     def test_process_diagnostics_and_launch_boundary(self):
@@ -163,8 +121,8 @@ class RuntimeContractTest(unittest.TestCase):
 
     def test_protocol_is_diagnostic_not_a_success_gate(self):
         source = self.read('windows/packaging/exe/vc_runtime.iss')
-        prepare = source.split('function XbPrepareVCRuntime(', 1)[1]
-        self.assertIn('if Code <> 0 then begin', prepare)
+        prepare = source.split('function XbCheckVCRuntime:', 1)[1]
+        self.assertIn('if (Code <> 0) and not XbVcPendingRestart then begin', prepare)
         self.assertNotIn('Code := XbVcReportedCode', prepare)
         self.assertNotIn('Code := XbVcRedistCode', prepare)
         self.assertIn('if not XbVcHasReport or (XbVcReportedCode <> Code) then exit;', source)
@@ -202,7 +160,7 @@ class RuntimeContractTest(unittest.TestCase):
         self.assertIn('SendMessage(XbVcCopyMemo.Handle, $0301, 0, 0)', source)
         self.assertIn('if XbVcClipboardSequence = BeforeCopy then', source)
         self.assertIn("CustomMessage('XbVcCopyFailed')", source)
-        error = source.split('function XbVcError(', 1)[1].split('function XbPrepareVCRuntime', 1)[0]
+        error = source.split('function XbVcError(', 1)[1].split('function XbCheckVCRuntime', 1)[0]
         self.assertRegex(error, r'try\s+XbVcBuildDiagnostic\(Code\);\s+except')
         self.assertRegex(error, r'try\s+XbVcShowCopyButton;\s+except')
 

@@ -111,6 +111,12 @@ if ($MyInvocation.InvocationName -ne '.') {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         Save-XbRuntimePayload (Join-Path $directory 'vc_redist.x64.exe') $config
         if (!$DownloadOnly) {
+            # Use the inbox .NET Framework compiler. The cleanup helper itself
+            # has no dependency on the VC runtime or the installed client.
+            $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+            $helper = Join-Path $directory 'xb_proxy_cleanup.exe'
+            & $compiler /nologo /target:exe /platform:anycpu "/out:$helper" (Join-Path $PSScriptRoot 'InstallerProxyCleanup.cs')
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot build installer proxy cleanup helper' }
             # This pinned Microsoft X64 redistributable contains both ARM64 and
             # X64 runtimes. The installer policy targets the actual runner, not
             # the build host or the redistributable bootstrapper's architecture.

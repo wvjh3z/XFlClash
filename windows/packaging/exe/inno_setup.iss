@@ -1,4 +1,4 @@
-; Both brands use this shared prerequisite gate before app files are replaced.
+; Both brands finish VC++ setup after installing the application files.
 #define XbBundle "{{SOURCE_DIR}}"
 ; xboard-service-identity: injected before packaging
 #define XbServiceName "UNCONFIGURED"
@@ -6,12 +6,13 @@
 #include "..\windows\packaging\exe\vc_runtime.iss"
 
 [Files]
+Source: "{#XbRoot}build\windows-prerequisites\xb_proxy_cleanup.exe"; Flags: dontcopy
 Source: "{#XbRoot}tool\windows\remove_brand_user_data.ps1"; DestDir: "{app}\maintenance"; Flags: ignoreversion
 
 [Setup]
 MinVersion=10.0
 CloseApplications=yes
-RestartApplications=yes
+RestartApplications=no
 AppId={{APP_ID}}
 ; xboard-installer-version:start
 #error "Run inject_desktop_brand with the product version and actual build number before packaging"
@@ -107,19 +108,80 @@ begin
   end;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function RunProxyCleanup(Action: String): Boolean;
+var
+  Code: Integer;
+  CorePath, SnapshotPath: String;
 begin
-  Result := XbPrepareVCRuntime(NeedsRestart);
-  if Result <> '' then exit;
+  Result := False;
+  CorePath := ExpandConstant('{app}\') + ChangeFileExt('{{EXECUTABLE_NAME}}', '') + 'Core.exe';
+  if not FileExists(CorePath) then exit;
+  try
+    if Action = 'capture' then ExtractTemporaryFile('xb_proxy_cleanup.exe');
+    SnapshotPath := ExpandConstant('{tmp}\xb-owned-proxy.bin');
+    Result := Exec(ExpandConstant('{tmp}\xb_proxy_cleanup.exe'),
+      Action + ' "' + CorePath + '" "' + SnapshotPath + '"',
+      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+    if not Result then Log('Proxy ownership check unavailable: ' + Action);
+  except
+    Log('Cannot prepare proxy ownership check: ' + Action);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Captured: Boolean;
+begin
+  Captured := RunProxyCleanup('capture');
   UnregisterHelperService;
   KillProcesses;
+  if Captured then RunProxyCleanup('clear');
   Result := '';
+end;
+
+function NeedRestart(): Boolean;
+begin
+  XbFinishVCRuntime;
+  // Silent callers receive 3010 without asking Inno to reboot for VC++.
+  Result := XbVcPendingRestart and not WizardSilent;
+end;
+
+function XbCanStartApp: Boolean;
+begin
+  Result := XbVcChecked and (XbVcStopCode = 0) and not XbVcPendingRestart;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then
-    ClearStaleProxy;
+  if CurStep = ssPostInstall then XbFinishVCRuntime;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID <> wpFinished then exit;
+  if XbVcStopCode <> 0 then begin
+    WizardForm.FinishedHeadingLabel.Caption := CustomMessage('XbVcIncomplete');
+    WizardForm.AdjustLabelHeight(WizardForm.FinishedHeadingLabel);
+    WizardForm.FinishedLabel.Top := WizardForm.FinishedHeadingLabel.Top +
+      WizardForm.FinishedHeadingLabel.Height;
+    WizardForm.FinishedLabel.Caption := CustomMessage('XbVcFinishFailed');
+    WizardForm.AdjustLabelHeight(WizardForm.FinishedLabel);
+    WizardForm.YesRadio.Top := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height;
+    WizardForm.NoRadio.Top := WizardForm.YesRadio.Top + ScaleY(22);
+  end else if XbVcPendingRestart and not WizardForm.YesRadio.Visible then begin
+    // /NORESTART hides the restart controls. Otherwise retain Inno's native
+    // restart prompt and its DPI/language-aware layout.
+    WizardForm.FinishedLabel.Caption := CustomMessage('XbVcReboot');
+    WizardForm.AdjustLabelHeight(WizardForm.FinishedLabel);
+  end;
+  if WizardForm.NoRadio.Visible then WizardForm.NoRadio.Checked := True;
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  Result := 0;
+  if XbVcStopCode <> 0 then Result := 4000
+  else if WizardSilent and XbVcPendingRestart then Result := 3010;
 end;
 
 function InitializeUninstall(): Boolean;
@@ -215,4 +277,4 @@ Source: "{{SOURCE_DIR}}\\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdi
 Name: "{autoprograms}\\{{DISPLAY_NAME}}"; Filename: "{app}\\{{EXECUTABLE_NAME}}"
 Name: "{autodesktop}\\{{DISPLAY_NAME}}"; Filename: "{app}\\{{EXECUTABLE_NAME}}"; Tasks: desktopicon
 [Run]
-Filename: "{app}\\{{EXECUTABLE_NAME}}"; Description: "{cm:LaunchProgram,{{DISPLAY_NAME}}}"; Flags: {% if PRIVILEGES_REQUIRED == 'admin' %}runascurrentuser{% endif %} nowait postinstall skipifsilent
+Filename: "{app}\\{{EXECUTABLE_NAME}}"; Description: "{cm:LaunchProgram,{{DISPLAY_NAME}}}"; Check: XbCanStartApp; Flags: {% if PRIVILEGES_REQUIRED == 'admin' %}runascurrentuser{% endif %} nowait postinstall skipifsilent
