@@ -20,8 +20,6 @@ const _forbiddenImports = <String, String>{
       'prism_ui',
 };
 
-const _generatedL10n = ['lib/l10n/l10n.dart', 'lib/l10n/intl/'];
-
 // These tests exercise legacy theme/localizations and the Flutter HTML renderer
 // used by the approved compatibility layer. Other direct design imports stay banned.
 const _legacyCompatibilityTests = {
@@ -43,8 +41,7 @@ bool _isApprovedBrandImport(String path, String packagePrefix) {
 bool _isGenerated(String path) {
   return path.contains('/generated/') ||
       path.endsWith('.g.dart') ||
-      path.endsWith('.freezed.dart') ||
-      _generatedL10n.any(path.startsWith);
+      path.endsWith('.freezed.dart');
 }
 
 List<String> _findForbiddenImports(Directory project) {

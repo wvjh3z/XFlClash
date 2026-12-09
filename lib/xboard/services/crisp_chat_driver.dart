@@ -11,6 +11,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/services.dart';
+import 'package:rust_api/window.dart' show focusBorrowedWindow;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'crisp_navigation.dart';
@@ -118,9 +119,7 @@ class DesktopCrispChatDriver implements CrispChatDriver {
     Duration bootstrapPollInterval = const Duration(milliseconds: 100),
   }) : _focusWindow =
            focusWindow ??
-           ((handle) => const MethodChannel(
-             'window',
-           ).invokeMethod<void>('focusBorrowedWindow', {'handle': handle})),
+           focusBorrowedWindow,
        _openExternal =
            openExternal ??
            ((uri) => launchUrl(uri, mode: LaunchMode.externalApplication)),

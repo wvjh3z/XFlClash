@@ -19,7 +19,7 @@ import 'package:fl_clash/views/access.dart' show AccessView;
 import 'package:fl_clash/views/config/general.dart' show GeneralView;
 import 'package:fl_clash/views/backup_and_restore.dart' show BackupAndRestore;
 import 'package:fl_clash/views/config/advanced.dart' show AdvancedConfigView;
-import 'package:fl_clash/enum/enum.dart' show RequestFeed;
+import 'package:fl_clash/features/connection/connection_filters.dart' show ConnectionStatus;
 import 'package:fl_clash/views/connection/requests.dart' show RequestsView;
 import 'package:fl_clash/views/resources.dart' show ResourcesView;
 import 'package:fl_clash/views/theme.dart' show ThemeView;
@@ -67,11 +67,11 @@ class XbNativePageAdapter {
 
   /// FlClash 原生「请求」页（流量请求列表）。
   Future<void> openRequests(BuildContext context) =>
-      _push(context, const RequestsView(initialFeed: RequestFeed.recent));
+      _push(context, const RequestsView());
 
   /// FlClash 原生「连接」页（活动连接列表）。
   Future<void> openConnections(BuildContext context) =>
-      _push(context, const RequestsView(initialFeed: RequestFeed.live));
+      _push(context, const RequestsView(status: ConnectionStatus.active));
 
   /// FlClash 原生「资源」页（GEOIP / GEOSITE / MMDB / ASN 等数据文件）。
   Future<void> openResources(BuildContext context) =>
@@ -83,13 +83,13 @@ class XbNativePageAdapter {
   /// 语言选择（FlClash appSettingProvider.locale）。formA 风格底部选择器。
   /// 仅本适配器触碰 FlClash 设置 provider（适配层铁律）。
   Future<void> pickLocale(BuildContext context, WidgetRef ref) async {
-    final supported = AppLocalizations.delegate.supportedLocales;
+    final supported = AppLocalizations.supportedLocales;
     final options = <Locale?>[null, ...supported];
     final current = ref.read(appSettingProvider).locale;
     String labelOf(Locale? l) => l == null
         ? '跟随系统'
         : switch (l.toString()) {
-            'zh_CN' => '简体中文',
+            'zh' => '简体中文',
             'en' => 'English',
             'ja' => '日本語',
             'ru' => 'Русский',
@@ -106,7 +106,7 @@ class XbNativePageAdapter {
             for (final l in options)
               ListTile(
                 title: Text(labelOf(l)),
-                trailing: (l?.toString() ?? '') == (current ?? '')
+                trailing: l?.languageCode == current?.split('_').first
                     ? Icon(
                         Icons.check,
                         color: Theme.of(ctx).colorScheme.primary,
@@ -130,7 +130,7 @@ class XbNativePageAdapter {
     final l = ref.read(appSettingProvider).locale;
     return switch (l) {
       null => '跟随系统',
-      'zh_CN' => '简体中文',
+      'zh' || 'zh_CN' => '简体中文',
       'en' => 'English',
       'ja' => '日本語',
       'ru' => 'Русский',

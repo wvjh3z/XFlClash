@@ -127,7 +127,7 @@ class XbPlanDetailAction extends StatelessWidget {
           ),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             Icon(Icons.menu_rounded, size: 9, color: ink), const SizedBox(width: 4),
-            Text(label, style: TextStyle(color: ink, fontSize: 11, height: 1, fontWeight: FontWeight.w500)),
+            Text(label, style: TextStyle(color: ink, fontSize: 11, height: 1, fontWeight: FontWeight.w600)),
           ]),
         ),
       ),

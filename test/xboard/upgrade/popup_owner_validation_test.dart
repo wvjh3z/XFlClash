@@ -38,7 +38,7 @@ void main() {
           child: prism.PrismApp(
             navigatorKey: navigator,
             locale: const Locale('en'),
-            supportedLocales: AppLocalizations.delegate.supportedLocales,
+            supportedLocales: AppLocalizations.supportedLocales,
             localizationsDelegates: const [AppLocalizations.delegate,
               AppUiLocalizations.delegate, ...material.GlobalMaterialLocalizations.delegates],
             builder: (context, child) => XbUiCompatibilityHost(

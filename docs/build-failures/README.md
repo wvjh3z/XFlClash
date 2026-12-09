@@ -7,6 +7,18 @@
 记录区分“失败已确认”“修复待实施”“受控验证通过”“正式构建复验通过”，不能由后续不相关改动或一次本机成功替代。每次修复更新原事件，记录实际提交/工作区状态、正负控、正式入口及未验证边界，不另建重复事件。
 
 
+### v0.9.5 候选 · 客服绑定与安装器守卫
+
+品牌模块首次整跑：SDK 非集成测试 746/746；客户端 3845 通过、10 跳过、31 失败。失败并非全是像素变化。隔离目录缺 sibling Docs，补入候选机器资料；迁移旧启动顺序、SQLite schema 23 和 Windows 默认字体的过时预期。保留启动锁先于数据初始化、真实 worker 的 busy timeout/rollback journal、品牌雅黑字体及缩放断言。公告读取门控在容器先销毁、页面随后退出时仍会通知监听器；现结束门控生命周期并忽略迟到读者通知。复跑截图套件不再报此异常，但仍有 19 个像素差异与 2 个可读性断言失败。SQLite 并行复跑另出现一次临时 `libsqlite3.so` 解析失败，单独实跑 15/15；不能将单跑成功当作并发失败已关闭。初次排查未更新基准 PNG。随后在固定旧品牌环境做三方对照，修正遮罩及说明胶囊对比度；19 张图逐组获批后按摘要复制。完整品牌回归 3876 通过、10 跳过、0 失败，未构建成品。
+
+Flutter 3.50.1 的首次候选生成在 sibling SDK 的 `flutter pub get --enforce-lockfile` 返回 65，尚未进入客户端 codegen。原 SDK `2cb06d2` 的锁是旧工具链产物，新环境需要改变 6 个依赖；这与 #200/#201 引用缺 API 的旧 SDK 不是同一错误。SDK 的升级锁须在隔离分支用目标工具链生成，再按原命令强制复验；正式发行仍需能取到对应的固定 SDK 提交。不能以取消 CI 的 `--enforce-lockfile` 替代修复。
+
+隔离分支重生成 SDK 锁后，两仓强制锁校验和 codegen 均通过。生成成功并未发现 `_PatchClashConfig.value` 的重复定义或品牌请求页的旧构造参数；目标 Dart 分析另行发现并修订。客服会话夹具此前仍模拟旧 `window` 通道，真实驱动已改走 FRB，五个复用窗口用例因此报 bridge 未初始化。改在 RustLibApi 边界验证原窗口句柄及等待语义后，相关六文件 244 项通过、1 项按 define 跳过。未重新打包或实机验证全部平台。
+
+FRB 2.13.0 的 Linux `cargo expand` 展开 `std::pin::pin!` 后产生 `super let mut pinned`，生成器的 syn 解析在此报 `unexpected token, expected ';'`，不是客服 API 声明有语法错误。指定 Linux 机使用锁定生成器、Android NDK 28.2 的 clang/ar、NDK sysroot 及目标头文件运行 Android target 的展开，成功生成同一公开 API；不手改生成物。实际 Linux 桌面源码与新绑定组合 `cargo check --locked` 通过，Xvfb 下生产 GTK 聚焦实现覆盖有效、无效、已销毁句柄。Windows/macOS 原生仍待验。
+
+Windows 安装器源码夹具首次因仍查找 v0.9.3 C++ `ProxyPluginClearStaleProxy()` 失败。v0.9.5 runner 在创建窗口前调用 `flclash_clear_stale_proxy`，端口监听查询改在 Rust；夹具改检查 runner 错误退出及真实 Rust 逻辑的正负控。安装/用户数据两组源码检查在 Linux 7 项通过；Windows Rust 原生探针未执行，未正式打包。
+
 ### v0.9.3 · 启动页与跨会话清理验收
 
 接缝守卫夹具复核：旧锚点测试把 `lib/main.dart:33` 当正控，在当前源码实际命中 44/93/106，CLI 正确返回漂移；旧白名单负控会改写已登记的 `lib/common/constant.dart`，无法证明未登记路径被阻断。两组测试改为稳定的临时源码和已提交基线的临时 Git 库，不依赖调用者 checkout。指定 Linux 机构建环境运行两个测试文件 9/9 通过，覆盖 0/1/2 退出码；真实品牌树仍分别跑正式两项守卫。模块 CI 已增加同一夹具入口，未触发远端 Actions。

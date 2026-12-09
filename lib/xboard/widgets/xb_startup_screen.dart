@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:window/window.dart';
+import 'package:rust_api/window.dart';
 
 /// This screen must work without a ProviderContainer, disk access or account.
 class XbStartupScreen extends StatefulWidget {

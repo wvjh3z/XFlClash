@@ -6,7 +6,8 @@ import 'package:fl_clash/xboard/storage/brand_paths.dart';
 import 'package:fl_clash/xboard/storage/legacy_brand_migration.dart';
 import 'package:fl_clash/xboard/widgets/xb_startup_screen.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter/services.dart';
+import 'package:rust_api/window.dart';
+import '../../helpers/fake_desktop_window.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
@@ -14,14 +15,11 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 void main() {
   testWidgets('system quit reaches the placeholder once before slow-start timeout', (t) async {
     var exits = 0;
+    final window = FakeDesktopWindow().install();
     await t.pumpWidget(XbStartupScreen(name: '测试', activate: () async => true,
         revealIfNeeded: () async => true, onExit: () => exits++));
     for (var i = 0; i < 2; i++) {
-      await t.binding.defaultBinaryMessenger.handlePlatformMessage(
-        'window', const StandardMethodCodec().encodeMethodCall(
-          const MethodCall('onEvent', {'name': 'should-terminate'}),
-        ), (_) {},
-      );
+      window.emit(WindowEvent.shouldTerminate);
     }
     expect(exits, 1);
     await t.pumpWidget(const SizedBox());

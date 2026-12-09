@@ -3,9 +3,28 @@ import 'dart:io';
 
 import 'package:fl_clash/common/path.dart';
 import 'package:fl_clash/main.dart' as app;
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rust_api/window.dart';
+import '../../helpers/fake_desktop_window.dart';
+
+class _StartupWindow extends FakeDesktopWindow {
+  int initialized = 0;
+  int shows = 0;
+  final lostReply = Completer<void>();
+
+  @override
+  Future<void> ensureInitialized() async {
+    if (++initialized == 1) throw StateError('Window not ready');
+    await lostReply.future;
+  }
+
+  @override
+  Future<bool> isVisible() async => shows >= 2;
+
+  @override
+  Future<void> show() async { shows++; }
+}
 
 void main() {
   // Dedicated test process. Without a native brand ID the injected directory
@@ -17,54 +36,35 @@ void main() {
     final pending = Completer<Directory>();
     AppPath.supportDirectory = () => pending.future;
     AppPath.cacheDirectory = () async => Directory.systemTemp;
-    const channel = MethodChannel('window');
-    var initialized = 0, shows = 0;
-    final lostReply = Completer<void>();
-    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
-      switch (call.method) {
-        case 'ensureInitialized':
-          if (++initialized == 1) throw PlatformException(code: 'not_initialized');
-          if (initialized == 2) await lostReply.future;
-        case 'isVisible':
-          return shows >= 2;
-        case 'show':
-          shows++;
-      }
-      return null;
-    });
+    final window = _StartupWindow()..install();
+    var rustStarts = 0;
     try {
-      app.main([]);
+      app.startClient(initializeRust: () async { rustStarts++; });
       await t.pump();
       await t.pump();
       expect(find.text('正在启动…'), findsOneWidget);
+      expect(window.initialized, 1);
       await t.pump(const Duration(seconds: 5));
-      expect(initialized, 1);
-      expect(shows, 0);
+      expect(window.initialized, 2);
+      expect(window.shows, 0);
+      await t.pump(const Duration(seconds: 2));
+      expect(window.shows, 1);
       await t.pump(const Duration(seconds: 1));
-      expect(shows, 0);
       await t.pump(const Duration(seconds: 2));
-      expect(shows, 1);
-      await t.pump(const Duration(seconds: 2));
-      expect(shows, 2);
+      expect(window.shows, 2);
       await t.pump(const Duration(seconds: 30));
-      expect(initialized, 3);
-      expect(shows, 2);
-      lostReply.complete();
+      expect(rustStarts, 1);
+      expect(window.initialized, 2);
+      expect(window.shows, 2);
+      window.lostReply.complete();
       await t.pump();
-      await t.binding.defaultBinaryMessenger.handlePlatformMessage(
-        'window',
-        const StandardMethodCodec().encodeMethodCall(
-          const MethodCall('onEvent', {'name': 'activate'}),
-        ),
-        (_) {},
-      );
+      window.emit(WindowEvent.activate);
       await t.pump();
-      expect(shows, 3);
+      expect(window.shows, 3);
       expect(find.text('退出').hitTestable(), findsOneWidget);
     } finally {
       FlutterError.onError = oldError;
       await t.pumpWidget(const SizedBox());
-      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
       AppPath.supportDirectory = oldSupport;
       AppPath.cacheDirectory = oldCache;
     }

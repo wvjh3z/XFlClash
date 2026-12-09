@@ -385,7 +385,7 @@ jobs:
       - name: Setup Flutter (pinned)
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: ${{ (matrix.platform == 'linux' || matrix.platform == 'windows') && matrix.arch == 'arm64' && '5fc346839b5d0eef006ed8404392afb4dfae428d' || '3.47.6' }}
+          flutter-version: ${{ (matrix.platform == 'linux' || matrix.platform == 'windows') && matrix.arch == 'arm64' && 'ae9b586f34a8443573f82ef57c3bf914a908cbf7' || '3.50.1' }}
           channel: ${{ (matrix.platform == 'linux' || matrix.platform == 'windows') && matrix.arch == 'arm64' && 'master' || 'stable' }}
           architecture: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
           cache: true

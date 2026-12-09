@@ -75,7 +75,9 @@ void main() {
             );
             expect(
               p.text.style!.fontFamily,
-              ThemeData().textTheme.bodyMedium!.fontFamily,
+              ThemeData().platform == TargetPlatform.windows
+                  ? 'Microsoft YaHei UI'
+                  : ThemeData().textTheme.bodyMedium!.fontFamily,
             );
             expect(p.textScaler.scale(10), scale * 10);
           }

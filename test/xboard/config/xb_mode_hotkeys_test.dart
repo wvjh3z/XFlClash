@@ -62,7 +62,7 @@ void main() {
             UncontrolledProviderScope(
               container: c,
               child: HotKeyManager(
-                registerHotKeys: ({required specs}) async {
+                registerHotKeys: ({required specs}) {
                   registered
                     ..clear()
                     ..addAll(specs.map((s) => s.id));

@@ -435,6 +435,7 @@ Future<T?> xbShowDialog<T>({
   return showDialog<T>(
     context: context,
     barrierDismissible: barrierDismissible,
+    barrierColor: DialogTheme.of(context).barrierColor ?? Colors.black54,
     builder: (_) => _XbDialogContent(brandColor: brandColor, builder: builder),
   );
 }

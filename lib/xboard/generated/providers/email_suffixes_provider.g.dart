@@ -8,16 +8,9 @@ part of '../../providers/email_suffixes_provider.dart';
 
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
-/// 邮箱注册白名单后缀列表（R5.6）。
-///
-/// 成功 → 后缀列表（可空 = 白名单禁用）；失败 → `const []`（fail-open，不阻塞注册）。
 
 @ProviderFor(emailSuffixes)
 final emailSuffixesProvider = EmailSuffixesProvider._();
-
-/// 邮箱注册白名单后缀列表（R5.6）。
-///
-/// 成功 → 后缀列表（可空 = 白名单禁用）；失败 → `const []`（fail-open，不阻塞注册）。
 
 final class EmailSuffixesProvider
     extends
@@ -27,9 +20,6 @@ final class EmailSuffixesProvider
           FutureOr<List<String>>
         >
     with $FutureModifier<List<String>>, $FutureProvider<List<String>> {
-  /// 邮箱注册白名单后缀列表（R5.6）。
-  ///
-  /// 成功 → 后缀列表（可空 = 白名单禁用）；失败 → `const []`（fail-open，不阻塞注册）。
   EmailSuffixesProvider._()
     : super(
         from: null,
@@ -56,4 +46,4 @@ final class EmailSuffixesProvider
   }
 }
 
-String _$emailSuffixesHash() => r'69a82ee1e21362ab564a7104d1742615e31fc6c7';
+String _$emailSuffixesHash() => r'd0d74c2ca3318b6a7655a95a7768ab141a59e3c5';

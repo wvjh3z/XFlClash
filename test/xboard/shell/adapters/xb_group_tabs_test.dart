@@ -50,7 +50,7 @@ Future<Fixture> pumpGroups(
     prism.PrismApp(
       navigatorKey: fixture.navigator,
       locale: const Locale('en'),
-      supportedLocales: AppLocalizations.delegate.supportedLocales,
+      supportedLocales: AppLocalizations.supportedLocales,
       localizationsDelegates: const [
         AppLocalizations.delegate,
         AppUiLocalizations.delegate,

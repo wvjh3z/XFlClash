@@ -13,7 +13,7 @@ golden 是**像素级**比对，渲染结果取决于 **Flutter/引擎版本 + �
 | 维度 | 规范值 |
 |---|---|
 | 平台 | Linux |
-| Flutter / Dart | **3.47.6 / 3.13.5**；引擎完整revision由JSON固定 |
+| Flutter / Dart | **3.50.1 / 3.14.0**；引擎完整revision由JSON固定。升级候选仅更新运行环境记录，既有截图仍须在该环境逐张比对。 |
 | CJK 字体 | 固定摘要的Noto CJK；优先 `XB_GOLDEN_CJK_FONT`，未设时读取JSON中的系统路径，仍校验摘要 |
 | 资产字体 | MaterialIcons、JetBrainsMono、Twemoji；严格校验manifest与每个资产摘要 |
 

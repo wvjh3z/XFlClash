@@ -9,10 +9,19 @@ import 'package:code_assets/code_assets.dart';
 import 'package:flutter_rust_bridge_hooks/flutter_rust_bridge_hooks.dart';
 
 /// Link-time identifiers must survive AGP stripping and match private DWARF.
-Map<String, String> xboardRustSymbolEnvironment(OS target) => {
-  if (target == OS.android) 'RUSTFLAGS': '-Clink-arg=-Wl,--build-id=sha1',
-  if (target == OS.macOS) 'CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO': 'packed',
-};
+Map<String, String> xboardRustSymbolEnvironment(OS target, {Map<String, String> remapped = const {}}) {
+  final env = Map.of(remapped);
+  if (target == OS.macOS) env['CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO'] = 'packed';
+  if (target == OS.android) {
+    // Cargo uses only one rustflags source; add the build ID to the one
+    // carrying the path remaps, even when the checkout contains spaces.
+    final key = env.keys.firstWhere((key) => key.endsWith('_RUSTFLAGS'), orElse: () => 'RUSTFLAGS');
+    final previous = env[key];
+    final separator = key == 'CARGO_ENCODED_RUSTFLAGS' ? '\x1f' : ' ';
+    env[key] = [if (previous != null && previous.isNotEmpty) previous, '-Clink-arg=-Wl,--build-id=sha1'].join(separator);
+  }
+  return env;
+}
 
 Future<bool> _sameFile(File left, File right) async {
   final a = await left.open();

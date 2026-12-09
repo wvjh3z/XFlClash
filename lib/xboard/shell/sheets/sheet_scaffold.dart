@@ -40,6 +40,7 @@ Future<T?> showXbBottomSheet<T>({
   if (wide) {
     return showDialog<T>(
       context: context,
+      barrierColor: DialogTheme.of(context).barrierColor ?? Colors.black54,
       builder: (ctx) => Dialog(
         backgroundColor: t.sf2,
         surfaceTintColor: Colors.transparent,
@@ -62,6 +63,7 @@ Future<T?> showXbBottomSheet<T>({
   // 移动 / 窄窗：底部 sheet（随键盘抬升 + 可滚动）。
   return showModalBottomSheet<T>(
     context: context,
+    barrierColor: Theme.of(context).bottomSheetTheme.modalBarrierColor ?? Colors.black54,
     isScrollControlled: true,
     backgroundColor: t.sf2,
     elevation: 0,

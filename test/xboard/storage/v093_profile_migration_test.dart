@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:fl_clash/common/constant.dart' show mitmFeature;
+import 'package:fl_clash/common/constant.dart' show rsFeature;
 import 'package:fl_clash/database/database.dart';
 import 'package:fl_clash/models/profile.dart';
 import 'package:fl_clash/xboard/storage/profile_database_access.dart';
@@ -33,13 +33,13 @@ void main() {
       }
       final migrated = Database(openProfileDatabase(file));
       try {
-        expect(mitmFeature, isFalse);
+        expect(rsFeature, isFalse);
         final profiles = await migrated.profilesDao.query().get();
         expect(profiles.single.id, 321);
         expect(profiles.single.label, '$brand preserved');
         expect(profiles.single.url, 'https://example.invalid/subscription');
         expect((await migrated.customSelect('PRAGMA user_version').getSingle())
-            .data.values.single, 23);
+            .data.values.single, 26);
         expect(await migrated.mitmModulesDao.query().get(), isEmpty);
         expect((await migrated.customSelect('PRAGMA foreign_keys').getSingle())
             .data.values.single, 1);
