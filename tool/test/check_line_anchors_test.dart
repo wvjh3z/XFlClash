@@ -17,16 +17,11 @@ void main() {
   setUp(() {
     tmp = Directory.systemTemp.createTempSync('anchors_');
     // 脚本在 XFlClash/tool/ 下；测试 cwd = XFlClash repo root（flutter test 默认）。
-    scriptPath = 'tool/check-line-anchors.dart';
+    scriptPath = File('tool/check-line-anchors.dart').absolute.path;
+    File('${tmp.path}/entry.dart').writeAsStringSync('void main() {\n  runApp();\n}\n');
   });
 
   tearDown(() => tmp.deleteSync(recursive: true));
-
-  /// 写一个目标源文件（被锚点指向）。
-  String writeTarget(String name, List<String> lines) {
-    final f = File('${tmp.path}/$name')..writeAsStringSync(lines.join('\n'));
-    return f.path;
-  }
 
   /// 写锚点 md（含 ```anchors 块）。
   String writeAnchors(List<String> anchorLines) {
@@ -40,24 +35,18 @@ void main() {
     return f.path;
   }
 
-  /// 跑脚本，返回 (exitCode, stdout+stderr)。锚点里文件路径相对 repo root，
-  /// 测试用绝对路径绕过（脚本拼 `$repoRoot/$file`，故传绝对路径时 repoRoot 前缀会失效）——
-  /// 改用：把 target 写到 tmp，锚点 file 列填相对 cwd 的 tmp 相对路径。
   Future<(int, String)> run(String anchorsPath) async {
     final r = await Process.run(
       'dart',
-      ['run', scriptPath, '--anchors', anchorsPath],
-      workingDirectory: Directory.current.path,
+      [scriptPath, '--anchors', anchorsPath],
+      workingDirectory: tmp.path,
     );
     return (r.exitCode, '${r.stdout}\n${r.stderr}');
   }
 
-  // 目标文件用相对 repo root 的路径（脚本以 cwd=repo root 拼接）。
-  // 这里直接复用真实仓库文件 lib/main.dart 做命中/漂移断言，最贴近实战。
-
-  test('命中：真实 main.dart runApp 在 :22 ±3 → exit 0', () async {
+  test('命中：关键子串在期望行的容差内 → exit 0', () async {
     final anchors = writeAnchors([
-      'T-runapp | lib/main.dart | 33 | runApp(',
+      'T-runapp | entry.dart | 3 | runApp(',
     ]);
     final (code, out) = await run(anchors);
     expect(code, 0, reason: out);
@@ -66,7 +55,7 @@ void main() {
 
   test('漂移：故意写错行号 :99 → exit 1 + 报漂移', () async {
     final anchors = writeAnchors([
-      'T-runapp | lib/main.dart | 99 | runApp(',
+      'T-runapp | entry.dart | 99 | runApp(',
     ]);
     final (code, out) = await run(anchors);
     expect(code, 1, reason: out);
@@ -76,7 +65,7 @@ void main() {
 
   test('丢失：关键子串全文件找不到 → exit 1 + 报丢失', () async {
     final anchors = writeAnchors([
-      'T-ghost | lib/main.dart | 22 | THIS_STRING_DOES_NOT_EXIST_ANYWHERE',
+      'T-ghost | entry.dart | 2 | THIS_STRING_DOES_NOT_EXIST_ANYWHERE',
     ]);
     final (code, out) = await run(anchors);
     expect(code, 1, reason: out);

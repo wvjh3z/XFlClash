@@ -16,12 +16,12 @@ on:
         description: 'SDK commit or immutable tag; diagnostic mode requires full SHA'
         type: string
         required: true
-        default: '3eb132306976141fba42b6d895b0de9accc5c346'
+        default: '2cb06d2569fffc6370a44ac4427cafabaf6b41df'
       docs_ref:
         description: 'Current documentation commit'
         type: string
         required: true
-        default: '75995a33feea18ecac5cacb64efd6a51890edff8'
+        default: '8205cf7f7233db3213b53ed56b90541c003ce695'
 
 permissions:
   contents: read
@@ -140,6 +140,9 @@ jobs:
       # 接缝点白名单完整性（改 FlClash 既有文件必登记 PATCHES.md）。
       - name: Check seam whitelist
         run: dart --packages=.dart_tool/package_config.json tool/check-seam-whitelist.dart --baseline be84736605527034689c95bf27828ff27d912c5e
+
+      - name: Test anchor and seam guard failure cases
+        run: python tool/flutter_check.py --no-pub tool/test/check_line_anchors_test.dart tool/test/check_seam_whitelist_test.dart
 
       # 形态 A 复用和主题约束；全量上游差异已由上面的统一白名单检查覆盖。
       - name: Seam import guard (adapter rule)
