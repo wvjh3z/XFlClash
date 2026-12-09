@@ -224,6 +224,20 @@ class _NodesTabState extends ConsumerState<NodesTab>
     } finally {
       if (mounted && ticket == _refreshGeneration) setState(() => _refreshing = false);
     }
+    if (mounted && outcome == XbSyncOutcome.refreshQueued) {
+      xbToast(context, '刷新已排队，旧配置清理完成后会自动继续');
+      return;
+    }
+    if (mounted && outcome == XbSyncOutcome.waitingForCore) {
+      xbToast(context, ref.read(subscriptionCoreDisconnectedProvider)
+          ? '代理内核未连接，请先重启内核'
+          : '正在启动代理内核，就绪后会自动更新线路');
+      return;
+    }
+    if (mounted && outcome == XbSyncOutcome.confirmationPending) {
+      xbToast(context, '线路已写入，账号归属待确认');
+      return;
+    }
     if (mounted && outcome != XbSyncOutcome.ok) {
       final msg = switch (outcome) {
         XbSyncOutcome.coreUnavailable => '本机代理内核未就绪，暂时无法校验线路',
@@ -379,11 +393,33 @@ class _NodesTabState extends ConsumerState<NodesTab>
     // 无节点时保留空态，刷新状态由顶部按钮表达。
     if (view.isEmpty) {
       final phase = ref.watch(nodeReadPhaseProvider);
+      if ((phase == NodeReadPhase.waitingForCore || phase == NodeReadPhase.coreUnavailable) &&
+          ref.watch(subscriptionCoreDisconnectedProvider)) {
+        return _emptyShell(const XbEmptyState(
+          icon: Icons.link_off,
+          title: '代理内核未连接',
+          description: '请先重启代理内核，连接后会自动继续同步线路。',
+        ));
+      }
+      if (phase == NodeReadPhase.refreshQueued) {
+        return _emptyShell(const XbEmptyState(
+          icon: Icons.hourglass_empty,
+          title: '线路刷新已排队',
+          description: '旧配置清理完成后会自动继续。',
+        ));
+      }
+      if (phase == NodeReadPhase.waitingForCore) {
+        return _emptyShell(const XbEmptyState(
+          icon: Icons.hourglass_empty,
+          title: '正在启动代理内核',
+          description: '内核就绪后会自动继续同步线路。',
+        ));
+      }
       if (phase == NodeReadPhase.coreUnavailable) {
         return _emptyShell(const XbEmptyState(
           icon: Icons.hourglass_empty,
           title: '本机代理内核未就绪',
-          description: '已下载线路配置。若线路未自动出现，请刷新节点。',
+          description: '内核就绪后会继续同步线路。',
         ));
       }
       if (phase != NodeReadPhase.idle || ref.watch(interfaceUnavailableProvider) ||
@@ -391,11 +427,18 @@ class _NodesTabState extends ConsumerState<NodesTab>
         final loading = phase == NodeReadPhase.loading || (phase != NodeReadPhase.failed && profile.isLoading);
         return _emptyShell(XbEmptyState(
           icon: loading ? Icons.sync : Icons.cloud_off,
-          title: loading ? '正在同步线路' : '线路暂未同步',
+          title: loading ? '正在获取线路' : '线路暂未同步',
           description: loading ? '请稍候，正在获取当前账号的线路。' : '请检查网络后刷新节点。',
         ));
       }
-      return _emptyShell(_EmptyNodes(onTapRenew: _openShop));
+      if (sub != null && sub.planId == null && sub.totalBytes == 0) {
+        return _emptyShell(_EmptyNodes(onTapRenew: _openShop));
+      }
+      return _emptyShell(const XbEmptyState(
+        icon: Icons.hourglass_empty,
+        title: '线路准备中',
+        description: '当前还没有可显示的节点，请稍候或刷新线路。',
+      ));
     }
 
     // Preserve browsing, then use the upstream entry if the selected group disappeared.

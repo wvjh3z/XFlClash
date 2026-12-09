@@ -74,10 +74,13 @@ class XbIpCard extends ConsumerWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(label,
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    strutStyle: const StrutStyle(fontSize: 11.5, height: 1.5, forceStrutHeight: true),
                     style: TextStyle(fontSize: 11.5, color: t.onv)),
                 const SizedBox(height: 2),
                 Text(
                   value,
+                  strutStyle: const StrutStyle(fontSize: 14.5, height: 1.5, forceStrutHeight: true),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -92,15 +95,29 @@ class XbIpCard extends ConsumerWidget {
             ),
           ),
           const SizedBox(width: 10),
-          if (status.loading)
-            const TextButton(onPressed: null, child: Text('刷新中…'))
-          else
-            IconButton(
-              tooltip: '刷新出口 IP',
-              onPressed: () => adapter.forceCheck(ref),
-              visualDensity: VisualDensity.compact,
-              icon: Icon(Icons.refresh, size: 20, color: scheme.primary),
-            ),
+          // 两种状态共用同一占位，避免换成文字按钮时撑高卡片、挤动中间的 IP。
+          IndexedStack(
+            alignment: Alignment.centerRight,
+            index: status.loading ? 1 : 0,
+            children: [
+              IconButton(
+                tooltip: '刷新出口 IP',
+                onPressed: status.loading ? null : () => adapter.forceCheck(ref),
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.refresh, size: 20, color: scheme.primary),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  minimumSize: const Size(0, 40),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: null,
+                child: const Text('刷新中…'),
+              ),
+            ],
+          ),
         ],
       );
 

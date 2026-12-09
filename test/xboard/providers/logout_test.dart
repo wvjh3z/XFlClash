@@ -88,6 +88,12 @@ class _FakePort implements ProfileSyncPort {
 
   @override
   List<int> currentProfileIds() => profiles.keys.toList();
+
+  @override
+  int? get selectedProfileId => null;
+
+  @override
+  Future<bool> hasWrittenProfile(int profileId) async => profiles.containsKey(profileId);
 }
 
 void main() {

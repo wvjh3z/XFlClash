@@ -20,7 +20,7 @@
 ├── XFlclash/                  历史检出及Git公共元数据，非活跃开发入口
 ├── Docs/                      历史检出及Git公共元数据；历史检出，不再读取操作资料
 ├── Xboard_sdk -> ../../sdk    旧布局兼容
-└── upgrades/                  旧目录兼容链接已退役，无活跃checkout
+└── upgrades/                  旧兼容链接已退役；保留 flclash-v0.9.3 升级 worktree 作历史对照，开发用 active/
 ```
 
 `/root/dev/sdk`同样是历史检出和SDK公共Git元数据，不是active的SDK源。上面三个active仓库仍为Git worktree；它们的`.git`指向原主仓公共目录。**不要因旧目录名而删除、移到归档或执行git worktree prune**。原位置已有未提交差异不属于本次迁移，本次未清理。

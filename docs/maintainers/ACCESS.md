@@ -76,7 +76,7 @@ PY
 | 当前维护机 `/root/dev` | Git、Python、文档与轻量测试；远端操作协调 | 本机可跑Flutter构建/Native Assets；历史工具链仍存在 |
 | Windows构建机 | 原生Windows PowerShell/Python/MSVC/ISCC及Git Bash预检，授权后Windows AMD64构建 | 模拟或静态通过等于覆盖安装/系统代理恢复已验收 |
 | VDS Linux AMD64 | Python/Dart专项、Linux AMD64；授权后Android ARM目标构建 | VDS继续构建Linux ARM64；用户已停用这条路线 |
-| GitHub现有Runner | 以release-package矩阵为准，包含Linux ARM64及macOS双架构 | 无条件可用、免费额度足够、权限或配额永久有效 |
+| GitHub现有Runner | 以release-package矩阵为准，包含 Linux ARM64、Windows ARM64 及 macOS 双架构 | 无条件可用、免费额度足够、权限或配额永久有效 |
 | Android真机 | 用户曾可手动测试；本次可用性仍需确认 | 自动远控或已有本次设备日志 |
 | macOS实机/iOS | 本次设备能力待确认 | macOS Runner成功等于用户电脑验收，或iOS可发布 |
 

@@ -5,6 +5,22 @@ import 'dart:async';
 class ProfileMutationQueue {
   final _tails = <(String, String), Future<void>>{};
   final _pending = <(String, String), int>{};
+  final _cleanups = <(String, String), Future<void>>{};
+
+  Future<void>? cleanupFor(String flavor, String owner) => _cleanups[(flavor, owner)];
+
+  /// Visible to all service generations from enqueue until the destructive
+  /// operation settles. The caller still receives the original cleanup error.
+  Future<void> runCleanup(String flavor, String owner, Future<void> Function() action) {
+    final key = (flavor, owner);
+    final result = run(flavor, owner, action);
+    final settled = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    _cleanups[key] = settled;
+    unawaited(settled.then((_) {
+      if (identical(_cleanups[key], settled)) _cleanups.remove(key);
+    }));
+    return result;
+  }
 
   int pendingFor(String flavor, String owner) => _pending[(flavor, owner)] ?? 0;
 

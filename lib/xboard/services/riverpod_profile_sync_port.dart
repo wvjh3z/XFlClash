@@ -14,6 +14,7 @@
 /// 调用方（XboardSubscriptionService）catch 后归一为 XbSyncOutcome.failed。
 library;
 
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:fl_clash/common/path.dart' show appPath;
@@ -281,4 +282,19 @@ class RiverpodProfileSyncPort implements ProfileSyncPort {
   @override
   List<int> currentProfileIds() =>
       _ref.read(profilesProvider).map((p) => p.id).toList();
+
+  @override
+  int? get selectedProfileId => _ref.read(currentProfileIdProvider);
+
+  @override
+  Future<bool> hasWrittenProfile(int profileId) async {
+    final stat = await File(await _profilePath(profileId)).stat();
+    if (stat.type != FileSystemEntityType.file || stat.size == 0) return false;
+    // The base profile deletion commits the row independently of this port.
+    // Read it last: an old YAML file alone cannot confirm a deleted row.
+    final row = await (_database.select(_database.profiles)
+          ..where((t) => t.id.equals(profileId)))
+        .getSingleOrNull();
+    return row != null;
+  }
 }

@@ -139,6 +139,9 @@ abstract interface class XboardService {
   /// 套餐列表。
   Future<XbResult<List<PlanItem>>> getPlans();
 
+  /// Anonymous display-only nodes for the selected catalog plan.
+  Future<XbResult<List<PlanNodeItem>>> getPlanNodes(int planId);
+
   /// 创建订单 → 返 tradeNo（反腐层把 XbPlanPeriod→String 传 SDK）。
   Future<XbResult<String>> createOrder(
     int planId,

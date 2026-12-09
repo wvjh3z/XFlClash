@@ -355,7 +355,9 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
       canPop: !_busy,
       child: AlertDialog(
         backgroundColor: t.sf2,
-        constraints: const BoxConstraints(maxWidth: 300),
+        // Keep the two-button layout width when the footer becomes a spinner
+        // or progress bar. The route still constrains it on narrow screens.
+        constraints: const BoxConstraints.tightFor(width: 272),
         insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
         titlePadding: const EdgeInsets.fromLTRB(22, 28, 22, 0),
         contentPadding: const EdgeInsets.fromLTRB(22, 16, 22, 20),

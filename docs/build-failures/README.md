@@ -7,6 +7,12 @@
 记录区分“失败已确认”“修复待实施”“受控验证通过”“正式构建复验通过”，不能由后续不相关改动或一次本机成功替代。每次修复更新原事件，记录实际提交/工作区状态、正负控、正式入口及未验证边界，不另建重复事件。
 
 
+### v0.9.3 · 启动页与跨会话清理验收
+
+十轮启动修订的首次组合验收在隔离目录缺少 `test/xboard/services/sentry_attach_window_test.dart`，加载失败；同步同一工作区测试源码后重跑，实入口、attach 和 Sentry 组合 9/9 通过，品牌启动页单独 6/6，通过十轮回归 365 项。此前的永久未返回就绪探针零次 show；现有实入口用例覆盖回复丢失仍能显示、迟到回复不额外显示。此处是 Linux 方法通道受控验证，不是原生实窗或正式构建。
+
+首帧门槛改用每个容器的 Notifier 时，旧用例的 `overrideWithValue` 不适用于所锁定 API，改用生产注入方法。真实偏好文件 widget 夹具最初跨 fake-async 区域构造存储串行队列，引入测试自身的超时；把路径、存储和迁移启动放入 `runAsync` 后，能在文件路径仍未返回时验证等待页/退出，再释放并确认原文件未改写。旧注销夹具等待“新写入先排进旧队列”与新契约冲突；改为断言先得到 `refreshQueued`、旧锁未释放，再观察真实回放写入成功。Linux 独立节点相关模块回归共 392 项通过（13 个文件），另跑品牌 define 启动页 3/3、11 文件静态分析通过。未打包或复验各桌面 runner 实窗。
+
 ### v0.9.3 · Windows 安装器收尾原生夹具（2026-12-05）
 
 新夹具首次在中文 Windows 构建机运行时使用默认 GBK 读取 UTF-8 ISS 导致解码失败，改为显式 `utf-8-sig`。预置旧版文件使 Inno 弹出已有目录确认而阻塞自动化，仅测试模板禁用 DirExistsWarning；真实 Retry 用例初版在安装目录尚未确定的页面读取 `{app}`，现改为 Ready 页传递专属夹具 PID，在该进程窗口中实际点击重试。修订后 7 个收尾用例全部通过，正式产品模板不关闭目录提示，不以无害夹具替代正式出包/重启验收。详见 Docs 的 `evidence/windows-vc-finish-20261205/result.json`。
@@ -24,7 +30,6 @@
 
 `d297e24b` 的 macOS Intel 在符号工具自检中失败：`sentry_macos_spm_inventory_test.py` 用 Python 子进程模拟 Swift manifest 错误退出（预期退出码 7），实际先被测试设置的 0.2 秒时限判为超时。同一用例在本机 Linux 单独运行通过；没有证据确定 runner 当时的具体延迟来源。Android、两种 Windows 和两种 Linux 成功，macOS ARM 作业取消。工作区修复：非超时样例使用 10 秒，故意休眠的超时负控仍使用 0.2 秒；耗时断言允许各自时限加 3 秒清理余量，生产策略不变。Linux 受控验证：对子进程额外延迟 0.5 秒，旧版三个非超时样例均失败，修订后四种结果及脱敏断言均通过；无延迟时也通过。正式 macOS 作业待复验。
 
-
 | 底座版本 | 经验记录 | 适用范围 |
 | --- | --- | --- |
 | v0.8.93 | [完整历史复盘](v0.8.93.md) | 历史事件及跨平台教训；不是当前工具链指南 |
@@ -40,13 +45,13 @@
 | --- | --- | --- | --- |
 | [双端商店与交易回归](#双端商店与交易回归) | A/B 共用 Flutter 源码，vds-linux-android | 分析发现两处类型错误，另有测试夹具参数及节点可访问性断言问题 | 见下方逐轮证据，非安装包构建 |
 | [B42节点投影探针准备](#b42节点投影探针准备2026-11-18) | A/B共享节点UI；Linux JIT诊断 | 隔离准备树缺发行依赖；探针虚拟时钟未推进 | 均非生产修复；逐轮结果与恢复见专项报告，macOS真机待验 |
-| [Actions #173/#174 Linux APT](#actions-173174-linux-apt依赖失败2026-11-12) | A/build54、B/build42；Linux AMD64/ARM64 | Ubuntu归档DNS失败，update软失败后继续install，15分钟超时 | 严格索引/有界下载备源/离线安装已接线；定向66项通过，完整共享门禁本机缺CMake，正式CI待验 |
+| [Actions #173/#174 Linux APT](#actions-173174-linux-apt依赖失败2026-11-12) | A/build54、B/build42；Linux AMD64/ARM64 | Ubuntu归档DNS失败，update软失败后继续install，15分钟超时 | 严格索引/有界下载备源/离线安装已接线；定向66项通过，历史本机缺 CMake；后续 #175 及 #176 attempt 3 正式 CI 通过 |
 | [Linux build54节点断连](#linux-build54节点断连2026-11-11) | A Android ARM64 / Jenkins #6 | 首个远端sh前Remoting/WebSocket ClosedChannelException | 无工作区/无APK，节点现已恢复在线；底层原因未知，待授权重试 |
 | [Linux build53调度准备](#linux-build53调度准备2026-11-11) | A Android ARM64 / Linux节点 | 维护机缺Paramiko；SSH信任文件相对路径未解析 | 改用现有OpenSSH并按运维仓库根解析原信任文件，未绕过验证；正式构建结果另记 |
 | [套餐右上价格基线](#套餐右上价格基线回归2026-11-11) | 两品牌共享UI；Windows测试宿主 | 测试在布局/绘制阶段之外调用getDistanceToBaseline触发Flutter断言 | 改用dry baseline查询，保留几何断言；16项及两文件分析通过 |
 | [浅色表面与测速入口](#浅色表面与测速入口回归2026-11-11) | 两品牌共享UI；Windows隔离宿主 | 残留导入、夹具漏等菜单动画、点击已移出视口的标签 | 修正导入及测试交互前提，45项通过；既有弃用info、golden/设备边界保留 |
 | [套餐列表四行布局](#套餐列表四行布局回归2026-11-11) | 两品牌共享UI；Windows测试宿主 | 夹具把第4个逻辑段误当第4个显示行 | 改为实际可见行盒断言，16项通过；golden/设备待验 |
-| [Windows ARM64恢复](#windows-arm64-恢复准备2026-11-11) | A/B共享源码；A原生ARM构建 | #161–#167：请求/前置、路径、bootstrap、架构及教程插件STL1011 | 逐次索引及红绿证据见专项；#167窄作用域兼容已补，正式ARM复验待完成 |
+| [Windows ARM64恢复](#windows-arm64-恢复准备2026-11-11) | A/B共享源码；A原生ARM构建 | #161–#167：请求/前置、路径、bootstrap、架构及教程插件STL1011 | 逐次索引及红绿证据见专项；#167 窄作用域兼容已补；后续 A/B 正式 ARM 作业通过，见本页 #188/#189 核验 |
 | [品牌分组菜单回归](#品牌分组菜单回归2026-11-11) | A/B共享UI，Windows隔离宿主 | 重复激活错误pop内容页；测试准备/旧断言失败 | 稳定Page身份保护；17文件分两批186项通过，golden/设备待验 |
 | [VC诊断编译与复核](#vc诊断编译与来源分类2026-11-11) | A/B Windows共同安装器 | Inno预处理换行、PS_MINIVCL接口；协议丢失来源误判 | 原生四组中英/剪贴板正负控通过；完整maker/正式失败页/真实redist恢复待验 |
 | [#150 SDK访问](#actions-150-sdk认证2026-11-10) | B 全六目标 | 私有SDK clone退出128 | 诊断证实原Secret401；授权同步后#151越过检出，不把128直接当过期 |
@@ -91,7 +96,7 @@ Windows品牌注入回归准备（2026-11-13）：既有win11-build在独立C:/x
 
 报告先写RUNNER_TEMP/linux-package-deps.json（root产生但0644供runner读取），always再复制到build/dependency-retries/linux-apt.json；首传/上传重试均沿既有目录归档，避免改artifact根布局或被flutter clean丢掉。保留xvfb/dbus、WebKit4.1/libsoup3、curl/secret/jsoncpp、AppImage等依赖，FUSE按发行版明确选libfuse2或libfuse2t64，rpm仅amd64，取消用任意安装失败触发换包名的旧`||`路径。
 
-经验复核：v0.8.93 E2及v0.9.2 #140/#141要求按工具/阶段分类、有界重试、永久错误优先、取消清理和证据首传/重试一致；本次分别落入APT下载层和always归档，没有整套编译重试、关闭签名、升级amd64 Runner或延长步骤超时。旧workflow接线负控1项预期失败；最新APT/依赖契约26项、发行workflow契约40项均通过，actionlint/ShellCheck通过；四组真实APT只读indextargets解析与16个公开InRelease HTTPS读取通过（读取不替代APT GPG验签）。完整tool/check_release_workflow.py本机退出2：缺cmake，未恢复退役工具链，未以替身冒充完整门禁成功；正式新CI安装/制包待用户另行运行。原始四job日志、复现、正负控及缺项见Docs/evidence/actions-173-174-20261112。
+经验复核：v0.8.93 E2及v0.9.2 #140/#141要求按工具/阶段分类、有界重试、永久错误优先、取消清理和证据首传/重试一致；本次分别落入APT下载层和always归档，没有整套编译重试、关闭签名、升级amd64 Runner或延长步骤超时。旧workflow接线负控1项预期失败；最新APT/依赖契约26项、发行workflow契约40项均通过，actionlint/ShellCheck通过；四组真实APT只读indextargets解析与16个公开InRelease HTTPS读取通过（读取不替代APT GPG验签）。完整tool/check_release_workflow.py本机退出2：缺cmake，未恢复退役工具链，未以替身冒充完整门禁成功；该时点尚待正式 CI；据当时留存的 STATUS 记录，后续 #175 和 #176 attempt 3 已成功，不等同设备验收。原始四job日志、复现、正负控及缺项见Docs/evidence/actions-173-174-20261112。
 
 ### Linux build55状态回收停滞（2026-11-11）
 
@@ -530,3 +535,9 @@ Windows ARM64 在安装器 ISPP 预处理时触发 compiler family 守卫。该�
 `cd0af1c9` 的[品牌 A #182](https://github.com/wvjh3z/XFlClash/actions/runs/45726809515)全平台成功；[品牌 B #183 Windows ARM64](https://github.com/wvjh3z/XFlClash/actions/runs/45726835611/job/139599258045) 在 `Check brand resource checkout` 的 91 项测试中有一项超过 30 秒：`prepare_release_context_test.dart` 的 `real CLI parses YAML quotes/comments and preserves source counter`。随后 teardown 删除子进程工作目录报 Windows errno 32。该用例在两品牌作业均使用自建 brand_b fixture，连续调用真实 Dart CLI；#182 对应用例通过。不是 YAML 断言不匹配，也未到包内 CRT 验证。实际哪次子进程耗时及主机负载未确认；尚无本轮修复或 #183 重跑结果。
 
 #183 针对性修订：仅四次顺序调用真实 Dart CLI 的集成用例设 5 分钟总预算，每次调用限 60 秒并记录目标和耗时；超时终止子进程并等待退出与输出管道关闭后再清理工作目录，不自动重试或吞掉失败。受控挂起进程（2 秒预算）在 Windows AMD64 构建机约 2.09 秒超时并成功删除夹具，原 CLI 与其余专项共 5 项通过（复用本机已有 package config 执行；`dart run test` 的外层控制请求曾超时，未作为通过证据）。授权 Linux 主机以 CI 同组四文件验证 92 项通过。此验证不等于 GitHub Windows ARM64 runner 已验收，需从包含修订的新提交复验。
+
+### #188/#189：对 #177、#180/#181 和 #183 的正式构建复验
+
+两个品牌分别来自同一源 `c91b4834`。Android 品牌标识步骤与 Windows ARM64 安装器流程均已通过。直接核对 [A57 Windows ARM64 日志](https://github.com/wvjh3z/XFlClash/actions/runs/45914705232/job/140231400439) 和 [B44 Windows ARM64 日志](https://github.com/wvjh3z/XFlClash/actions/runs/45914729105/job/140231410380)：两批 `Check brand resource checkout` 和 `Verify final Windows PE architectures` 均成功。#183 出问题的四次 CLI 调用分别耗时 A 4603/4113/3972/3983 ms、B 4575/3870/3986/3938 ms；挂起负控分别在 2030/2032 ms 超时，两轮均完成清理和后续校验。两批 `sentry-symbol-evidence-…-windows-arm64` 归档内 `windows-architecture.json` 对 `vcruntime140_1.dll` 都报告 `0x8664`、`verified-microsoft-arm64x-crt` 及与 #180/#181 相同的摘要。至此上述故障的正式构建复验已通过，前文“待复验”为修订当时状态，不证明真机安装、系统加载或长期稳定性。
+
+中间批次：[B44 #186](https://github.com/wvjh3z/XFlClash/actions/runs/45831605052) 整体 failure，macOS ARM64 作业 cancelled（其余六个平台成功）；[#187](https://github.com/wvjh3z/XFlClash/actions/runs/45912623544) 为 cancelled。仅据这些状态不推定代码错误、取消人或 runner 容量原因。

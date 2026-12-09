@@ -62,6 +62,18 @@ void main() {
     expect(event.throwable, isNull);
   });
 
+  test('Windows missing executable observation is independent of the OS error', () {
+    final event = SentryBootstrap.desktopCoreStartupEvent(
+      const CoreStartupDiagnostic(
+        stage: CoreStartupStage.startProcess, reason: CoreStartupReason.processCreationFailed,
+        elapsedMs: 5, leaseAcquired: false, osError: 2,
+      ),
+      executableTypeAtReport: CoreExecutableObservation.file,
+    );
+    expect(event.contexts['desktop_core_start'], containsPair('os_error', 2));
+    expect(event.contexts['desktop_core_start'], containsPair('executable_type_at_report', 'file'));
+  });
+
   late FakeSentryRuntime runtime;
   FlutterExceptionHandler? originalHandler;
 
@@ -128,6 +140,47 @@ void main() {
   });
 
   group('application startup once before core initialization', () {
+    test('preference timeout fails closed even if the late read allows reporting', () async {
+      final read = Completer<bool>();
+      await SentryBootstrap.installForApplicationStartup(dsn: 'https://public@sentry.invalid/1',
+        release: '1', readEnabled: () => read.future, sharePreferenceWithSettings: true,
+        preferenceBudget: const Duration(milliseconds: 10));
+      expect(SentryBootstrap.takeInitialPreferenceRead, throwsA(isA<TimeoutException>()));
+      read.complete(true);
+      await pumpEventQueue();
+      expect(runtime.initializations, 0);
+      expect(SentryBootstrap.isEnabled, isFalse);
+    });
+    test('late native completion closes once and cannot enable or restart capture', () async {
+      final delayed = _DelayedNativeRuntime();
+      SentryBootstrap.setRuntimeForTest(delayed);
+      Future<void> start() => SentryBootstrap.installForApplicationStartup(
+        dsn: 'https://public@sentry.invalid/1', release: '1', readEnabled: () async => true,
+        nativeBudget: const Duration(milliseconds: 20));
+      await start();
+      expect(SentryBootstrap.restartRequired, isTrue);
+      expect(SentryBootstrap.isEnabled, isFalse);
+      await start();
+      await expectLater(SentryBootstrap.setUserOptOut(true), throwsA(isA<SentryRestartRequiredException>()));
+      delayed.release.complete();
+      await pumpEventQueue();
+      expect(delayed.initializations, 1);
+      expect(delayed.closes, 1);
+      expect(SentryBootstrap.isEnabled, isFalse);
+    });
+    test('late native failure is contained after startup has continued', () async {
+      final delayed = _DelayedNativeRuntime();
+      SentryBootstrap.setRuntimeForTest(delayed);
+      await SentryBootstrap.installForApplicationStartup(
+        dsn: 'https://public@sentry.invalid/1', release: '1', readEnabled: () async => true,
+        nativeBudget: const Duration(milliseconds: 20));
+      delayed.release.completeError(StateError('late native error'));
+      await pumpEventQueue();
+      expect(delayed.initializations, 1);
+      expect(delayed.closes, 1);
+      expect(SentryBootstrap.restartRequired, isTrue);
+      expect(SentryBootstrap.isEnabled, isFalse);
+    });
     test(
       'pending saved choice blocks initialization and concurrent duplicate calls',
       () async {
@@ -774,4 +827,13 @@ class _RestartPolicyRuntime extends FakeSentryRuntime
     implements SentryBootstrapRuntimePolicy {
   @override
   bool get preferenceChangesRequireRestart => true;
+}
+
+class _DelayedNativeRuntime extends _RestartPolicyRuntime {
+  final release = Completer<void>();
+  @override
+  Future<void> initialize(void Function(SentryFlutterOptions) configure) async {
+    await super.initialize(configure);
+    await release.future;
+  }
 }

@@ -20,11 +20,8 @@ class XbEmojiText extends StatelessWidget {
   final TextOverflow? overflow;
   final TextAlign? textAlign;
 
-  @override
-  Widget build(BuildContext context) {
-    // RichText does not inherit DefaultTextStyle as Text does. Resolve the
-    // surrounding platform font first, including when the caller omits style.
-    final effectiveStyle = DefaultTextStyle.of(context).style.merge(style);
+  /// Use the same emoji spans when measuring and painting a node name.
+  static TextSpan span(String text, TextStyle effectiveStyle) {
     final spans = <TextSpan>[];
     var last = 0;
     for (final match in emojiRegex().allMatches(text)) {
@@ -47,12 +44,18 @@ class XbEmojiText extends StatelessWidget {
     if (last < text.length) {
       spans.add(TextSpan(text: text.substring(last), style: effectiveStyle));
     }
+    return TextSpan(style: effectiveStyle, children: spans);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveStyle = DefaultTextStyle.of(context).style.merge(style);
     return RichText(
       textScaler: MediaQuery.of(context).textScaler,
       maxLines: maxLines,
       overflow: overflow ?? TextOverflow.clip,
       textAlign: textAlign ?? TextAlign.start,
-      text: TextSpan(style: effectiveStyle, children: spans),
+      text: span(text, effectiveStyle),
     );
   }
 }

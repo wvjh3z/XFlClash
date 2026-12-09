@@ -1,12 +1,156 @@
+import 'dart:async';
+
 import 'package:fl_clash/xboard/models/plan_item.dart';
 import 'package:fl_clash/xboard/widgets/xb_plan_details.dart';
 import 'package:fl_clash/xboard/widgets/xb_plan_device_help.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:fl_clash/xboard/providers/xboard_providers.dart';
+import 'package:fl_clash/xboard/sdk/xboard_service.dart';
+import 'package:fl_clash/xboard/models/xb_result.dart';
+import 'package:fl_clash/xboard/models/xb_domain_error.dart';
+import 'package:fl_clash/xboard/widgets/xb_plan_nodes_dialog.dart';
+import 'package:fl_clash/xboard/widgets/xb_emoji_text.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:material_ui/material_ui.dart';
 
+class _Service extends Mock implements XboardService {}
+
 void main() {
+  testWidgets('nodes are requested on tap for this plan only; failure and retry keep the dialog usable', (t) async {
+    final service = _Service();
+    final first = Completer<XbResult<List<PlanNodeItem>>>();
+    var calls = 0;
+    when(() => service.getPlanNodes(91)).thenAnswer((_) async {
+      if (++calls == 1) return first.future;
+      return const XbSuccess([(name: '香港 01', officialOnly: true)]);
+    });
+    await t.pumpWidget(ProviderScope(overrides: [xboardServiceProvider.overrideWithValue(service)],
+      child: const MaterialApp(home: Scaffold(body: XbPlanDetails(plan: PlanItem(
+        id: 91, name: '目标套餐', prices: [], transferEnableGb: 0,
+        description: '<p>🌐 可用节点：全节点可用</p><p>设备：5 台</p>',
+      )))),
+    ));
+    expect(calls, 0);
+    await t.tap(find.text('查看节点'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 350));
+    expect(find.text('正在实时获取节点'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    first.completeError(StateError('offline'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('重试'));
+    await t.pumpAndSettle();
+    expect(find.text('目标套餐 · 节点列表（包含 1 个节点）'), findsOneWidget);
+    expect(find.textContaining('官方客户端专属'), findsOneWidget);
+    await t.tap(find.text('我知道了'));
+    await t.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    verify(() => service.getPlanNodes(91)).called(2);
+    verifyNoMoreInteractions(service);
+  });
+  testWidgets('unavailable list, late response after closing, and successful empty list are distinct', (t) async {
+    final lateReply = Completer<XbResult<List<PlanNodeItem>>>();
+    var attempt = 0;
+    await t.pumpWidget(MaterialApp(home: Builder(builder: (context) => Scaffold(body: TextButton(
+      onPressed: () => showDialog<void>(context: context, builder: (_) => XbPlanNodesDialog(
+        plan: const PlanItem(id: 3, name: '套餐', prices: [], transferEnableGb: 0),
+        load: (_) async => switch (++attempt) {
+          1 => const XbFailure<List<PlanNodeItem>>(XbBusiness(XbBusinessKind.planNotFound, '此套餐暂未提供公开节点列表', null)),
+          2 => await lateReply.future,
+          _ => const XbSuccess<List<PlanNodeItem>>([]),
+        },
+      )), child: const Text('打开'),
+    )))));
+    await t.tap(find.text('打开'));
+    await t.pumpAndSettle();
+    expect(find.text('此套餐暂未提供公开节点列表'), findsOneWidget);
+    expect(find.text('暂无节点'), findsNothing);
+    expect(find.text('重试'), findsNothing);
+    await t.tap(find.text('我知道了'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('打开'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 350));
+    await t.tap(find.text('我知道了'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('打开'));
+    await t.pumpAndSettle();
+    lateReply.completeError(StateError('obsolete'));
+    await t.pumpAndSettle();
+    expect(find.text('暂无节点'), findsOneWidget);
+    expect(find.text('重试'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+  testWidgets('wrapped names share one row height and only the node list scrolls', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 640);
+    addTearDown(t.view.reset);
+    const longName = '新加坡 · 高速线路 · 官方客户端 · 测试节点 01';
+    final nodes = <PlanNodeItem>[
+      (name: '香港', officialOnly: false),
+      (name: longName, officialOnly: true),
+      for (var i = 0; i < 30; i++) (name: '节点 $i', officialOnly: false),
+    ];
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: XbPlanNodesDialog(
+      plan: const PlanItem(id: 1, name: '示例', prices: [], transferEnableGb: 0),
+      load: (_) async => XbSuccess(nodes),
+    ))));
+    await t.pumpAndSettle();
+    Finder row(String name) => find.ancestor(
+      of: find.byWidgetPredicate((w) => w is XbEmojiText && w.text == name),
+      matching: find.byType(Container),
+    ).first;
+    final short = t.getRect(row('香港'));
+    final long = t.getRect(row(longName));
+    expect(long.height, greaterThan(47));
+    expect(short.height, long.height);
+    expect(long.top - short.bottom, closeTo(14, .01));
+    final title = find.text('示例 · 节点列表（包含 32 个节点）');
+    final action = find.text('我知道了');
+    final headerRect = t.getRect(title);
+    final footerRect = t.getRect(action);
+    final list = find.byType(ListView);
+    expect(t.getSize(list).height, lessThanOrEqualTo(400));
+    await t.drag(list, const Offset(0, -240));
+    await t.pumpAndSettle();
+    expect(t.state<ScrollableState>(find.descendant(of: list, matching: find.byType(Scrollable))).position.pixels,
+        greaterThan(0));
+    expect(t.getRect(title), headerRect);
+    expect(t.getRect(action), footerRect);
+    expect(t.takeException(), isNull);
+  });
+  testWidgets('first VIP badge stays inside a narrow scrolling viewport at double text size', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 720);
+    addTearDown(t.view.reset);
+    final nodes = <PlanNodeItem>[
+      (name: '香港', officialOnly: true),
+      for (var i = 0; i < 24; i++) (name: '节点 $i', officialOnly: false),
+    ];
+    await t.pumpWidget(MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(2)),
+        child: child!,
+      ),
+      home: Scaffold(body: XbPlanNodesDialog(
+        plan: const PlanItem(id: 1, name: '示例', prices: [], transferEnableGb: 0),
+        load: (_) async => XbSuccess(nodes),
+      )),
+    ));
+    await t.pumpAndSettle();
+    final viewport = t.getRect(find.byType(ListView));
+    final badge = t.getRect(find.ancestor(of: find.text('VIP'), matching: find.byType(Container)).first);
+    final firstName = find.byWidgetPredicate((w) => w is XbEmojiText && w.text == '香港');
+    final card = t.getRect(find.ancestor(of: firstName, matching: find.byType(Container)).first);
+    expect(badge.top, greaterThanOrEqualTo(viewport.top - .01));
+    expect(badge.center.dy, closeTo(card.top, .01));
+    expect(badge.left, greaterThanOrEqualTo(card.left - .01));
+    expect(badge.right, closeTo(card.right - 9, .01));
+    expect(badge.bottom, lessThanOrEqualTo(t.getRect(firstName).top));
+    expect(t.takeException(), isNull);
+  });
   test('only decorate the device field, including section and br layouts', () {
     const unrelated = '<p>备注：请保管好设备</p>';
     expect(withPlanDeviceHelp(unrelated), unrelated);
@@ -18,11 +162,12 @@ void main() {
       expect(withPlanDeviceHelp(html), contains('设备同时使用<$deviceHelpTag>'));
     }
   });
-  testWidgets('inline question stays on the text center and does not add space above the device row', (t) async {
-    Future<void> show(String label) async {
-      await t.pumpWidget(ProviderScope(child: MaterialApp(home: Scaffold(body: XbPlanDetails(
-        compact: true, plan: PlanItem(id: 1, name: '示例', transferEnableGb: 0, prices: const [],
-          description: '<p>节点　全节点可用</p><p>$label　个人 5 台设备同时使用</p><p>重置　每月重置可用流量</p>'),
+  testWidgets('inline detail actions stay with the corresponding field', (t) async {
+    Future<void> show(bool actions, TargetPlatform platform, bool checkout) async {
+      await t.pumpWidget(ProviderScope(child: MaterialApp(theme: ThemeData(platform: platform), home: Scaffold(body: XbPlanDetails(
+        compact: true, tightDescription: checkout, plan: PlanItem(id: 1, name: '示例', transferEnableGb: 0, prices: const [],
+          description: '<p>流量　120 GB/月</p><p>${actions ? '节点' : '范围'}　全节点可用</p>'
+              '<p>${actions ? '设备' : '终端'}　个人 5 台设备同时使用</p><p>重置　每月重置可用流量</p>'),
       )))));
       await t.pumpAndSettle();
     }
@@ -33,11 +178,21 @@ void main() {
       final box = p.getBoxesForSelection(TextSelection(baseOffset:start,extentOffset:start+value.length)).first;
       return p.localToGlobal(box.toRect().center).dy;
     }
-    await show('终端');
-    final gap = middle('个人 5 台') - middle('全节点可用');
-    await show('设备');
-    expect(middle('个人 5 台') - middle('全节点可用'), closeTo(gap, 1));
-    expect(t.getCenter(find.byIcon(Icons.help_outline_rounded)).dy, closeTo(middle('个人 5 台'), 2));
+    for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+      for (final checkout in [false, true]) {
+        const rows = ['120 GB/月', '全节点可用', '个人 5 台', '每月重置'];
+        await show(false, platform, checkout);
+        final baseline = rows.map(middle).toList();
+        await show(true, platform, checkout);
+        final actual = rows.map(middle).toList();
+        for (var i = 1; i < rows.length; i++) {
+          expect(actual[i] - actual[i - 1], closeTo(baseline[i] - baseline[i - 1], 1),
+              reason: '$platform checkout=$checkout ${rows[i - 1]} → ${rows[i]}');
+        }
+        expect(t.getCenter(find.text('查看说明')).dy, closeTo(middle('个人 5 台'), 2));
+        expect(find.text('查看节点'), findsOneWidget);
+      }
+    }
   });
   testWidgets(
     'tap inline help, scroll on a narrow screen and dismiss without leaving plan',

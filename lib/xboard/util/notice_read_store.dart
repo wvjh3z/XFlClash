@@ -57,6 +57,31 @@ class NoticeReadStore {
     }
   }
 
+  Future<({String owner, List<XbNotice> notices})?> loadSnapshot(String key) async {
+    try {
+      final raw = (await _prefs).getString('xb_notice_body_v1_$key');
+      if (raw == null) return null;
+      final data = jsonDecode(raw) as Map;
+      return (owner: data['owner'] as String, notices: [for (final n in data['rows'] as List)
+        XbNotice(id: n[0], title: n[1], content: n[2],
+            createdAt: DateTime.fromMillisecondsSinceEpoch(n[3]), updatedAt: n[4])]);
+    } catch (_) { return null; }
+  }
+
+  Future<void> saveSnapshot(String key, List<XbNotice> notices, String owner) async {
+    try {
+      final prefs = await _prefs;
+      final raw = jsonEncode({'owner': owner, 'rows': [for (final n in notices)
+        [n.id, n.title, n.content, n.createdAt.millisecondsSinceEpoch, n.updatedAt]]});
+      final path = 'xb_notice_body_v1_$key';
+      if (notices.isEmpty || utf8.encode(raw).length > 512 * 1024) {
+        await prefs.remove(path);
+      } else {
+        await prefs.setString(path, raw);
+      }
+    } catch (_) { /* A cache write is not required to display live data. */ }
+  }
+
   /// 是否存在未读（拉回列表 vs 本地已读表）。永不抛。
   Future<bool> hasUnread(
     List<XbNotice> notices, {

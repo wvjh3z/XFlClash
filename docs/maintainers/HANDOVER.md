@@ -34,7 +34,7 @@
 
 ## 选择执行环境
 
-本机可做Git只读检查、Python文档/工具轻量检查；Windows原生预检去Windows构建机，Linux AMD64及Android专项去VDS。Linux ARM64和macOS原生环境按GitHub授权处理，不恢复已退役的VDS Linux ARM64构建路线。主机当前在线和工具完整性需当次核验，详见[环境能力](ACCESS.md#构建机与平台能力)。
+本机可做Git只读检查、Python文档/工具轻量检查；Windows原生预检去Windows构建机，Linux AMD64及Android专项去VDS。Linux ARM64、Windows ARM64 和 macOS 原生环境按GitHub授权处理，不恢复已退役的VDS Linux ARM64构建路线。主机当前在线和工具完整性需当次核验，详见[环境能力](ACCESS.md#构建机与平台能力)。
 
 先执行下方只读仓库核对，再按[WORKFLOWS](WORKFLOWS.md)选择检查。远端连接、当前授权和工具准备见[ACCESS](ACCESS.md)，不从历史任务目录复制命令直接出包。文档入口不需要任何AI专有插件；仓内上游AI配置的清单与边界见[说明](ACCESS.md#上游ai配置与工具加载边界)。
 

@@ -338,7 +338,7 @@ class PrivacyPage extends StatelessWidget {
           ]),
           TextSpan(children: [
             TextSpan(text: 'Crisp 在线客服', style: _strong),
-            TextSpan(text: '：已登录用户打开内嵌客服时，已有检测结果若为中国大陆公网 IPv4，会将该出口地址传给 Crisp 用于客服归属地查询；使用代理时可能是代理出口。'),
+            TextSpan(text: '：已登录用户打开内嵌客服时，会将已检测到的公网出口 IP（IPv4 或 IPv6，不区分国内外）传给 Crisp 用于客服归属地查询；使用代理时可能是代理出口。'),
           ]),
           TextSpan(children: [
             TextSpan(text: '支付服务商', style: _strong),

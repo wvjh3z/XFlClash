@@ -96,7 +96,7 @@ lib/xboard/util/
 
 > 新建二级页统一用 `XbBrandScaffold`，不手写 Scaffold+AppBar+主题（重复 5 处已收口）。
 
-字体沿用 FlClash 的平台默认策略，不固定中文字体或引入新的字体资源。品牌 `TextTheme` 用 `merge` 叠加字号/字重/颜色，保留 Material 的平台字体和排版属性；组件子主题从完整 `textTheme` 派生，避免以不完整 `TextStyle` 替换。普通文字用 `Text`；独立 `RichText` 必须显式继承 `DefaultTextStyle` 并读取 `MediaQuery.textScaler`，或使用自动继承的 `Text.rich`。只检查字符串存在不能证明真实设备字形正常。
+Windows 品牌普通文字优先使用系统 Microsoft YaHei UI；其他平台使用主题默认字体，不随包增加中文字体。品牌 `TextTheme` 用 `merge` 叠加字号/字重/颜色，保留 Material 的平台字体和排版属性；组件子主题从完整 `textTheme` 派生，避免以不完整 `TextStyle` 替换。普通文字用 `Text`；独立 `RichText` 必须显式继承 `DefaultTextStyle` 并读取 `MediaQuery.textScaler`，或使用自动继承的 `Text.rich`。只检查字符串存在不能证明真实设备字形正常。
 
 ---
 

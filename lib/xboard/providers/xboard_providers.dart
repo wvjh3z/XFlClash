@@ -17,13 +17,16 @@
 library;
 
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'subscription_sync_status.dart';
-import '../../providers/providers.dart' show coreStatusProvider;
+import '../../providers/providers.dart' show coreStatusProvider, initProvider;
 import '../../enum/enum.dart' show CoreStatus;
 
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart'
     show AppUpdateModel, TokenStorage, XBoardSDK;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
+import 'package:flutter/widgets.dart' show WidgetsBinding;
+import 'package:flutter_riverpod/flutter_riverpod.dart' show Provider, Notifier, NotifierProvider;
 
 import '../config/xboard_config.dart';
 import '../data/xboard_database.dart';
@@ -174,6 +177,19 @@ void Function(String)? captureSubscriptionWinnerRecorder(Ref ref) {
   };
 }
 
+final subscriptionFirstFrameProvider =
+    NotifierProvider<SubscriptionFirstFrame, Future<void>?>(SubscriptionFirstFrame.new);
+
+class SubscriptionFirstFrame extends Notifier<Future<void>?> {
+  @override
+  Future<void>? build() => null;
+
+  void waitForApplication(Future<void> frame) => state = frame;
+}
+
+final subscriptionCoreDisconnectedProvider = Provider<bool>((ref) =>
+    ref.watch(initProvider) && ref.watch(coreStatusProvider) == CoreStatus.disconnected);
+
 /// R4.6 订阅自动同步服务（组装：反腐层 + 加密订阅 + profile 端口 + DB + tokenStorage + 竞速候选）。
 ///
 /// **gate**：依赖 `xboardServiceProvider`（SDK 未就绪抛 StateError）+ tokenStorage 已注入
@@ -190,6 +206,13 @@ XboardSubscriptionService subscriptionService(Ref ref) {
     service: ref.watch(xboardServiceProvider),
     encrypted: ref.watch(encryptedSubscriptionServiceProvider),
     profilePort: RiverpodProfileSyncPort(ref),
+    waitForFirstFrame: () => ref.read(subscriptionFirstFrameProvider) ??
+        WidgetsBinding.instance.waitUntilFirstFrameRasterized,
+    startupCoreReady: () => ref.read(initProvider) &&
+        ref.read(coreStatusProvider) == CoreStatus.connected,
+    validationCoreReady: Platform.isWindows
+        ? () => ref.read(coreStatusProvider) == CoreStatus.connected
+        : null,
     db: ref.watch(xboardDatabaseProvider),
     tokenStorage: tokenStorage,
     flavorId: XboardConfig.current.flavorId,
@@ -213,7 +236,12 @@ XboardSubscriptionService subscriptionService(Ref ref) {
         const <String>[],
   );
   ref.listen(coreStatusProvider, (previous, next) {
-    if (next == CoreStatus.connected && previous != next) {
+    if (next == CoreStatus.connected && previous != next && ref.read(initProvider)) {
+      unawaited(service.onCoreReady());
+    }
+  });
+  ref.listen(initProvider, (previous, next) {
+    if (next && previous != true && ref.read(coreStatusProvider) == CoreStatus.connected) {
       unawaited(service.onCoreReady());
     }
   });

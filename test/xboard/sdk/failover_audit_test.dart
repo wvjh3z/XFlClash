@@ -63,6 +63,16 @@ void main() {
     );
   });
 
+  test('public plan display rejections do not retry against another API base', () async {
+    for (final status in [403, 404, 422, 429]) {
+      when(() => apis.planApi.getPlanNodes(23)).thenThrow(ApiException('fixture', status));
+      final result = await service.getPlanNodes(23);
+      expect(result.errorOrNull, status == 429 ? isA<XbRateLimit>() : isA<XbBusiness>());
+      expect(failoverCalls, 0);
+      verify(() => apis.planApi.getPlanNodes(23)).called(1);
+    }
+  });
+
   /// 审计「可重试」：首次网络失败 → failover → 重试（重试抛 Auth 以免依赖成功模型）。
   /// 证明点：failover 1 次 + body 执行 2 次 + 结果是重试那次的错误（XbUnauthorized）。
   Future<void> auditRetryable(

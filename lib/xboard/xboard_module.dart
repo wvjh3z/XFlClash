@@ -372,13 +372,11 @@ class XboardModule {
     if (SentryBootstrap.restartRequired) {
       container.invalidate(sentryReportingPreferenceProvider);
     }
-    try {
-      await container.read(sentryReportingPreferenceProvider.future);
-    } catch (_) {
+    unawaited(container.read(sentryReportingPreferenceProvider.future).then<void>((_) {}, onError: (Object _, StackTrace _) {
       debugPrint(
         '[XboardModule] reporting preference unavailable; reporting disabled',
       );
-    }
+    }));
 
     // R4.6 step2a：解析 TokenStorage。
     // - 显式注入（测试 fake / 调用方传）→ 用注入的。

@@ -44,7 +44,10 @@ enum XbSyncOutcome {
   subscriptionExpired,
   trafficExhausted,
   authExpired,
+  waitingForCore,
   coreUnavailable,
+  confirmationPending,
+  refreshQueued,
   failed,
   skipped,
 }
@@ -53,6 +56,16 @@ enum XbSyncOutcome {
 /// 返回已排序去重的 host 串（首发在前 + 地区序替补，R4.2 `subscriptionCandidates()`）；
 /// 空列表 → [EncryptedSubscriptionService] 退回原 URL host 兜底。
 typedef SubscriptionCandidatesProvider = List<String> Function();
+
+enum _ForcedRefresh { none, queued, running }
+
+/// A storage read failed twice without establishing ownership or logout.
+final class _IdentityUnavailable implements Exception {
+  const _IdentityUnavailable();
+}
+
+typedef _WrittenProfile = ({String owner, int revision, int id, String? winnerHost,
+  bool vpnActive, void Function(String)? recordWinner});
 
 final class _ValidationCandidate {
   const _ValidationCandidate({required this.owner, required this.revision,
@@ -76,6 +89,11 @@ class XboardSubscriptionService {
     SubscriptionCandidatesProvider? subscriptionCandidates,
     List<BootstrapEndpoint> Function()? subscriptionEndpoints,
     bool Function()? vpnActive,
+    bool Function()? startupCoreReady,
+    Future<void> Function()? waitForFirstFrame,
+    bool Function()? validationCoreReady,
+    Duration candidateRetention = const Duration(minutes: 2),
+    Duration startupProbeBudget = const Duration(milliseconds: 500),
     List<Duration> retryDelays = const [
       Duration(seconds: 3),
       Duration(seconds: 10),
@@ -94,6 +112,11 @@ class XboardSubscriptionService {
        _candidates = subscriptionCandidates ?? (() => const <String>[]),
        _endpoints = subscriptionEndpoints,
        _vpnActive = vpnActive ?? (() => false),
+       _startupCoreReady = startupCoreReady,
+       _waitForFirstFrame = waitForFirstFrame,
+       _validationCoreReady = validationCoreReady,
+       _candidateRetention = candidateRetention,
+       _startupProbeBudget = startupProbeBudget,
        _retryDelays = List.unmodifiable(retryDelays),
        _onWinnerHost = onWinnerHost,
        _captureWinnerRecorder = captureWinnerRecorder,
@@ -103,6 +126,17 @@ class XboardSubscriptionService {
        _flavorId = flavorId;
 
   final XboardService _service;
+  final bool Function()? _startupCoreReady;
+  final Future<void> Function()? _waitForFirstFrame;
+  bool _startupReleased = false;
+  bool get _canValidateAtStartup => _startupCoreReady?.call() != false;
+  ({String owner, int revision, bool force})? _startupRequest;
+  final bool Function()? _validationCoreReady;
+  final Duration _candidateRetention;
+  final Duration _startupProbeBudget;
+  bool _startupProbeInProgress = false;
+  bool _waitingForCleanup = false;
+  ({int revision, bool force})? _afterCleanup;
   final EncryptedSubscriptionService _encrypted;
   final ProfileSyncPort _port;
   final XboardDatabase _db;
@@ -148,7 +182,12 @@ class XboardSubscriptionService {
   CancelToken? _downloadCancel;
   String _stage = 'idle';
   _ValidationCandidate? _candidate;
+  // Keep only the session identity if a deferred candidate expires before
+  // Windows IPC becomes ready. Never retain its decrypted bytes past expiry.
+  ({String owner, int revision})? _deferredCoreRead;
   Timer? _candidateExpiry;
+  _WrittenProfile? _pendingConfirmation;
+  bool _retriedIdentity = false;
 
   void _clearCandidate() {
     _candidateExpiry?.cancel();
@@ -157,18 +196,38 @@ class XboardSubscriptionService {
   }
 
   Future<void> onCoreReady() async {
+    if (!_canValidateAtStartup) return;
     final pending = _inFlight;
     if (pending != null) await pending.future;
-    final candidate = _candidate;
-    if (candidate == null ||
-        !_isCurrent(candidate.revision) || _inFlight != null) {
+    if (!_canValidateAtStartup || _inFlight != null || _disposed) return;
+    final startup = _startupRequest;
+    if (startup != null) {
+      if (!_isCurrent(startup.revision)) {
+        _startupRequest = null;
+        return;
+      }
+      await sync(force: startup.force);
       return;
     }
-    await _sync(isRetry: true, validation: candidate);
+    final candidate = _candidate;
+    if (candidate != null && _isCurrent(candidate.revision) && _inFlight == null) {
+      await _sync(isRetry: true, validation: candidate);
+    }
+    // Retention may expire while the replay is waiting for the token or
+    // mutation queue. This ready notification still owns the chance to retry.
+    final deferred = _deferredCoreRead;
+    if (deferred != null && _candidate == null && _inFlight == null &&
+        _isCurrent(deferred.revision) && _validationCoreReady?.call() != false) {
+      await _sync();
+    }
   }
 
   void dispose() {
     _disposed = true;
+    _afterCleanup = null;
+    _startupRequest = null;
+    _pendingConfirmation = null;
+    _deferredCoreRead = null;
     _clearCandidate();
     _retryGeneration++;
     _retryTimer?.cancel();
@@ -206,21 +265,29 @@ class XboardSubscriptionService {
     final revision = _retryRevision;
     _retryOwner = null;
     _retryRevision = null;
+    if (owner == null || revision == null) return;
+    bool current() => generation == _retryGeneration && _isCurrent(revision);
+    if (!current()) return;
+    bool belongs;
     try {
-      if (owner != null &&
-          revision != null &&
-          await _ownsSession(owner, revision) &&
-          generation == _retryGeneration &&
-          _isCurrent(revision)) {
-        await _sync(isRetry: true, validation: _candidate);
-      }
+      belongs = await _ownsSession(owner, revision);
     } catch (_) {
-      debugPrint('[Subscription] retry session_check_failed');
+      if (!current()) return;
+      // Verify the same owner before dispatch. A storage error is not logout.
+      try {
+        belongs = await _ownsSession(owner, revision);
+      } catch (_) {
+        if (current()) _scheduleRetry(owner, revision);
+        return;
+      }
+    }
+    if (belongs && current()) {
+      await _sync(isRetry: true, validation: _candidate, retryOwner: owner);
     }
   }
 
   Completer<XbSyncOutcome>? _inFlight;
-  bool _pendingForce = false;
+  _ForcedRefresh _forcedRefresh = _ForcedRefresh.none;
   bool _reconciling = false;
 
   /// 是否正在同步（in-flight）。供 UI 区分「加载中」与「无套餐」（首页连接拦截 1-B：
@@ -234,6 +301,28 @@ class XboardSubscriptionService {
 
   /// R7 主同步（single-flight + force 队列，§ A）。
   Future<XbSyncOutcome> sync({bool force = false}) {
+    if (_waitingForCleanup) {
+      final revision = _sessionRevision();
+      if (!_isCurrent(revision)) return Future.value(XbSyncOutcome.skipped);
+      final previous = _afterCleanup;
+      _afterCleanup = (revision: revision,
+          force: force || (previous != null && previous.revision == revision && previous.force));
+      return Future.value(XbSyncOutcome.refreshQueued);
+    }
+    final waiting = _startupRequest;
+    if (waiting != null) {
+      final revision = _sessionRevision();
+      if (!_isCurrent(revision)) return Future.value(XbSyncOutcome.skipped);
+      if (waiting.revision == revision) {
+        if (!force && !_canValidateAtStartup) {
+          return Future.value(XbSyncOutcome.waitingForCore);
+        }
+        // Explicit refresh must recheck disk: the user may have deleted the
+        // profile since the initial probe. Keep the intent until it is served.
+        return _sync(force: force || waiting.force, retryOwner: waiting.owner);
+      }
+      _startupRequest = null;
+    }
     final candidate = _candidate;
     if (!force && candidate != null && _isCurrent(candidate.revision)) {
       return _sync(isRetry: true, validation: candidate);
@@ -245,38 +334,133 @@ class XboardSubscriptionService {
     bool force = false,
     bool isRetry = false,
     _ValidationCandidate? validation,
+    String? retryOwner,
   }) async {
     if (_disposed || _loggingOut || _reconciling) {
       return XbSyncOutcome.skipped; // 登出期间不同步（θ-8）。
     }
     final inFlight = _inFlight;
-    if (force) _clearCandidate();
     if (inFlight != null) {
-      if (force) _pendingForce = true; // 队列上限 1，多个 force 合并。
+      // One follow-up per shared flight. Later clicks join that follow-up;
+      // they must not invalidate the only copy it can validate offline.
+      if (force && _forcedRefresh == _ForcedRefresh.none) {
+        _clearCandidate();
+        _forcedRefresh = _ForcedRefresh.queued;
+      }
       return inFlight.future;
     }
+    // A timer may already have fired and be awaiting its token read. Cancel
+    // that continuation too, even when this flight only validates locally.
+    _retryGeneration++;
     _retryTimer?.cancel();
     _retryTimer = null;
     if (!isRetry) {
-      _clearCandidate();
-      _retryGeneration++;
-      _retryAttempt = 0;
+      _beginFreshRound();
     }
     final revision = _sessionRevision();
+    final deferred = _deferredCoreRead;
+    final recovering = deferred != null && deferred.revision == revision;
     String? ownerHash;
     final watch = Stopwatch()..start();
     final completer = Completer<XbSyncOutcome>();
+    _retriedIdentity = false;
     _inFlight = completer;
-    _onStarted?.call();
     var outcome = XbSyncOutcome.failed;
     try {
-      final token = await _tokenStorage.readToken();
-      if (token == null || token.isEmpty || !_isCurrent(revision)) {
+      try {
+        _onStarted?.call();
+      } catch (_) {
+        // A loading indicator is advisory, just like the completion observer.
+      }
+      final pending = _pendingConfirmation;
+      if (pending != null) {
+        if (!_isCurrent(pending.revision)) {
+          _pendingConfirmation = null; // Old-session cleanup owns its index.
+          _forcedRefresh = _ForcedRefresh.none;
+        } else {
+          ownerHash = pending.owner;
+          if (_queueBehindCleanup(ownerHash, revision, force)) {
+            outcome = XbSyncOutcome.refreshQueued;
+            return outcome;
+          }
+          if (force) _forcedRefresh = _ForcedRefresh.queued;
+          _retryable = false;
+          _transportFailure = false;
+          outcome = await _confirmWrittenProfile(pending);
+          _pendingConfirmation = null;
+          _deferredCoreRead = null;
+          if (outcome != XbSyncOutcome.skipped && _isCurrent(revision) &&
+              _forcedRefresh == _ForcedRefresh.queued) {
+            // Payment/manual refresh is a new read, not an acknowledgement of
+            // the old write. Run it outside the local mutation queue.
+            _forcedRefresh = _ForcedRefresh.running;
+            _beginFreshRound();
+            outcome = await _doSync(pending.owner, revision);
+          } else if (outcome == XbSyncOutcome.ok && pending.winnerHost != null &&
+              pending.vpnActive == _vpnActive()) {
+            pending.recordWinner?.call(pending.winnerHost!);
+          }
+          return outcome;
+        }
+      }
+      final starting = !_startupReleased && _startupCoreReady != null;
+      if (starting && _waitForFirstFrame != null) {
+        await _waitForFirstFrame();
+        if (!_isCurrent(revision)) {
+          outcome = XbSyncOutcome.skipped;
+          return outcome;
+        }
+      }
+      final token = await _readSyncToken(revision);
+      if (!_isCurrent(revision)) {
+        outcome = XbSyncOutcome.skipped;
+        return outcome;
+      }
+      if (token == null || token.isEmpty) {
+        _startupRequest = null;
+        if (recovering) {
+          _clearCandidate();
+          _deferredCoreRead = null;
+        }
         outcome = XbSyncOutcome.skipped;
         return outcome;
       }
       // 在网络请求前捕获归属，不能在 A 下载完成后才读取已属于 B 的 Token。
       ownerHash = userIdHashFromToken(token);
+      if (retryOwner != null && retryOwner != ownerHash) {
+        _startupRequest = null;
+        outcome = XbSyncOutcome.skipped;
+        return outcome;
+      }
+      if (recovering && ownerHash != deferred.owner) {
+        _clearCandidate();
+        _deferredCoreRead = null;
+        outcome = XbSyncOutcome.skipped;
+        return outcome;
+      }
+      if (_queueBehindCleanup(ownerHash, revision, force)) {
+        outcome = XbSyncOutcome.refreshQueued;
+        return outcome;
+      }
+      if (starting) {
+        if (!_canValidateAtStartup) {
+          final hasLocal = await _probeStartupProfile(ownerHash);
+          if (!await _ownsSession(ownerHash, revision)) {
+            outcome = XbSyncOutcome.skipped;
+            return outcome;
+          }
+          if (hasLocal != false && !_canValidateAtStartup) {
+            _startupRequest = (owner: ownerHash, revision: revision,
+                force: force || _forcedRefresh == _ForcedRefresh.queued);
+            outcome = XbSyncOutcome.waitingForCore;
+            return outcome;
+          }
+        }
+        _startupReleased = true;
+        _startupRequest = null;
+        // No HTTP request has been issued yet; one download serves all queued triggers.
+        _forcedRefresh = _ForcedRefresh.none;
+      }
       if (validation != null) {
         if (!identical(_candidate, validation) || validation.owner != ownerHash ||
             validation.revision != revision) {
@@ -288,11 +472,27 @@ class XboardSubscriptionService {
       } else {
         outcome = await _doSync(ownerHash, revision);
       }
-      if (_pendingForce && await _ownsSession(ownerHash, revision)) {
-        _pendingForce = false;
-        _clearCandidate();
+      if (_forcedRefresh == _ForcedRefresh.queued && await _ownsSession(ownerHash, revision)) {
+        _forcedRefresh = _ForcedRefresh.running;
+        _beginFreshRound();
         outcome = await _doSync(ownerHash, revision);
       }
+      final didFreshRead = validation == null || _forcedRefresh == _ForcedRefresh.running;
+      if (recovering && didFreshRead && _isCurrent(revision) &&
+          outcome != XbSyncOutcome.coreUnavailable && outcome != XbSyncOutcome.waitingForCore &&
+          outcome != XbSyncOutcome.skipped &&
+          _deferredCoreRead == deferred) {
+        _deferredCoreRead = null;
+      }
+    } on _IdentityUnavailable {
+      // Keep only the owner/revision (and the receipt if already written).
+      // A subsequent ready/manual notification can resume; do not spin on storage.
+      if (ownerHash != null && _isCurrent(revision)) {
+        _deferredCoreRead = (owner: ownerHash, revision: revision);
+      }
+      _retryable = false;
+      _transportFailure = false;
+      outcome = _pendingConfirmation == null ? XbSyncOutcome.failed : XbSyncOutcome.confirmationPending;
     } catch (e, s) {
       outcome = XbSyncOutcome.failed; // 永不抛。
       // #2 监测：网络/业务失败已在 _doSync 内归一为 outcome（不抛），故能到这里 = 未预期异常
@@ -314,7 +514,10 @@ class XboardSubscriptionService {
       }
       completer.complete(outcome);
       _inFlight = null;
-      _pendingForce = false;
+      // A later receipt confirmation must still serve an unfulfilled refresh.
+      if (_pendingConfirmation == null || _forcedRefresh != _ForcedRefresh.queued) {
+        _forcedRefresh = _ForcedRefresh.none;
+      }
       debugPrint(
         '[Subscription] sync stage=$_stage result=${outcome.name} '
         'ms=${watch.elapsedMilliseconds} retry=$_retryAttempt',
@@ -328,24 +531,103 @@ class XboardSubscriptionService {
     return outcome;
   }
 
+  void _beginFreshRound() {
+    _clearCandidate();
+    _retryAttempt = 0;
+  }
+
+  /// Unknown is not missing. Let Core readiness (or an explicit refresh)
+  /// resume without turning a transient local read error into a lost sync.
+  Future<bool?> _probeStartupProfile(String owner) async {
+    // File I/O cannot be cancelled by Future.timeout. Do not accumulate extra
+    // reads on repeated clicks, or let the expired scan start more file reads.
+    if (_startupProbeInProgress) return null;
+    _startupProbeInProgress = true;
+    final revision = _sessionRevision();
+    var expired = false;
+    Future<bool?> scan() async {
+      try {
+        final ids = await _db.findProfileIds(flavorId: _flavorId, userIdHash: owner);
+        for (final id in ids) {
+          if (expired || !_isCurrent(revision)) return null;
+          if (await _port.hasWrittenProfile(id)) return true;
+        }
+        return false;
+      } catch (error, stack) {
+        SentryBootstrap.captureException(error, stackTrace: stack, where: 'subscription startup profile lookup');
+        return null;
+      } finally {
+        _startupProbeInProgress = false;
+      }
+    }
+    return scan().timeout(_startupProbeBudget, onTimeout: () {
+      expired = true;
+      return null;
+    });
+  }
+
+  Future<XbSyncOutcome> _confirmWrittenProfile(_WrittenProfile pending) =>
+      _db.profileMutations.run(_flavorId, pending.owner, () async {
+        // Token storage can suspend while the user deletes the profile. Do not
+        // carry an existence check or an ownership index across that wait.
+        final belongs = await _ownsSession(pending.owner, pending.revision);
+        if (!_isCurrent(pending.revision)) return XbSyncOutcome.skipped;
+        final ids = await _db.findProfileIds(flavorId: _flavorId, userIdHash: pending.owner);
+        if (!_isCurrent(pending.revision)) return XbSyncOutcome.skipped;
+        final indexed = ids.contains(pending.id);
+        if (!belongs) {
+          if (indexed) await _discardProfile(pending.id, pending.owner);
+          return XbSyncOutcome.skipped;
+        }
+        final exists = indexed && await _port.hasWrittenProfile(pending.id);
+        if (!_isCurrent(pending.revision)) return XbSyncOutcome.skipped;
+        if (!exists) return XbSyncOutcome.failed;
+        if (ids.length > 1) {
+          _queueDuplicateCleanup(ids, pending.id, pending.owner, pending.revision);
+        }
+        return XbSyncOutcome.ok;
+      });
+
   Future<XbSyncOutcome> _doSync(String ownerHash, int revision) async {
     _retryable = false;
     _transportFailure = false;
     _stage = 'get_url';
     if (!await _ownsSession(ownerHash, revision)) return XbSyncOutcome.skipped;
+    if (_retriedIdentity && _forcedRefresh == _ForcedRefresh.queued) {
+      // The fetch is still ahead of us. It serves a click queued during
+      // credential recovery, but not one that arrives after we send it.
+      _forcedRefresh = _ForcedRefresh.running;
+    }
     // 1. 拿订阅 URL（含 token）。失败 → 用 getSubscription 区分无套餐 / 鉴权过期。
     final subUrlResult = await _service.getSubscribeUrl();
     if (!await _ownsSession(ownerHash, revision)) return XbSyncOutcome.skipped;
     if (subUrlResult case XbFailure(:final error)) {
-      if (_isUnauthorized(error)) return XbSyncOutcome.authExpired;
+      if (error is XbUnauthorized) return XbSyncOutcome.authExpired;
+      if (error is XbNetwork && error.kind == XbNetworkKind.cancelled) {
+        return XbSyncOutcome.skipped;
+      }
+      if (error is XbRateLimit) return XbSyncOutcome.failed;
       _retryable = error is XbNetwork;
       _transportFailure = _retryable;
+      // Both SDK methods call getSubscribe. Let the next scheduled URL read
+      // recover the download, rather than spending another round on a lookup
+      // whose result cannot supply the URL. Keep the final no-plan/auth check.
+      if (_retryable && _retryAttempt < _retryDelays.length) {
+        return XbSyncOutcome.failed;
+      }
       final sub = await _service.getSubscription();
       if (!await _ownsSession(ownerHash, revision)) {
         return XbSyncOutcome.skipped;
       }
       if (sub case XbFailure(:final error)) {
-        if (_isUnauthorized(error)) return XbSyncOutcome.authExpired;
+        if (error is XbUnauthorized) return XbSyncOutcome.authExpired;
+        if (error is XbNetwork && error.kind == XbNetworkKind.cancelled) {
+          return XbSyncOutcome.skipped;
+        }
+        if (error is XbRateLimit) {
+          _retryable = false;
+          _transportFailure = false;
+        }
         return XbSyncOutcome.failed;
       }
       if (sub case XbSuccess(:final data)) {
@@ -396,6 +678,10 @@ class XboardSubscriptionService {
         if (!await _ownsSession(ownerHash, revision) || !current()) {
           return XbSyncOutcome.skipped;
         }
+        if (!_canValidateAtStartup || _validationCoreReady?.call() == false) {
+          _stage = 'await_core_ready';
+          return XbSyncOutcome.coreUnavailable;
+        }
         _stage = 'lookup_profile';
         int? reservedId;
         try {
@@ -407,20 +693,9 @@ class XboardSubscriptionService {
             return XbSyncOutcome.skipped;
           }
           final liveIds = _port.currentProfileIds().toSet();
+          final selected = _port.selectedProfileId;
           final existingId =
-              ids.where(liveIds.contains).firstOrNull ?? ids.firstOrNull;
-          // Keep one recoverable identity, including when its main row is missing.
-          // Never drop cleanup evidence until both the old file and main row are gone.
-          for (final id in ids.where((id) => id != existingId)) {
-            if (!await _ownsSession(ownerHash, revision)) {
-              return XbSyncOutcome.skipped;
-            }
-            await _port.deleteProfile(
-              id,
-              recoveryOwner: ProfileRecoveryOwner(_flavorId, ownerHash),
-            );
-            await _db.deleteByProfileId(id);
-          }
+              ids.contains(selected) ? selected : (ids.where(liveIds.contains).firstOrNull ?? ids.firstOrNull);
           if (!await _ownsSession(ownerHash, revision)) {
             return XbSyncOutcome.skipped;
           }
@@ -450,10 +725,25 @@ class XboardSubscriptionService {
               _stage = 'write_apply_profile';
             },
           );
-          if (!await _ownsSession(ownerHash, revision)) {
-            await _discardProfile(newId, ownerHash);
-            return XbSyncOutcome.skipped;
+          try {
+            if (!await _ownsSession(ownerHash, revision)) {
+              await _discardProfile(newId, ownerHash);
+              return XbSyncOutcome.skipped;
+            }
+          } on _IdentityUnavailable {
+            if (_isCurrent(revision)) {
+              _pendingConfirmation = (owner: ownerHash, revision: revision, id: newId,
+                winnerHost: candidate.winnerHost, vpnActive: candidate.vpnActive,
+                recordWinner: candidate.recordWinner);
+              _clearCandidate();
+            }
+            rethrow;
           }
+          if (ids.length > 1) {
+            _queueDuplicateCleanup(ids, newId, ownerHash, revision);
+          }
+        } on _IdentityUnavailable {
+          rethrow; // Neither a bad profile nor proof of account change.
         } on ProfileSyncCancelled {
           if (reservedId != null) await _discardProfile(reservedId!, ownerHash);
           return XbSyncOutcome.skipped;
@@ -479,10 +769,24 @@ class XboardSubscriptionService {
         return XbSyncOutcome.ok;
       },
     );
-    if (writeOutcome == XbSyncOutcome.coreUnavailable && current() && !_pendingForce) {
+    // Expiry may clear the payload while validation is still in flight.
+    // Track its outcome independently: only a transient Core failure can
+    // authorize a fresh read on a later Windows ready notification.
+    final identity = (owner: ownerHash, revision: revision);
+    if ((_validationCoreReady != null || _startupCoreReady != null) && _isCurrent(revision)) {
+      if (writeOutcome == XbSyncOutcome.coreUnavailable &&
+          _forcedRefresh != _ForcedRefresh.queued) {
+        _deferredCoreRead = identity;
+      } else if (writeOutcome != XbSyncOutcome.skipped &&
+          _deferredCoreRead == identity) {
+        _deferredCoreRead = null;
+      }
+    }
+    if (writeOutcome == XbSyncOutcome.coreUnavailable && current() &&
+        _forcedRefresh != _ForcedRefresh.queued) {
       if (!replay) {
         _candidate = candidate;
-        _candidateExpiry = Timer(const Duration(minutes: 2), () {
+        _candidateExpiry = Timer(_candidateRetention, () {
           _retryTimer?.cancel();
           _retryGeneration++;
           _clearCandidate();
@@ -490,6 +794,9 @@ class XboardSubscriptionService {
       }
     } else if (identical(_candidate, candidate)) {
       _clearCandidate();
+    }
+    if (writeOutcome == XbSyncOutcome.coreUnavailable && !_canValidateAtStartup) {
+      return XbSyncOutcome.waitingForCore;
     }
     if (writeOutcome != XbSyncOutcome.ok) return writeOutcome;
 
@@ -512,7 +819,7 @@ class XboardSubscriptionService {
   Future<void> clearForSessionOwner(String ownerHash) {
     _loggingOut = true;
     dispose();
-    _pendingForce = false;
+    _forcedRefresh = _ForcedRefresh.none;
     if (ownerHash.isEmpty || ownerHash == 'anon') return Future<void>.value();
     // 同一个已经结束的服务只清理一次。重复认证失败/登出通知不能在新会话开始后
     // 再次按 owner 扫描，误删新会话刚创建的 Profile。
@@ -528,7 +835,7 @@ class XboardSubscriptionService {
     final stop = deferred
         ? _deactivateSessionOwner(ownerHash)
         : Future<void>.value();
-    final cleanup = _db.profileMutations.run(_flavorId, ownerHash, () async {
+    final cleanup = _db.profileMutations.runCleanup(_flavorId, ownerHash, () async {
       await stop;
       await _clearSessionOwnerNow(ownerHash);
     });
@@ -644,9 +951,6 @@ class XboardSubscriptionService {
     EncryptedSubscriptionFailure.unknown => XbSyncOutcome.failed,
   };
 
-  bool _isUnauthorized(Object error) =>
-      error.runtimeType.toString().contains('XbUnauthorized');
-
   /// 从命中的加密订阅 URL 还原候选 host（`scheme://host[:port]`，对齐竞速候选形态）。
   String? _hostOf(String? url) {
     if (url == null) return null;
@@ -665,9 +969,26 @@ class XboardSubscriptionService {
   bool _isCurrent(int revision) =>
       !_disposed && !_loggingOut && _sessionRevision() == revision;
 
+  Future<String?> _readSyncToken(int revision) async {
+    try {
+      return await _tokenStorage.readToken();
+    } catch (_) {
+      if (!_isCurrent(revision)) return null;
+      if (_validationCoreReady == null || _inFlight == null) rethrow;
+      if (_retriedIdentity) throw const _IdentityUnavailable();
+      _retriedIdentity = true;
+      try {
+        return await _tokenStorage.readToken();
+      } catch (_) {
+        if (!_isCurrent(revision)) return null;
+        throw const _IdentityUnavailable();
+      }
+    }
+  }
+
   Future<bool> _ownsSession(String ownerHash, int revision) async {
     if (!_isCurrent(revision)) return false;
-    final token = await _tokenStorage.readToken();
+    final token = await _readSyncToken(revision);
     return _isCurrent(revision) &&
         token != null &&
         token.isNotEmpty &&
@@ -680,5 +1001,47 @@ class XboardSubscriptionService {
       recoveryOwner: ProfileRecoveryOwner(_flavorId, ownerHash),
     );
     await _db.deleteByProfileId(profileId);
+  }
+
+  /// Enqueue behind the commit without waiting for a destructive operation in
+  /// the user-facing flight. Never time out or unlock an outstanding delete.
+  void _queueDuplicateCleanup(List<int> ids, int keep, String owner, int revision) {
+    if (_waitingForCleanup || _forcedRefresh == _ForcedRefresh.queued) return;
+    final cleanup = _db.profileMutations.runCleanup(_flavorId, owner, () async {
+      if (!_isCurrent(revision) || !await _port.hasWrittenProfile(keep)) return;
+      final owned = await _db.findProfileIds(flavorId: _flavorId, userIdHash: owner);
+      if (!owned.contains(keep)) return;
+      for (final id in ids) {
+        if (id == keep || !owned.contains(id)) continue;
+        if (!await _ownsSession(owner, revision) || _port.selectedProfileId != keep) return;
+        await _discardProfile(id, owner);
+      }
+    }).catchError((Object error, StackTrace stack) {
+      SentryBootstrap.captureException(error, stackTrace: stack, where: 'subscription duplicate cleanup');
+    });
+    _watchCleanup(cleanup, owner, revision);
+  }
+
+  bool _queueBehindCleanup(String owner, int revision, bool force) {
+    final busy = _db.profileMutations.cleanupFor(_flavorId, owner);
+    if (busy == null) return false;
+    final alreadyForced = _afterCleanup == (revision: revision, force: true);
+    _afterCleanup = (revision: revision, force: force || alreadyForced || _forcedRefresh == _ForcedRefresh.queued);
+    if (!_waitingForCleanup) _watchCleanup(busy, owner, revision);
+    return true;
+  }
+
+  void _watchCleanup(Future<void> cleanup, String owner, int revision) {
+    _waitingForCleanup = true;
+    unawaited(cleanup.then<void>((_) async {
+      final flight = _inFlight;
+      if (flight != null) await flight.future;
+      _waitingForCleanup = false;
+      final next = _afterCleanup;
+      _afterCleanup = null;
+      if (next != null && next.revision == revision && _isCurrent(revision)) {
+        await _sync(force: next.force, retryOwner: owner);
+      }
+    }));
   }
 }

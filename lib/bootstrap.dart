@@ -149,17 +149,18 @@ class Bootstrap {
     return container;
   }
 
-  Future<void> attach() async {
+  Future<bool> attach() async {
     if (globalState.isAttach == true) {
-      return;
+      return true;
     }
-    await _initApp();
+    if (!await _initApp()) return false;
     globalState.isAttach = true;
+    return true;
   }
 
   ProviderContainer get _container => globalState.container;
 
-  Future<void> _initApp() async {
+  Future<bool> _initApp() async {
     unawaited(_container.read(systemActionProvider.notifier).updateTray());
     unawaited(
       _container.read(profilesActionProvider.notifier).autoUpdateProfiles(),
@@ -179,10 +180,7 @@ class Bootstrap {
     } else {
       unawaited(window?.hide());
     }
-    await _handleFailedPreference();
-    if (!await _handlerDisclaimer()) {
-      return;
-    }
+    if (!await _checkPreferences() || !await _handlerDisclaimer()) return false;
     await _showCrashRecoveryTip();
     await _container.read(coreActionProvider.notifier).startCore();
     if (!_bootDecision.isDegraded) {
@@ -193,6 +191,7 @@ class Bootstrap {
     unawaited(_container.read(mitmModulesActionProvider.notifier).autoUpdate());
     await bootGuard.markRunning();
     unawaited(_container.read(locationPermissionsProvider.notifier).refresh());
+    return true;
   }
 
   Future<void> _showCrashRecoveryTip() async {
@@ -225,8 +224,8 @@ class Bootstrap {
     return profile?.label.takeFirstValid(['$profileId']) ?? '$profileId';
   }
 
-  Future<void> _handleFailedPreference() async {
-    if (await preferences.isInit) return;
+  Future<bool> _checkPreferences() async {
+    if (await preferences.isInit) return true;
     final res = await dialogs.showMessage(
       title: currentAppLocalizations.tip,
       message: TextSpan(text: currentAppLocalizations.cacheCorrupt),
@@ -237,6 +236,7 @@ class Bootstrap {
     }
     // Saving here would rewrite the preferences file the user just chose to delete.
     await _container.read(systemActionProvider.notifier).handleExit(false);
+    return false;
   }
 
   /// Unattended desktop installs, such as a container nobody watches, accept

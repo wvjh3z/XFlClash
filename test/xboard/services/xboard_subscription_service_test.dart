@@ -3,6 +3,8 @@
 library;
 
 import 'dart:async';
+import 'package:fl_clash/enum/enum.dart' show CoreStatus;
+import 'package:fl_clash/providers/app.dart' show coreStatusProvider, initProvider;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/services/endpoint_race_controller.dart';
@@ -12,6 +14,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' show RateLimitKind;
 import 'package:mocktail/mocktail.dart';
 
 import 'package:fl_clash/xboard/config/bootstrap_constants.dart';
@@ -30,6 +33,40 @@ import '../../_fixtures/fake_token_storage.dart';
 import '_bootstrap_crypto_helper.dart';
 
 class _MockService extends Mock implements XboardService {}
+
+class _PausedTokenRead extends FakeTokenStorage {
+  _PausedTokenRead() : super(initialToken: 'tokA');
+  Completer<void>? nextRead;
+  Completer<void>? readStarted;
+  bool unavailable = false;
+  int unavailableReads = 0;
+
+  @override
+  Future<String?> readToken() async {
+    final gate = nextRead;
+    nextRead = null;
+    readStarted?.complete();
+    readStarted = null;
+    if (gate != null) await gate.future;
+    if (unavailable) {
+      unavailableReads++;
+      throw StateError('fixture storage unavailable');
+    }
+    return super.readToken();
+  }
+}
+
+class _CheckpointTokenStorage extends FakeTokenStorage {
+  _CheckpointTokenStorage() : super(initialToken: 'tokA');
+  int reads = 0;
+  bool Function(int read)? fail;
+
+  @override
+  Future<String?> readToken() async {
+    if (fail?.call(++reads) == true) throw StateError('fixture identity unavailable');
+    return super.readToken();
+  }
+}
 
 class _BlockedIndexDatabase extends XboardDatabase {
   _BlockedIndexDatabase() : super(NativeDatabase.memory());
@@ -62,7 +99,10 @@ class _FakePort implements ProfileSyncPort {
   Completer<void>? fileStarted;
   Completer<void>? fileGate;
   final Set<int> failingDeletes = {};
+  Future<void> Function()? beforeDeleting;
   final List<int> deletedIds = [];
+  @override
+  int? selectedProfileId;
   final List<int> deactivatedIds = [];
 
   ProfileRecoveryOwner? savedOwner, deletedOwner;
@@ -108,6 +148,7 @@ class _FakePort implements ProfileSyncPort {
     }
     if (failWrites) throw StateError('fixture write failure');
     profiles[id] = 'file:${yamlBytes.length}b';
+    selectedProfileId = id;
     return id;
   }
 
@@ -123,12 +164,18 @@ class _FakePort implements ProfileSyncPort {
   }) async {
     deletedOwner = recoveryOwner;
     deletedIds.add(profileId);
+    await beforeDeleting?.call();
     if (failingDeletes.contains(profileId)) throw StateError('delete failed');
     profiles.remove(profileId);
   }
 
   @override
   List<int> currentProfileIds() => profiles.keys.toList();
+
+  @override
+  Future<bool> hasWrittenProfile(int profileId) async =>
+      probeProfile != null ? await probeProfile!(profileId) : profiles.containsKey(profileId);
+  Future<bool> Function(int id)? probeProfile;
 }
 
 /// 可编程 dio adapter（按 host 返回 canned 密文 / 状态码 / 抛错）。
@@ -197,8 +244,14 @@ void main() {
     void Function(String)? onWinnerHost,
     void Function(String)? Function()? captureWinnerRecorder,
     bool Function()? vpnActive,
+    bool Function()? startupCoreReady,
+    Future<void> Function()? waitForFirstFrame,
+    Duration startupProbeBudget = const Duration(milliseconds: 500),
+    bool Function()? validationCoreReady,
+    Duration candidateRetention = const Duration(minutes: 2),
     FakeTokenStorage? tokenStorage,
     int Function()? sessionRevision,
+    void Function()? onStarted,
     void Function(XbSyncOutcome, int)? onOutcome,
     List<Duration> retryDelays = const [],
     String flavorId = 'brandA',
@@ -210,16 +263,518 @@ void main() {
       db: db,
       tokenStorage: tokenStorage ?? FakeTokenStorage(initialToken: 'tokA'),
       sessionRevision: sessionRevision,
+      onStarted: onStarted,
       onOutcome: onOutcome,
       retryDelays: retryDelays,
       subscriptionCandidates: () => candidates,
       onWinnerHost: onWinnerHost,
       captureWinnerRecorder: captureWinnerRecorder,
       vpnActive: vpnActive,
+      startupCoreReady: startupCoreReady,
+      waitForFirstFrame: waitForFirstFrame,
+      startupProbeBudget: startupProbeBudget,
+      validationCoreReady: validationCoreReady,
+      candidateRetention: candidateRetention,
       flavorId: flavorId,
     );
     addTearDown(instance.dispose);
     return instance;
+  }
+
+  for (final first in ['core', 'app']) {
+    test('production startup can prefetch after first frame: $first signal first', () async {
+      final frame = Completer<void>();
+      final c = ProviderContainer(overrides: [
+        xboardDatabaseProvider.overrideWithValue(db),
+        xboardServiceProvider.overrideWithValue(service),
+      ]);
+      addTearDown(c.dispose);
+      c.read(subscriptionFirstFrameProvider.notifier).waitForApplication(frame.future);
+      c.read(injectedTokenStorageProvider.notifier).set(FakeTokenStorage(initialToken: 'tokA'));
+      when(service.getSubscribeUrl).thenAnswer((_) async => const XbFailure(XbUnauthorized('fixture')));
+      final sync = c.read(subscriptionServiceProvider);
+      final flight = sync.sync(force: true);
+      final duplicate = sync.sync();
+      void connect() => c.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+      void initialized() => c.read(initProvider.notifier).value = true;
+      if (first == 'core') { connect(); } else { initialized(); }
+      await pumpEventQueue();
+      verifyNever(service.getSubscribeUrl);
+      frame.complete();
+      expect(await Future.wait([flight,duplicate]), everyElement(XbSyncOutcome.authExpired));
+      if (first == 'core') { initialized(); } else { connect(); }
+      await pumpEventQueue();
+      verify(service.getSubscribeUrl).called(1);
+    });
+  }
+
+  for (final cache in ['owned', 'absent', 'stale index', 'other owner']) {
+    test('first frame, download and Core readiness with $cache local configuration', () async {
+      var ready = false;
+      final frame = Completer<void>();
+      final adapter = _StubAdapter((_) async => _plain(cipher));
+      final s = sut(encWith(adapter), startupCoreReady: () => ready,
+        waitForFirstFrame: () => frame.future);
+      if (cache != 'absent') {
+        await db.putIndex(profileId: 77, flavorId: 'brandA', userIdHash: _hash(cache == 'other owner' ? 'other' : 'tokA'));
+        if (cache != 'stale index') port.profiles[77] = 'previous configuration';
+      }
+      final flight = s.sync(force: true);
+      final duplicate = s.sync(force: true);
+      await pumpEventQueue();
+      verifyNever(service.getSubscribeUrl);
+      frame.complete();
+      final cached = cache == 'owned';
+      expect(await Future.wait([flight,duplicate]), everyElement(XbSyncOutcome.waitingForCore));
+      expect(adapter.hits.length, cached ? 0 : 1);
+      expect(port.fileCalls, 0);
+      if (cached) expect(port.profiles[77], 'previous configuration');
+      ready = true;
+      await Future.wait([s.onCoreReady(),s.onCoreReady()]);
+      verify(service.getSubscribeUrl).called(1);
+      expect(adapter.hits.length, 1);
+      expect(port.fileCalls, 1);
+      if (cache == 'other owner') expect(port.profiles[77], 'previous configuration');
+    });
+  }
+  test('stalled local probe cannot hold a ready Core or publish a late decision', () async {
+    var ready = false;
+    final entered = Completer<void>(), release = Completer<bool>();
+    var probes = 0;
+    port.probeProfile = (_) {
+      if (++probes == 1) entered.complete();
+      return release.future;
+    };
+    await db.putIndex(profileId: 77, flavorId: 'brandA', userIdHash: _hash('tokA'));
+    final adapter = _StubAdapter((_) async => _plain(cipher));
+    final s = sut(encWith(adapter), startupCoreReady: () => ready,
+      startupProbeBudget: const Duration(milliseconds: 20));
+    final initial = s.sync();
+    await entered.future;
+    expect(await initial.timeout(const Duration(seconds: 2)), XbSyncOutcome.waitingForCore);
+    verifyNever(service.getSubscribeUrl);
+    expect(await s.sync(force: true), XbSyncOutcome.waitingForCore);
+    expect(await s.sync(force: true), XbSyncOutcome.waitingForCore);
+    expect(probes, 1);
+    ready = true;
+    await s.onCoreReady();
+    expect(port.fileCalls, 1);
+    release.complete(true);
+    await pumpEventQueue();
+    expect(adapter.hits, hasLength(1));
+  });
+
+  test('old session cannot prefetch after a late first frame', () async {
+    var revision = 1;
+    final frame = Completer<void>();
+    final adapter = _StubAdapter((_) async => _plain(cipher));
+    final s = sut(encWith(adapter), startupCoreReady: () => false,
+      waitForFirstFrame: () => frame.future, sessionRevision: () => revision);
+    final flight = s.sync(force: true);
+    revision++;
+    frame.complete();
+    expect(await flight, XbSyncOutcome.skipped);
+    await s.onCoreReady();
+    verifyNever(service.getSubscribeUrl);
+  });
+
+  for (final scenario in ['temporary read error', 'ready during error', 'account changed', 'session ended']) {
+    test('startup profile lookup error keeps only current intent: $scenario', () async {
+      var ready = false, revision = 1;
+      final token = FakeTokenStorage(initialToken: 'tokA');
+      final entered = Completer<void>(), release = Completer<void>();
+      port.probeProfile = (_) async {
+        entered.complete();
+        await release.future;
+        throw StateError('temporary fixture failure');
+      };
+      await db.putIndex(profileId: 77, flavorId: 'brandA', userIdHash: _hash('tokA'));
+      final adapter = _StubAdapter((_) async => _plain(cipher));
+      final s = sut(encWith(adapter), startupCoreReady: () => ready, tokenStorage: token,
+        sessionRevision: () => revision);
+      final initial = s.sync(force: true);
+      await entered.future;
+      Future<void>? wake;
+      if (scenario == 'ready during error') {
+        ready = true;
+        wake = s.onCoreReady();
+      }
+      release.complete();
+      expect(await initial, ready ? XbSyncOutcome.ok : XbSyncOutcome.waitingForCore);
+      await wake;
+      if (!ready) verifyNever(service.getSubscribeUrl);
+      if (scenario == 'account changed') await token.writeToken('tokB');
+      if (scenario == 'session ended') revision++;
+      ready = true;
+      await Future.wait([s.onCoreReady(), s.onCoreReady()]);
+      final writes = scenario == 'account changed' || scenario == 'session ended' ? 0 : 1;
+      expect(adapter.hits, hasLength(writes));
+      expect(port.fileCalls, writes);
+    });
+  }
+
+  test('explicit refresh rechecks cached profile and prefetches only after deletion', () async {
+    var ready = false;
+    await db.putIndex(profileId: 77, flavorId: 'brandA', userIdHash: _hash('tokA'));
+    port.profiles[77] = 'previous configuration';
+    final adapter = _StubAdapter((_) async => _plain(cipher));
+    final s = sut(encWith(adapter), startupCoreReady: () => ready);
+    expect(await s.sync(force: true), XbSyncOutcome.waitingForCore);
+    expect(await s.sync(force: true), XbSyncOutcome.waitingForCore);
+    verifyNever(service.getSubscribeUrl);
+    await port.deleteProfile(77);
+    await Future.wait([s.sync(force: true), s.sync(force: true)]);
+    expect(adapter.hits, hasLength(1));
+    expect(port.fileCalls, 0);
+    ready = true;
+    await s.onCoreReady();
+    expect(adapter.hits, hasLength(1));
+    expect(port.fileCalls, 1);
+  });
+
+  test('Core can finish starting while the first download is still pending', () async {
+    var ready = false;
+    final entered = Completer<void>(), release = Completer<void>();
+    final adapter = _StubAdapter((_) async {
+      entered.complete();
+      await release.future;
+      return _plain(cipher);
+    });
+    final s = sut(encWith(adapter), startupCoreReady: () => ready);
+    final download = s.sync(force: true);
+    await entered.future;
+    ready = true;
+    final wake = s.onCoreReady();
+    expect(port.fileCalls, 0);
+    release.complete();
+    expect(await download, XbSyncOutcome.ok);
+    await wake;
+    expect(adapter.hits, hasLength(1));
+    expect(port.fileCalls, 1);
+  });
+
+  test('slow startup releases expired prefetch bytes and fetches once when ready', () async {
+    var ready = false;
+    final adapter = _StubAdapter((_) async => _plain(cipher));
+    final s = sut(encWith(adapter), startupCoreReady: () => ready,
+        candidateRetention: Duration.zero);
+    expect(await s.sync(), XbSyncOutcome.waitingForCore);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(port.fileCalls, 0);
+    ready = true;
+    await Future.wait([s.onCoreReady(), s.onCoreReady()]);
+    expect(adapter.hits, hasLength(2));
+    expect(port.fileCalls, 1);
+  });
+
+  for (final failure in ['once', 'first attempt', 'persistent', 'changed owner']) {
+    test('scheduled network retry keeps a bounded credential budget: $failure', () async {
+      final token = _CheckpointTokenStorage();
+      final adapter = _StubAdapter((_) async => _plain(cipher));
+      var requests = 0;
+      when(service.getSubscribeUrl).thenAnswer((_) async => ++requests == 1
+          ? const XbFailure(XbNetwork(XbNetworkKind.unknown, 'offline'))
+          : const XbSuccess('https://orig.com/thunder/tok'));
+      final s = sut(encWith(adapter), tokenStorage: token,
+        retryDelays: const [Duration(minutes: 1), Duration(minutes: 1)]);
+      expect(await s.sync(), XbSyncOutcome.failed);
+      token.fail = (n) => failure == 'persistent' ||
+          (failure == 'first attempt' ? n <= 2 : n == 1);
+      if (failure == 'changed owner') await token.writeToken('tokB');
+      for (var i = 0; i < 4; i++) {
+        s.recoverPending();
+        await pumpEventQueue();
+      }
+      final recovered = failure == 'once' || failure == 'first attempt';
+      expect(requests, recovered ? 2 : 1);
+      expect(port.fileCalls, recovered ? 1 : 0);
+      if (failure == 'persistent') expect(token.reads, 4);
+      if (failure == 'changed owner') expect(token.reads, 2);
+    });
+  }
+
+  for (final manual in [false, true]) {
+    for (final readFails in [false, true]) {
+      test('deferred identity read: manual=$manual, one storage failure=$readFails', () async {
+        var ready = false;
+        final token = _PausedTokenRead();
+        final adapter = _StubAdapter((_) async => _plain(cipher));
+        final s = sut(encWith(adapter), tokenStorage: token,
+          candidateRetention: Duration.zero, validationCoreReady: () => ready);
+        expect(await s.sync(), XbSyncOutcome.coreUnavailable);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        ready = true;
+        final gate = token.nextRead = Completer<void>();
+        final recovery = s.onCoreReady();
+        final refresh = manual ? s.sync(force: true) : null;
+        if (readFails) {
+          gate.completeError(StateError('transient storage failure'));
+        } else {
+          gate.complete();
+        }
+        await recovery;
+        if (refresh != null) expect(await refresh, XbSyncOutcome.ok);
+        await s.onCoreReady();
+        final writes = manual && !readFails ? 2 : 1;
+        expect(port.fileCalls, writes);
+        expect(adapter.hits, hasLength(1 + writes));
+      });
+    }
+  }
+
+  // Sweep every identity read of the fixture's single-profile recovery,
+  // including beforeWrite, index reservation and the post-commit check.
+  for (var checkpoint = 1; checkpoint <= 10; checkpoint++) {
+    test('one unreadable identity at recovery checkpoint $checkpoint', () async {
+      var ready = false;
+      final token = _CheckpointTokenStorage();
+      final adapter = _StubAdapter((_) async => _plain(cipher));
+      final events = <XbSyncOutcome>[];
+      final s = sut(encWith(adapter), tokenStorage: token, validationCoreReady: () => ready,
+        candidateRetention: Duration.zero, onOutcome: (o, _) => events.add(o));
+      expect(await s.sync(), XbSyncOutcome.coreUnavailable);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      ready = true;
+      token.fail = (read) => read == checkpoint;
+      await s.onCoreReady();
+      expect(token.reads, greaterThan(checkpoint));
+      expect(events.last, XbSyncOutcome.ok);
+      expect(port.profiles, hasLength(1));
+      expect(port.fileCalls, 1);
+      expect(adapter.hits, hasLength(2));
+    });
+  }
+
+  for (final identity in ['same', 'changed', 'removed']) {
+    test('force requested while confirmation is unavailable survives only for the same owner: $identity', () async {
+      final token = _CheckpointTokenStorage();
+      final adapter = _StubAdapter((_) async => _plain(cipher));
+      final events = <XbSyncOutcome>[];
+      final s = sut(encWith(adapter), tokenStorage: token, validationCoreReady: () => true,
+        onOutcome: (o, _) => events.add(o));
+      token.fail = (_) => port.profiles.isNotEmpty;
+      expect(await s.sync(), XbSyncOutcome.confirmationPending);
+      expect(await s.sync(force: true), XbSyncOutcome.confirmationPending);
+      expect(port.fileCalls, 1);
+      expect(events, isNot(contains(XbSyncOutcome.ok)));
+      token.fail = null;
+      if (identity == 'changed') await token.writeToken('tokB');
+      if (identity == 'removed') await token.deleteToken();
+      await Future.wait([s.onCoreReady(), s.onCoreReady()]);
+      expect(events.last, identity == 'same' ? XbSyncOutcome.ok : XbSyncOutcome.skipped);
+      expect(port.profiles, hasLength(identity == 'same' ? 1 : 0));
+      expect(await db.allRows(), hasLength(identity == 'same' ? 1 : 0));
+      final total = identity == 'same' ? 2 : 1;
+      expect(port.fileCalls, total);
+      expect(adapter.hits, hasLength(total));
+    });
+  }
+
+  for (final scenario in ['automatic', 'force', 'queued force', 'missing profile',
+    'missing index', 'force after deletion', 'failed fresh download', 'reassigned index',
+    'deleted during identity read', 'index reassigned during identity read']) {
+    test('receipt does not substitute for live profile or fresh download: $scenario', () async {
+      final token = _PausedTokenRead();
+      final start = port.fileStarted = Completer<void>();
+      final release = port.fileGate = Completer<void>();
+      var failDownload = false;
+      final adapter = _StubAdapter((_) async => _plain(cipher, code: failDownload ? 503 : 200));
+      final events = <XbSyncOutcome>[];
+      final s = sut(encWith(adapter), tokenStorage: token, validationCoreReady: () => true,
+        onOutcome: (o, _) => events.add(o));
+      final initial = s.sync();
+      await start.future;
+      token.unavailable = true;
+      release.complete();
+      expect(await initial, XbSyncOutcome.confirmationPending);
+      port.fileStarted = null;
+      port.fileGate = null;
+      token.unavailable = false;
+      final id = port.profiles.keys.single;
+      if (scenario == 'missing profile' || scenario == 'force after deletion') {
+        await port.deleteProfile(id);
+      }
+      if (scenario == 'missing index' || scenario == 'reassigned index') {
+        await db.deleteByProfileId(id);
+      }
+      if (scenario == 'reassigned index') {
+        await token.writeToken('tokB');
+        await db.putIndex(profileId: id, flavorId: 'brandA', userIdHash: userIdHashFromToken('tokB'));
+      }
+      if (scenario.endsWith('during identity read')) {
+        final entered = token.readStarted = Completer<void>();
+        final releaseRead = token.nextRead = Completer<void>();
+        final confirmation = s.onCoreReady();
+        await entered.future;
+        if (scenario == 'deleted during identity read') {
+          await port.deleteProfile(id);
+        } else {
+          await db.deleteByProfileId(id);
+          await db.putIndex(profileId: id, flavorId: 'brandA', userIdHash: userIdHashFromToken('tokB'));
+          await token.writeToken('tokB');
+        }
+        releaseRead.complete();
+        await confirmation;
+      } else if (scenario == 'queued force') {
+        final gate = token.nextRead = Completer<void>();
+        final confirmation = s.onCoreReady();
+        final refreshes = [s.sync(force: true), s.sync(force: true)];
+        gate.complete();
+        await confirmation;
+        expect(await Future.wait(refreshes), everyElement(XbSyncOutcome.ok));
+      } else if (scenario == 'force' || scenario == 'force after deletion') {
+        expect(await s.sync(force: true), XbSyncOutcome.ok);
+      } else if (scenario == 'failed fresh download') {
+        failDownload = true;
+        expect(await s.sync(force: true), isNot(XbSyncOutcome.ok));
+      } else {
+        await s.onCoreReady();
+      }
+      await s.onCoreReady();
+      final refreshed = ['force', 'queued force', 'force after deletion'].contains(scenario);
+      if (scenario == 'failed fresh download') {
+        expect(adapter.hits.length, greaterThan(1));
+      } else {
+        expect(adapter.hits, hasLength(refreshed ? 2 : 1));
+      }
+      expect(port.fileCalls, refreshed ? 2 : 1);
+      if (scenario == 'missing profile' || scenario == 'missing index' || scenario == 'deleted during identity read') {
+        expect(events.last, XbSyncOutcome.failed);
+      } else if (scenario == 'reassigned index' || scenario == 'index reassigned during identity read') {
+        expect(events.last, XbSyncOutcome.skipped);
+        expect(port.profiles, contains(id));
+        expect(await db.findProfileIds(flavorId: 'brandA', userIdHash: userIdHashFromToken('tokB')), [id]);
+      } else if (scenario != 'failed fresh download') {
+        expect(events.last, XbSyncOutcome.ok);
+        expect(port.profiles, hasLength(1));
+      }
+    });
+  }
+
+  for (final switched in [false, true]) {
+    test('persistent pre-write lookup failure retains recovery without granting ownership, switched=$switched', () async {
+      final token = _CheckpointTokenStorage();
+      final adapter = _StubAdapter((_) async => _plain(cipher));
+      final s = sut(encWith(adapter), tokenStorage: token, validationCoreReady: () => true);
+      // Stage the download, then lose access to credentials before publishing.
+      token.fail = (_) => adapter.hits.isNotEmpty;
+      expect(await s.sync(), XbSyncOutcome.failed);
+      expect(port.profiles, isEmpty);
+      expect(port.fileCalls, 0);
+      token.fail = null;
+      if (switched) await token.writeToken('tokB');
+      await Future.wait([s.onCoreReady(), s.onCoreReady()]);
+      expect(port.fileCalls, switched ? 0 : 1);
+      expect(adapter.hits, hasLength(switched ? 1 : 2));
+    });
+  }
+
+  for (final identity in ['same', 'changed', 'removed']) {
+    test('failed deferred identity reads are bounded and recheck $identity owner', () async {
+      var ready = false;
+      final token = _PausedTokenRead();
+      final adapter = _StubAdapter((_) async => _plain(cipher));
+      final s = sut(encWith(adapter), tokenStorage: token,
+        validationCoreReady: () => ready, candidateRetention: Duration.zero,
+        retryDelays: const [Duration(milliseconds: 2)]);
+      expect(await s.sync(), XbSyncOutcome.coreUnavailable);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      ready = true;
+      token.unavailable = true;
+      await s.onCoreReady();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(token.unavailableReads, 2);
+      expect(port.fileCalls, 0);
+      expect(adapter.hits, hasLength(1));
+      token.unavailable = false;
+      if (identity == 'changed') await token.writeToken('tokB');
+      if (identity == 'removed') await token.deleteToken();
+      await Future.wait([s.onCoreReady(), s.onCoreReady()]);
+      await s.onCoreReady();
+      expect(port.fileCalls, identity == 'same' ? 1 : 0);
+      expect(adapter.hits, hasLength(identity == 'same' ? 2 : 1));
+    });
+  }
+
+  for (final switched in [false, true]) {
+    test('Windows candidate expires during ready replay, switched=$switched', () async {
+      var ready = false;
+      final token = _PausedTokenRead();
+      final adapter = _StubAdapter((_) async => _plain(cipher));
+      final s = sut(encWith(adapter), tokenStorage: token,
+        validationCoreReady: () => ready,
+        candidateRetention: const Duration(milliseconds: 100));
+      expect(await s.sync(), XbSyncOutcome.coreUnavailable);
+      ready = true;
+      final gate = Completer<void>();
+      token.nextRead = gate;
+      final replay = s.onCoreReady();
+      final duplicate = s.onCoreReady();
+      await Future<void>.delayed(const Duration(milliseconds: 170));
+      if (switched) await token.writeToken('other-account');
+      gate.complete();
+      await Future.wait([replay, duplicate]);
+      expect(adapter.hits.length, switched ? 1 : 2);
+      expect(port.fileCalls, switched ? 0 : 1);
+    });
+  }
+
+  for (final scenario in ['same owner', 'changed owner', 'permanent error', 'late success']) {
+    test('Windows reconnect after candidate expires inside validation: $scenario', () async {
+      var ready = false;
+      final token = FakeTokenStorage(initialToken: 'tokA');
+      final adapter = _StubAdapter((_) async => _plain(cipher));
+      final s = sut(encWith(adapter), tokenStorage: token,
+        validationCoreReady: () => ready,
+        candidateRetention: const Duration(milliseconds: 120));
+      expect(await s.sync(), XbSyncOutcome.coreUnavailable);
+
+      ready = true;
+      final started = port.fileStarted = Completer<void>();
+      final gate = port.fileGate = Completer<void>();
+      final validating = s.onCoreReady();
+      await started.future;
+      ready = false;
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      if (scenario != 'late success') {
+        port.writeError = scenario == 'permanent error' ? StateError('invalid fixture')
+            : const ProfileValidationUnavailable('fixture disconnect');
+      }
+      gate.complete();
+      await validating;
+
+      if (scenario == 'changed owner') await token.writeToken('tokB');
+      port.fileStarted = null;
+      port.fileGate = null;
+      port.writeError = null;
+      ready = true;
+      await Future.wait([s.onCoreReady(), s.onCoreReady()]);
+      await s.onCoreReady();
+      final reads = scenario == 'same owner' ? 2 : 1;
+      expect(adapter.hits, hasLength(reads));
+      expect(port.fileCalls, reads);
+      expect(port.profiles, hasLength(
+        scenario == 'same owner' || scenario == 'late success' ? 1 : 0,
+      ));
+    });
+  }
+
+  for (final expired in [false, true]) {
+    test('Windows waits for Core before validation, expired candidate=$expired', () async {
+      var ready = false;
+      final adapter = _StubAdapter((_) async => _plain(cipher));
+      final s = sut(encWith(adapter), validationCoreReady: () => ready,
+        retryDelays: const [Duration(milliseconds: 1)],
+        candidateRetention: expired ? Duration.zero : const Duration(minutes: 2));
+      expect(await s.sync(), XbSyncOutcome.coreUnavailable);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(port.fileCalls, 0);
+      expect(await db.allRows(), isEmpty);
+      ready = true;
+      await Future.wait([s.onCoreReady(), s.onCoreReady()]);
+      expect(port.fileCalls, 1);
+      expect(adapter.hits.length, expired ? 2 : 1);
+    });
   }
 
   for (final stale in [false, true]) {
@@ -248,6 +803,37 @@ void main() {
       onOutcome: (_, _) => throw StateError('synthetic observer failure'));
     expect(await service.sync(), XbSyncOutcome.ok);
     expect(await service.sync(), XbSyncOutcome.ok);
+  });
+
+  test('throwing loading observer cannot strand later refreshes', () async {
+    final sync = sut(encWith(_StubAdapter((_) async => _plain(cipher))),
+        onStarted: () => throw StateError('loading observer unavailable'));
+    expect(await sync.sync(), XbSyncOutcome.ok);
+    expect(sync.isSyncing, isFalse);
+    expect(await sync.sync(force: true), XbSyncOutcome.ok);
+  });
+
+  test('manual refresh queued during the last validation retry has its own retry budget', () async {
+    final adapter = _StubAdapter((_) async => _plain(cipher));
+    final sync = sut(encWith(adapter), retryDelays: const [Duration(minutes: 1)]);
+    port.writeError = const ProfileValidationUnavailable('core unavailable');
+    expect(await sync.sync(), XbSyncOutcome.coreUnavailable);
+    final started = port.fileStarted = Completer<void>();
+    final gate = port.fileGate = Completer<void>();
+    sync.recoverPending();
+    await started.future;
+    final refresh = sync.sync(force: true);
+    port.fileStarted = null;
+    port.fileGate = null;
+    gate.complete();
+    expect(await refresh, XbSyncOutcome.coreUnavailable);
+    expect(port.fileCalls, 3);
+    port.writeError = null;
+    sync.recoverPending(); // Accelerate the new round's scheduled retry.
+    await pumpEventQueue();
+    expect(port.fileCalls, 4);
+    expect(port.profiles, hasLength(1));
+    expect(adapter.hits, hasLength(2)); // One download per fresh round.
   });
 
   for (final brand in ['brand_a', 'brand_b']) {
@@ -404,14 +990,23 @@ void main() {
           encWith(_StubAdapter((_) async => _plain(cipher))),
           flavorId: brand,
         );
-        expect(await s.sync(), XbSyncOutcome.failed);
+        expect(await s.sync(), XbSyncOutcome.ok);
         expect(
           await db.findProfileIds(flavorId: brand, userIdHash: _hash('tokA')),
           [1, 2],
         );
-        expect(port.fileCalls, 0);
+        expect(port.fileCalls, 1);
+        expect(port.selectedProfileId, 1);
+        expect(port.profiles[1], startsWith('file:'));
+        expect(port.profiles[2], 'duplicate');
+        await s.onCoreReady();
+        expect(port.fileCalls, 1);
+        await db.profileMutations.run(brand, _hash('tokA'), () async {});
+        await pumpEventQueue();
         port.failingDeletes.clear();
         expect(await s.sync(), XbSyncOutcome.ok);
+        await db.profileMutations.run(brand, _hash('tokA'), () async {});
+        await pumpEventQueue();
         expect(await s.sync(), XbSyncOutcome.ok);
         expect(
           await db.findProfileIds(flavorId: brand, userIdHash: _hash('tokA')),
@@ -422,7 +1017,125 @@ void main() {
     );
   }
 
+  for (final switchOwner in [false, true]) {
+    test('stalled duplicate cleanup releases sync and coalesces refresh, switch=$switchOwner', () async {
+      final owner = _hash('tokA');
+      await db.putIndex(profileId: 1, flavorId: 'brandA', userIdHash: owner);
+      await seedLegacyDuplicate(db, 2, 'brandA', owner);
+      port.profiles.addAll({1: 'selected', 2: 'duplicate'});
+      port.selectedProfileId = 1;
+      final entered = Completer<void>(), release = Completer<void>();
+      port.beforeDeleting = () { entered.complete(); return release.future; };
+      final token = FakeTokenStorage(initialToken: 'tokA');
+      final adapter = _StubAdapter((_) async => _plain(cipher));
+      final s = sut(encWith(adapter), tokenStorage: token);
+      expect(await s.sync().timeout(const Duration(seconds: 2)), XbSyncOutcome.ok);
+      await entered.future;
+      expect(s.isSyncing, isFalse);
+      expect(db.profileMutations.isBusy('brandA', owner), isTrue);
+      expect(await s.sync(force: true), XbSyncOutcome.refreshQueued);
+      expect(await s.sync(force: true), XbSyncOutcome.refreshQueued);
+      expect(adapter.hits, hasLength(1));
+      if (switchOwner) await token.writeToken('tokB');
+      release.complete();
+      await db.profileMutations.run('brandA', owner, () async {});
+      await pumpEventQueue();
+      expect(port.fileCalls, switchOwner ? 1 : 2);
+      expect(adapter.hits, hasLength(switchOwner ? 1 : 2));
+    });
+  }
+
+  for (final nextOwner in ['tokA', 'tokB']) {
+    test('new service sees cleanup of same owner only: $nextOwner', () async {
+      final owner = _hash('tokA');
+      await db.putIndex(profileId: 1, flavorId: 'brandA', userIdHash: owner);
+      await seedLegacyDuplicate(db, 2, 'brandA', owner);
+      port.profiles.addAll({1: 'selected', 2: 'duplicate'});
+      port.selectedProfileId = 1;
+      final entered = Completer<void>(), release = Completer<void>();
+      port.beforeDeleting = () async {
+        if (!entered.isCompleted) {
+          entered.complete();
+          await release.future;
+        }
+      };
+      final old = sut(encWith(_StubAdapter((_) async => _plain(cipher))));
+      expect(await old.sync(), XbSyncOutcome.ok);
+      await entered.future;
+      await old.clearForSessionOwner(owner).timeout(const Duration(seconds: 2));
+
+      final adapter = _StubAdapter((_) async => _plain(cipher));
+      final next = sut(encWith(adapter), tokenStorage: FakeTokenStorage(initialToken: nextOwner));
+      final sameOwner = nextOwner == 'tokA';
+      expect(await next.sync().timeout(const Duration(seconds: 2)),
+          sameOwner ? XbSyncOutcome.refreshQueued : XbSyncOutcome.ok);
+      if (sameOwner) expect(await next.sync(force: true), XbSyncOutcome.refreshQueued);
+      expect(adapter.hits, hasLength(sameOwner ? 0 : 1));
+      expect(db.profileMutations.isBusy('brandA', owner), isTrue);
+      final applied = port.fileStarted = Completer<void>();
+      release.complete();
+      if (sameOwner) await applied.future.timeout(const Duration(seconds: 2));
+      await db.profileMutations.run('brandA', owner, () async {});
+      await pumpEventQueue();
+      expect(adapter.hits, hasLength(1));
+      expect(port.profiles, hasLength(1));
+      expect((await db.allRows()).single.userIdHash, _hash(nextOwner));
+    });
+  }
+
+  test('keeps duplicate until post-write account confirmation and cleans without a new download', () async {
+    final owner = _hash('tokA');
+    await db.putIndex(profileId: 1, flavorId: 'brandA', userIdHash: owner);
+    await seedLegacyDuplicate(db, 2, 'brandA', owner);
+    port.profiles.addAll({1: 'older copy', 2: 'selected valid copy'});
+    port.selectedProfileId = 2;
+    final token = _CheckpointTokenStorage();
+    token.fail = (_) => port.profiles[2] != 'selected valid copy';
+    final adapter = _StubAdapter((_) async => _plain(cipher));
+    final s = sut(encWith(adapter), tokenStorage: token, validationCoreReady: () => true);
+    expect(await s.sync(), XbSyncOutcome.confirmationPending);
+    expect(port.selectedProfileId, 2);
+    expect(port.deletedIds, isEmpty);
+    token.fail = null;
+    await s.onCoreReady();
+    await db.profileMutations.run('brandA', owner, () async {});
+    expect(port.deletedIds, [1]);
+    expect(port.profiles.keys, [2]);
+    expect(port.fileCalls, 1);
+    expect(adapter.hits, hasLength(1));
+  });
+
   for (final brand in ['brand_a', 'brand_b']) {
+    for (final failure in ['network', 'validation', 'write', 'none']) {
+      test('$brand preserves selected legacy profile through $failure', () async {
+        final owner = _hash('tokA');
+        await db.putIndex(profileId: 1, flavorId: brand, userIdHash: owner);
+        await seedLegacyDuplicate(db, 2, brand, owner);
+        port.profiles.addAll({1: 'older copy', 2: 'selected valid copy'});
+        port.selectedProfileId = 2;
+        var ready = false;
+        final adapter = _StubAdapter((_) async => failure == 'network'
+            ? _plain('', code: 503) : _plain(cipher));
+        final s = sut(encWith(adapter), flavorId: brand, startupCoreReady: () => ready);
+        expect(await s.sync(force: true), XbSyncOutcome.waitingForCore);
+        expect(adapter.hits, isEmpty);
+        ready = true;
+        if (failure == 'validation') port.writeError = const FormatException('invalid candidate');
+        port.failWrites = failure == 'write';
+        await s.onCoreReady();
+        expect(port.selectedProfileId, 2);
+        if (failure == 'none') {
+          await db.profileMutations.run(brand, owner, () async {});
+          expect(port.profiles.keys, [2]);
+          expect(port.profiles[2], startsWith('file:'));
+          expect(port.deletedIds, [1]);
+        } else {
+          expect(port.profiles, {1: 'older copy', 2: 'selected valid copy'});
+          expect(port.deletedIds, isEmpty);
+          expect(await db.findProfileIds(flavorId: brand, userIdHash: owner), [1, 2]);
+        }
+      });
+    }
     for (final cleanupFails in [false, true]) {
       test(
         '$brand late old write cannot delete new session; cleanupFails=$cleanupFails',
@@ -445,27 +1158,19 @@ void main() {
           expect(await db.allRows(), hasLength(1));
           port.fileStarted = null;
           port.fileGate = null;
-          final next = sut(enc, flavorId: brand);
-          var nextFinished = false;
-          final nextFlight = next.sync().then((value) {
-            nextFinished = true;
-            return value;
+          final applied = Completer<XbSyncOutcome>();
+          final next = sut(enc, flavorId: brand, onOutcome: (outcome, _) {
+            if (outcome != XbSyncOutcome.refreshQueued && !applied.isCompleted) applied.complete(outcome);
           });
-          // Wait until the new local operation has really queued, not an arbitrary timer.
-          final watch = Stopwatch()..start();
-          while (db.profileMutations.pendingFor(brand, _hash('tokA')) < 3) {
-            if (watch.elapsed > const Duration(seconds: 5)) {
-              fail('new persistence did not queue');
-            }
-            await Future<void>.delayed(const Duration(milliseconds: 1));
-          }
-          expect(nextFinished, isFalse);
+          expect(await next.sync().timeout(const Duration(seconds: 2)), XbSyncOutcome.refreshQueued);
+          expect(db.profileMutations.pendingFor(brand, _hash('tokA')), 2);
+          expect(applied.isCompleted, isFalse);
           gate.complete();
           expect(
             await oldFlight,
             cleanupFails ? XbSyncOutcome.failed : XbSyncOutcome.skipped,
           );
-          expect(await nextFlight, XbSyncOutcome.ok);
+          expect(await applied.future.timeout(const Duration(seconds: 2)), XbSyncOutcome.ok);
           final nextId = (await db.allRows()).single.profileId;
           expect(port.profiles.keys, [nextId]);
           if (cleanupFails) expect(nextId, id);
@@ -826,6 +1531,50 @@ void main() {
     expect(calls, 1);
   });
 
+  test('refresh during the follow-up keeps its candidate for offline validation', () async {
+    final started = [Completer<void>(), Completer<void>()];
+    final gates = [Completer<void>(), Completer<void>()];
+    var downloads = 0;
+    final sync = sut(encWith(_StubAdapter((_) async {
+      final index = downloads++;
+      started[index].complete();
+      await gates[index].future;
+      return _plain(cipher);
+    })));
+    final first = sync.sync();
+    await started[0].future;
+    final second = sync.sync(force: true);
+    gates[0].complete();
+    await started[1].future;
+    final third = sync.sync(force: true);
+    port.writeError = const ProfileValidationUnavailable('offline core');
+    gates[1].complete();
+    expect(await Future.wait([first, second, third]), everyElement(XbSyncOutcome.coreUnavailable));
+    port.writeError = null;
+    await sync.onCoreReady();
+    expect(port.fileCalls, 3);
+    expect(downloads, 2);
+  });
+
+  test('late retry ownership check cannot redownload after core recovery succeeds', () async {
+    final tokens = _PausedTokenRead();
+    final adapter = _StubAdapter((_) async => _plain(cipher));
+    final sync = sut(encWith(adapter), tokenStorage: tokens,
+        retryDelays: const [Duration(minutes: 1)]);
+    port.writeError = const ProfileValidationUnavailable('offline core');
+    expect(await sync.sync(), XbSyncOutcome.coreUnavailable);
+    final gate = tokens.nextRead = Completer<void>();
+    sync.recoverPending();
+    expect(tokens.nextRead, isNull); // The timer path is checking ownership.
+    port.writeError = null;
+    await sync.onCoreReady();
+    expect(port.profiles, hasLength(1));
+    gate.complete();
+    await pumpEventQueue();
+    expect(adapter.hits, hasLength(1));
+    expect(port.fileCalls, 2);
+  });
+
   test('force 队列：in-flight 期间 force → 完成后补一次（上限 1）', () async {
     var calls = 0;
     when(() => service.getSubscribeUrl()).thenAnswer((_) async {
@@ -898,6 +1647,61 @@ void main() {
     final r = await s.sync();
     expect(r, XbSyncOutcome.failed);
   });
+
+  test('subscription metadata transport retries do not duplicate account reads', () async {
+    when(() => service.getSubscribeUrl()).thenAnswer(
+      (_) async => const XbFailure(XbNetwork(XbNetworkKind.unknown, 'offline')),
+    );
+    when(() => service.getSubscription()).thenAnswer(
+      (_) async => const XbFailure(XbNetwork(XbNetworkKind.unknown, 'offline')),
+    );
+    final outcomes = <XbSyncOutcome>[];
+    final sync = sut(encWith(_StubAdapter((_) async => _plain(cipher))),
+        retryDelays: const [Duration(minutes: 1), Duration(minutes: 1)],
+        onOutcome: (result, _) => outcomes.add(result));
+    expect(await sync.sync(), XbSyncOutcome.failed);
+    verifyNever(() => service.getSubscription());
+    sync.recoverPending();
+    await pumpEventQueue();
+    verifyNever(() => service.getSubscription());
+    sync.recoverPending();
+    await pumpEventQueue();
+    verify(() => service.getSubscribeUrl()).called(3);
+    verify(() => service.getSubscription()).called(1);
+    expect(outcomes, List.filled(3, XbSyncOutcome.failed));
+  });
+
+  test('cancelled metadata read does not query again or schedule recovery', () async {
+    when(() => service.getSubscribeUrl()).thenAnswer(
+      (_) async => const XbFailure(XbNetwork(XbNetworkKind.cancelled, 'cancelled')),
+    );
+    final sync = sut(encWith(_StubAdapter((_) async => _plain(cipher))),
+        retryDelays: const [Duration(minutes: 1)]);
+    expect(await sync.sync(), XbSyncOutcome.skipped);
+    sync.recoverPending();
+    await sync.recoverNetwork(1);
+    await pumpEventQueue();
+    verify(() => service.getSubscribeUrl()).called(1);
+    verifyNever(() => service.getSubscription());
+  });
+
+  for (final duringDiagnostic in [false, true]) {
+    test('HTTP 429 stops subscription recovery; diagnostic=$duringDiagnostic', () async {
+      const limited = XbRateLimit(RateLimitKind.generic, null, 'Too many requests');
+      when(() => service.getSubscribeUrl()).thenAnswer((_) async => XbFailure(
+          duringDiagnostic ? const XbNetwork(XbNetworkKind.unknown, 'offline') : limited));
+      when(() => service.getSubscription()).thenAnswer((_) async => const XbFailure(limited));
+      final sync = sut(encWith(_StubAdapter((_) async => _plain(cipher))));
+      expect(await sync.sync(), XbSyncOutcome.failed);
+      await sync.recoverNetwork(1);
+      verify(() => service.getSubscribeUrl()).called(1);
+      if (duringDiagnostic) {
+        verify(() => service.getSubscription()).called(1);
+      } else {
+        verifyNever(() => service.getSubscription());
+      }
+    });
+  }
 
   test('getSubscribeUrl 失败 + 无套餐 → noSubscription', () async {
     when(() => service.getSubscribeUrl()).thenAnswer(

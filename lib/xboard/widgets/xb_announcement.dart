@@ -1,10 +1,12 @@
 /// 公告 UI（form-a 首页）：标题旁「有新公告」胶囊 + 点击弹出公告 sheet。
 ///
 /// - 胶囊（[XbNoticePill]）：watch [noticeStateProvider]，仅 `hasUnread` 时显示（纯文字，无红点）。
-/// - 点击：**打开即已读**（用户决策）—— 本地标记已读（徽标消失，不重新请求正文）→ 弹 sheet。
+/// - 点击：**打开即已读**（用户决策）—— 弹窗首帧展示后，仅标记该快照（不重新请求正文）。
 /// - sheet 正文用 flutter_html 渲染（复用 §6.5 框架：emoji 分流 / 正文清洗 / 主题色 / 链接），
 ///   HTML 和 Markdown 共用正文样式与链接处理。
 library;
+
+import 'dart:async';
 
 import 'package:fl_clash/xboard/widgets/xb_emoji_text.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,6 +15,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/xb_notice.dart';
 import '../providers/notice_provider.dart';
+import '../providers/display_snapshot.dart';
 import '../providers/auth_state_provider.dart';
 import '../providers/xboard_providers.dart';
 import '../shell/sheets/sheet_scaffold.dart';
@@ -30,12 +33,17 @@ import 'xb_theme.dart' show XbTokens;
 final _openedSnapshot = NotifierProvider.autoDispose<_OpenedSnapshot, XbNoticeState?>(_OpenedSnapshot.new);
 class _OpenedSnapshot extends Notifier<XbNoticeState?> {
   @override
-  XbNoticeState? build() => null;
+  XbNoticeState? build() {
+    ref.watch(authStateProvider);
+    ref.watch(displaySnapshotKeyProvider);
+    return null;
+  }
   void acknowledge(XbNoticeState notice) => state = notice;
 }
 
-/// 「有新公告」胶囊（标题旁）。无未读 / 游客 / 未就绪 → 不占位。
-/// 桌面 [large]=true：字号 13 + 更大内距（与 `_HomeUpdatePill` 桌面态一致）。
+final noticeClockProvider = Provider<DateTime Function()>((_) => DateTime.now);
+
+/// 首页标题旁的未读公告入口。
 class XbNoticePill extends ConsumerStatefulWidget {
   const XbNoticePill({super.key, this.large = false});
 
@@ -48,36 +56,61 @@ class XbNoticePill extends ConsumerStatefulWidget {
 class _XbNoticePillState extends ConsumerState<XbNoticePill> {
   bool _opening = false;
   bool _visible = false;
-  final _age = Stopwatch()..start();
+  late final NoticeReadGate _gate;
+  Timer? _timer;
+  late final DateTime Function() _now;
+  DateTime? _success, _retryAt;
+  int _failures = 0;
+  XbNoticeState? _last;
+  Object? _owner;
+  bool get _foreground => WidgetsBinding.instance.lifecycleState == null ||
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+  bool get _active => mounted && _visible && _foreground && !_opening &&
+      ref.read(authStateProvider) == AuthState.authenticated && ref.read(bootstrapReadyProvider);
+
   late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(onResume: _refreshIfStale);
+    _gate = ref.read(noticeReadGateProvider);
+    _now = ref.read(noticeClockProvider);
+    _lifecycle = AppLifecycleListener(onStateChange: (_) {
+      _gate.setVisible(this, _visible && _foreground);
+      _schedule(returning: true);
+    });
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final visible = TickerMode.valuesOf(context).enabled && ModalRoute.of(context)?.isCurrent != false;
-    if (visible && !_visible) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _refreshIfStale());
+    if (visible != _visible) {
+      _visible = visible;
+      _gate.setVisible(this, visible && _foreground);
+      _timer?.cancel();
+      if (visible) WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _schedule(returning: true); });
     }
-    _visible = visible;
   }
 
-  void _refreshIfStale() {
-    if (!mounted || !_visible || _opening || _age.elapsed < const Duration(minutes: 1)) return;
-    final current = ref.read(noticeStateProvider);
-    if (!current.isLoading && !current.hasError) {
-      _age.reset();
-      ref.invalidate(noticeStateProvider);
-    }
+  void _schedule({bool returning = false}) {
+    _timer?.cancel();
+    if (!_active) return;
+    final state = ref.read(noticeStateProvider);
+    if (state.isLoading || (state.hasError && !xbIsRecoverableReadError(state.error))) return;
+    final now = _now();
+    final due = _retryAt ?? (_success ?? now).add(const Duration(minutes: 5));
+    final onReturn = returning && _retryAt == null && _success != null &&
+        now.difference(_success!) >= const Duration(minutes: 1);
+    _timer = Timer(onReturn || !due.isAfter(now) ? Duration.zero : due.difference(now), () {
+      if (_active && !ref.read(noticeStateProvider).isLoading) ref.invalidate(noticeStateProvider);
+    });
   }
 
   @override
   void dispose() {
+    _timer?.cancel();
+    _gate.setVisible(this, false);
     _lifecycle.dispose();
     super.dispose();
   }
@@ -85,34 +118,55 @@ class _XbNoticePillState extends ConsumerState<XbNoticePill> {
   Future<void> _open(XbNoticeState notice) async {
     if (!mounted || _opening) return;
     _opening = true;
+    _timer?.cancel();
+    final revision = ref.read(authStateProvider.notifier).sessionRevision;
     try {
-      await ref.read(noticeReadStoreProvider).markRead(
-        notice.notices, userIdHash: notice.userIdHash,
-      );
-      if (!mounted) return;
-      ref.read(_openedSnapshot.notifier).acknowledge(notice);
-      await showXbNoticeSheet(context, notice.notices);
+      await showXbNoticeSheet(context, notice.notices, onShown: () {
+        if (!mounted || revision != ref.read(authStateProvider.notifier).sessionRevision) return;
+        ref.read(_openedSnapshot.notifier).acknowledge(notice);
+        unawaited(ref.read(noticeReadStoreProvider).markRead(notice.notices, userIdHash: notice.userIdHash));
+      });
     } finally {
-      // No setState: disposal also safely releases this instance's guard.
       _opening = false;
+      if (mounted) _schedule(returning: true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final auth = ref.watch(authStateProvider);
+    final owner = (auth, ref.read(authStateProvider.notifier).sessionRevision,
+        ref.watch(displaySnapshotKeyProvider));
+    if (_owner != owner) {
+      _owner = owner; _last = null; _success = null; _retryAt = null; _failures = 0; _timer?.cancel();
+    }
     final result = ref.watch(noticeStateProvider);
+    final disk = ref.watch(noticeDiskSnapshotProvider).asData?.value;
+    if (!result.isLoading && !result.hasError && result.asData != null) _last = result.asData!.value;
     ref.listen(noticeStateProvider, (_, next) {
-      if (!next.isLoading) _age.reset();
+      if (next.isLoading) return;
+      if (next.hasError) {
+        _failures = (_failures + 1).clamp(1, 6);
+        _retryAt = _now().add(Duration(minutes: (1 << (_failures - 1)).clamp(1, 30)));
+        if (!xbIsRecoverableReadError(next.error)) _last = null;
+      } else {
+        _success = _now(); _retryAt = null; _failures = 0;
+      }
+      _schedule();
     });
     xbListenForPendingReadRecovery(context, ref,
       state: () => ref.read(noticeStateProvider),
       future: () => ref.read(noticeStateProvider.future),
-      current: () => _visible && ref.read(authStateProvider) == AuthState.authenticated,
+      current: () => _active,
       retry: () => ref.invalidate(noticeStateProvider),
     );
-    final s = result.asData?.value;
+    final s = _last ?? disk;
     final opened = ref.watch(_openedSnapshot);
-    if (result.hasError || s == null || !s.hasUnread || identical(s, opened)) return const SizedBox.shrink();
+    final alreadyOpened = s != null && opened != null && opened.userIdHash == s.userIdHash &&
+        s.notices.every((n) => opened.notices.any((seen) => seen.id == n.id && seen.updatedAt >= n.updatedAt));
+    if ((result.hasError && !xbIsRecoverableReadError(result.error)) || s == null || !s.hasUnread || alreadyOpened) {
+      return const SizedBox.shrink();
+    }
     final scheme = Theme.of(context).colorScheme;
     return GestureDetector(
       onTap: () => _open(s),
@@ -144,10 +198,17 @@ class _XbNoticePillState extends ConsumerState<XbNoticePill> {
 }
 
 /// 公告弹窗（底部 sheet）：标题「公告」+ 公告列表（标题↔日期 + 富文本正文）+「我知道了」。
-Future<void> showXbNoticeSheet(BuildContext context, List<XbNotice> notices) {
+Future<void> showXbNoticeSheet(BuildContext context, List<XbNotice> notices, {VoidCallback? onShown}) {
+  var reported = false;
   return showXbBottomSheet<void>(
     context: context,
     builder: (ctx) {
+      if (!reported && onShown != null) {
+        reported = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (ctx.mounted && ModalRoute.of(ctx)?.isCurrent == true) onShown();
+        });
+      }
       final t = XbTokens.of(ctx);
       final brand = Theme.of(ctx).colorScheme.primary;
       final quoteBg = Color.alphaBlend(brand.withValues(alpha: .05), t.sf2);

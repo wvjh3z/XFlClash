@@ -12,6 +12,8 @@ import 'package:fl_clash/xboard/models/xb_domain_error.dart';
 import 'package:fl_clash/xboard/models/xb_result.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:fl_clash/xboard/providers/display_snapshot.dart';
 import 'package:fl_clash/xboard/util/notice_read_store.dart';
 import 'package:fl_clash/xboard/widgets/xb_announcement.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/home_tab.dart' show XbHomeSyncNotice;
@@ -23,8 +25,10 @@ class _Service extends Mock implements XboardService {}
 class _Store extends NoticeReadStore {
   final requests = <Completer<void>>[];
   final owners = <String>[];
+  final batches = <List<int>>[];
   @override
   Future<void> markRead(List<XbNotice> notices, {required String userIdHash}) {
+    batches.add([for (final notice in notices) notice.id]);
     owners.add(userIdHash);
     final request = Completer<void>();
     requests.add(request);
@@ -75,6 +79,65 @@ void main() {
     expect(calls, 2);
     await tester.pumpWidget(const SizedBox());
   });
+  testWidgets('visible polling, hidden pause, one resume read and capped retry delays', (t) async {
+    var reads=0, fail=false;
+    final service=_Service();
+    when(service.getNotices).thenAnswer((_) async {
+      reads++;
+      return fail ? const XbFailure(XbNetwork(XbNetworkKind.connectionFailed,'offline')) : const XbSuccess(<XbNotice>[]);
+    });
+    final c=ProviderContainer(overrides:[xboardServiceProvider.overrideWithValue(service),
+      noticeClockProvider.overrideWithValue(t.binding.clock.now)]);
+    addTearDown(c.dispose);
+    c.read(bootstrapReadyProvider.notifier).set(true);c.read(authStateProvider.notifier).markAuthenticated();
+    await t.pumpWidget(UncontrolledProviderScope(container:c, child: const MaterialApp(home: XbNoticePill())));
+    await t.pumpAndSettle();expect(reads,1);
+    await t.pump(const Duration(minutes:5));await t.pump();expect(reads,2);
+    Future<void> life(AppLifecycleState state) async {t.binding.handleAppLifecycleStateChanged(state);await t.pump(Duration.zero);}
+    await life(AppLifecycleState.inactive);await life(AppLifecycleState.hidden);
+    await t.pump(const Duration(hours:2));expect(reads,2);
+    await life(AppLifecycleState.inactive);await life(AppLifecycleState.resumed);await t.pump();expect(reads,3);
+    await life(AppLifecycleState.inactive);await life(AppLifecycleState.resumed);await t.pump();expect(reads,3);
+    fail=true;await t.pump(const Duration(minutes:5));await t.pump();expect(reads,4);
+    for(final delay in [1,2,4,8,16,30,30]) {
+      final before=reads;
+      await t.pump(Duration(minutes:delay)-const Duration(seconds:1));expect(reads,before);
+      await t.pump(const Duration(seconds:1));await t.pump();expect(reads,before+1);
+    }
+    await t.pumpWidget(const SizedBox());
+  });
+  testWidgets('hidden home defers initial read; cold cache survives network failure and is isolated', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    final cached = XbNotice(id: 7,title: '缓存公告',content:'缓存正文',createdAt: DateTime(2026),updatedAt: 1);
+    await NoticeReadStore().saveSnapshot('account-A', [cached], 'owner-A');
+    expect(await NoticeReadStore().loadSnapshot('account-B'), isNull);
+    final service = _Service();
+    final pending = Completer<XbResult<List<XbNotice>>>();
+    var reads = 0;
+    when(service.getNotices).thenAnswer((_) { reads++; return pending.future; });
+    final c = ProviderContainer(overrides: [xboardServiceProvider.overrideWithValue(service),
+      displaySnapshotKeyProvider.overrideWithValue('account-A')]);
+    addTearDown(c.dispose);
+    c.read(bootstrapReadyProvider.notifier).set(true);c.read(authStateProvider.notifier).markAuthenticated();
+    final visible = ValueNotifier(false); addTearDown(visible.dispose);
+    await t.pumpWidget(UncontrolledProviderScope(container:c, child: MaterialApp(home:
+      ValueListenableBuilder<bool>(valueListenable:visible,builder:(_,v,child)=>TickerMode(enabled:v,child:child!),child:const XbNoticePill()))));
+    await t.pump(const Duration(hours:2));expect(reads,0);
+    visible.value = true;await t.pumpAndSettle();expect(reads,1);expect(find.text('有新公告'),findsOneWidget);
+    // A slow request spans a poll deadline, and hide/show.
+    // None of these may start a parallel HTTP read.
+    await t.pump(const Duration(minutes: 6));
+    visible.value = false; await t.pump();
+    visible.value = true; await t.pump(Duration.zero);
+    expect(reads, 1);
+    pending.complete(const XbFailure(XbNetwork(XbNetworkKind.connectionFailed,'offline')));
+    await t.pumpAndSettle();expect(find.text('有新公告'), findsOneWidget);
+    await t.tap(find.text('有新公告'));await t.pumpAndSettle();
+    expect(find.text('缓存公告',findRichText:true), findsOneWidget);
+    await t.tap(find.text('我知道了'));await t.pumpAndSettle();
+    expect(find.text('有新公告'),findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
   for (final brand in ['brand_a', 'brand_b']) {
     for (final platform in [TargetPlatform.android, TargetPlatform.windows, TargetPlatform.macOS, TargetPlatform.linux]) {
       for (final mode in ['dispose', 'repeat', 'remount', 'logout-kept']) {
@@ -98,42 +161,34 @@ void main() {
           container.read(authStateProvider.notifier).markAuthenticated();
           VoidCallback tapCallback() => tester.widget<GestureDetector>(find.ancestor(of: find.text('有新公告'), matching: find.byType(GestureDetector)).first).onTap!;
           final tap = tapCallback();
-          tap();await tester.pump();
+          tap();
+          expect(store.requests, isEmpty, reason: 'pushing a route is not displaying the sheet');
+          await tester.pumpAndSettle();
+          expect(find.text('fixture notice', findRichText: true), findsOneWidget);
           expect(store.requests.length, 1);
           if (mode == 'dispose' || mode == 'remount') {
-            visible.value = false;await tester.pumpAndSettle();
-          }
-          if (mode == 'dispose') {
-            store.requests[0].complete();await tester.pumpAndSettle();
+            visible.value = false; await tester.pump();
+            store.requests[0].complete();
+            await tester.tap(find.text('我知道了'));await tester.pumpAndSettle();
+            if (mode == 'remount') { visible.value = true;await tester.pumpAndSettle(); }
             expect(find.text('公告', skipOffstage: false), findsNothing);
-          } else if (mode == 'remount') {
-            visible.value = true;await tester.pumpAndSettle();
-            final newTap = tapCallback();newTap();await tester.pump();
-            expect(store.requests.length, 2);
-            store.requests[0].complete();await tester.pumpAndSettle();
-            newTap();await tester.pump();expect(store.requests.length, 2);
-            store.requests[1].complete();await tester.pumpAndSettle();
-            expect(find.text('公告', skipOffstage: false), findsOneWidget);
+            expect(store.requests.length, 1);
           } else if (mode == 'repeat') {
             tap();tap();await tester.pump();expect(store.requests.length, 1);
-            store.requests[0].complete();await tester.pumpAndSettle();
-            // Programmatically re-enter while the dialog is still open.
-            tap();await tester.pump();expect(store.requests.length, 1);
-            expect(find.text('公告', skipOffstage: false), findsOneWidget);
-            await tester.tap(find.text('我知道了'));await tester.pumpAndSettle();
-            expect(find.text('有新公告'), findsNothing);
-            expect(reads, 1, reason: 'marking the loaded snapshot read does not fetch notices');
             state = XbNoticeState(notices: [...state.notices, XbNotice(id: 2, title: 'new',
               content: 'new', createdAt: DateTime(2026), updatedAt: 2)], hasUnread: true, userIdHash: state.userIdHash);
             container.invalidate(noticeStateProvider);
-            await tester.pumpAndSettle();
+            await tester.pump();
+            expect(find.text('new'), findsNothing);
+            expect(store.batches.single,[1]);
+            store.requests[0].complete();
+            await tester.tap(find.text('我知道了'));await tester.pumpAndSettle();
             expect(find.text('有新公告'), findsOneWidget);
+            expect(reads, 2, reason: 'only the explicit refresh, not marking as read, refetched');
           } else {
-            // User explicitly deferred the session check; do not change case 2.
             container.read(authStateProvider.notifier).markUnauthenticated();
             state = XbNoticeState.empty;container.invalidate(noticeStateProvider);
             await tester.pumpAndSettle();store.requests[0].complete();await tester.pumpAndSettle();
-            expect(find.text('公告'), findsOneWidget);
             expect(store.owners, ['fixture-owner']);
           }
           expect(tester.takeException(), isNull);

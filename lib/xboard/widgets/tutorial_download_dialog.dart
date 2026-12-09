@@ -15,8 +15,9 @@ final tutorialManifestProvider = Provider<Future<AppUpdateModel?> Function(Tutor
   final sdk = ref.watch(xboardSdkProvider);
   return (package) async {
     if (sdk == null) throw StateError('Version service not ready');
-    return sdk.appUpdate.checkUpdate(platform: package.platform, abi: package.abi,
-        currentVersionCode: 0, format: package.format);
+    return sdk.appUpdate.getDownloadManifest(
+      platform: package.platform, abi: package.abi, format: package.format,
+    );
   };
 });
 final tutorialLaunchProvider = Provider<Future<bool> Function(Uri)>((_) =>

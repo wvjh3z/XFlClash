@@ -8,6 +8,7 @@ import '../util/html_link.dart';
 import '../util/html_text.dart';
 import 'xb_html_contrast.dart';
 import 'xb_plan_device_help.dart';
+import 'xb_plan_nodes_dialog.dart';
 import 'xb_emoji_text.dart';
 import 'xb_theme.dart';
 
@@ -58,6 +59,19 @@ class XbPlanDetails extends ConsumerWidget {
             extensions: [
               TagExtension.inline(tagsToExtend: const {deviceHelpTag}, child: const WidgetSpan(
                 alignment: PlaceholderAlignment.middle, child: XbPlanDeviceHelp(),
+              )),
+              TagExtension.inline(tagsToExtend: const {planNodesTag}, child: WidgetSpan(
+                alignment: PlaceholderAlignment.middle,
+                child: XbPlanDetailAction(label: '查看节点', onPressed: () {
+                  xbShowDialog<void>(
+                    context: context,
+                    brandColor: Theme.of(context).colorScheme.primary,
+                    builder: (_) => Consumer(builder: (context, dialogRef, _) => XbPlanNodesDialog(
+                      plan: plan,
+                      load: (id) => dialogRef.read(xboardServiceProvider).getPlanNodes(id),
+                    )),
+                  );
+                }),
               )),
               XbHtmlContrastExtension(background: t.card, foreground: t.on),
             ],

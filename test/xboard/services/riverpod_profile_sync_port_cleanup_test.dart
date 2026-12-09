@@ -1,6 +1,7 @@
 /// 认证失效清理使用真实端口、内存主库和临时文件，隔离原生内核。
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:drift/native.dart';
@@ -93,6 +94,35 @@ void main() {
     container!.listen(currentProfileIdProvider, (_, _) {});
     return container!.read(provider);
   }
+
+  test('confirm requires both a persisted row and the corresponding file', () async {
+    await seed(1, 'valid');
+    await seed(2, 'row only');
+    await File(pathFor(2)).delete();
+    await File(pathFor(3)).writeAsString('no row');
+    await seed(4, 'empty file');
+    await File(pathFor(4)).writeAsString('');
+    final port = portFor();
+    expect(await port.hasWrittenProfile(1), isTrue);
+    expect(await port.hasWrittenProfile(2), isFalse);
+    expect(await port.hasWrittenProfile(3), isFalse);
+    expect(await port.hasWrittenProfile(4), isFalse);
+  });
+
+  test('row deleted while resolving the file cannot confirm the receipt', () async {
+    await seed(1, 'account');
+    final entered = Completer<void>();
+    final resume = Completer<String>();
+    final port = portFor(profilePath: (_) {
+      entered.complete();
+      return resume.future;
+    });
+    final checked = port.hasWrittenProfile(1);
+    await entered.future;
+    await db.deleteProfile(1);
+    resume.complete(pathFor(1));
+    expect(await checked, isFalse);
+  });
 
   test('deactivation stops selected VPN but preserves in-flight write targets', () async {
     await seed(1, 'account');

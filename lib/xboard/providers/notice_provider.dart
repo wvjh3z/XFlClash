@@ -5,9 +5,12 @@
 /// **已读判定**：拉回列表 vs 本地已读表（[NoticeReadStore]）→ `hasUnread` 驱动首页徽标。
 library;
 
+import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/xb_notice.dart';
+import 'display_snapshot.dart';
 import '../models/xb_result.dart';
 import '../util/notice_read_store.dart';
 import 'auth_state_provider.dart';
@@ -37,6 +40,42 @@ final noticeReadStoreProvider = Provider<NoticeReadStore>(
   (_) => NoticeReadStore(),
 );
 
+/// Both layouts read the same feed; an auth/service reload while the home tab
+/// is hidden must wait for a visible reader before it sends a request.
+class NoticeReadGate extends ChangeNotifier {
+  final _readers = <Object>{};
+  void setVisible(Object reader, bool visible) {
+    if (visible ? _readers.add(reader) : _readers.remove(reader)) notifyListeners();
+  }
+  bool get visible => _readers.isNotEmpty;
+  Future<void> wait(Ref ref) async {
+    if (visible) return;
+    final ready = Completer<void>();
+    void wake() { if (visible && !ready.isCompleted) ready.complete(); }
+    addListener(wake);
+    ref.onDispose(() { removeListener(wake); if (!ready.isCompleted) ready.complete(); });
+    await ready.future;
+    removeListener(wake);
+  }
+}
+final noticeReadGateProvider = Provider<NoticeReadGate>((ref) {
+  final gate = NoticeReadGate();
+  ref.onDispose(gate.dispose);
+  return gate;
+});
+
+/// Disk data may be displayed while the independent live request is pending.
+final noticeDiskSnapshotProvider = FutureProvider.autoDispose<XbNoticeState?>((ref) async {
+  if (ref.watch(authStateProvider) != AuthState.authenticated || !ref.watch(bootstrapReadyProvider)) return null;
+  final key = ref.watch(displaySnapshotKeyProvider);
+  if (key == null) return null;
+  final store = ref.watch(noticeReadStoreProvider);
+  final snapshot = await store.loadSnapshot(key);
+  if (snapshot == null || !ref.mounted) return null;
+  return XbNoticeState(notices: snapshot.notices, userIdHash: snapshot.owner,
+      hasUnread: await store.hasUnread(snapshot.notices, userIdHash: snapshot.owner));
+});
+
 /// 首次读取以及显式刷新；首页保活时由徽标处理可见性及恢复。
 final noticeStateProvider = FutureProvider.autoDispose<XbNoticeState>((
   ref,
@@ -48,15 +87,25 @@ final noticeStateProvider = FutureProvider.autoDispose<XbNoticeState>((
 
   final service = ref.watch(xboardServiceProvider);
   final store = ref.watch(noticeReadStoreProvider);
+  final key = ref.watch(displaySnapshotKeyProvider);
+  final gate = ref.watch(noticeReadGateProvider);
+  while (!gate.visible && ref.mounted) { await gate.wait(ref); }
+  if (!ref.mounted) return XbNoticeState.empty;
   final result = await service.getNotices();
   final notices = switch (result) {
     XbSuccess(:final data) => data,
     XbFailure(:final error) => throw error,
   };
-  if (notices.isEmpty) return XbNoticeState.empty;
+
   if (!ref.mounted) return XbNoticeState.empty;
 
+  if (notices.isEmpty) {
+    if (key != null) await store.saveSnapshot(key, const [], 'anon');
+    return XbNoticeState.empty;
+  }
   final hash = await service.currentUserIdHash();
+  if (!ref.mounted) return XbNoticeState.empty;
+  if (key != null) await store.saveSnapshot(key, notices, hash);
   final hasUnread = await store.hasUnread(notices, userIdHash: hash);
   return XbNoticeState(
     notices: notices,

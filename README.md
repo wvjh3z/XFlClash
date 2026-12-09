@@ -6,7 +6,7 @@
 
 ## XFlclash
 
-XFlclash is a fork of [FlClash](https://github.com/chen08209/FlClash), with a branded Xboard client in `lib/xboard/`. The current product uses the Form A Home / Nodes / Mine interface; FlClash continues to provide the core, VPN, proxy, Profile and platform integration. The active upstream version and source revisions are recorded in the [upgrade baseline](docs/maintainers/UPGRADE_BASELINE.md); native release/device acceptance is tracked separately in Docs/STATUS.
+XFlclash is a fork of [FlClash](https://github.com/chen08209/FlClash), with a branded Xboard client in `lib/xboard/`. The current product uses the Form A Home / Nodes / Shop / Mine interface; FlClash continues to provide the core, VPN, proxy, Profile and platform integration. The active upstream version and source revisions are recorded in the [upgrade baseline](docs/maintainers/UPGRADE_BASELINE.md); native release/device acceptance is tracked separately in Docs/STATUS.
 
 ### Project documentation
 

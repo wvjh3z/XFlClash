@@ -17,11 +17,25 @@ final class TrayTitleView: NSView {
         }
     }
 
+    private var titleRedrawPending = false
+    override var needsDisplay: Bool {
+        didSet {
+            if !needsDisplay { titleRedrawPending = false }
+        }
+    }
     private var lines: [MeasuredLine] = [] {
-        didSet { needsDisplay = true }
+        // An already scheduled draw reads the newest lines. Re-marking the
+        // view dirty needlessly re-enters AppKit's display notification path.
+        didSet {
+            if !titleRedrawPending || !needsDisplay {
+                titleRedrawPending = true
+                needsDisplay = true
+            }
+        }
     }
 
     private var titleWidth: CGFloat = TrayTitleView.width
+    private var appliedTitle: String?
 
     private let attributes: [NSAttributedString.Key: Any] = [
         .font: TrayTitleView.font,
@@ -37,6 +51,10 @@ final class TrayTitleView: NSView {
     }
 
     func setTitle(_ title: String) -> Bool {
+        // `show` also supplies the title when just the menu or icon changes.
+        // The first empty title must still initialize the hidden state.
+        guard title != appliedTitle else { return false }
+        appliedTitle = title
         let wasHidden = isHidden
         let previousWidth = titleWidth
 
@@ -61,6 +79,7 @@ final class TrayTitleView: NSView {
 
     // Line boxes carry descender space, so centring them leaves the digits high.
     override func draw(_ dirtyRect: NSRect) {
+        titleRedrawPending = false
         guard !lines.isEmpty else {
             return
         }

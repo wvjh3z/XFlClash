@@ -53,22 +53,33 @@ class _FakePort implements ProfileSyncPort {
   }
 
   @override
-  Future<void> deleteProfile(int profileId) async => profiles.remove(profileId);
+  Future<void> deleteProfile(int profileId, {ProfileRecoveryOwner? recoveryOwner}) async => profiles.remove(profileId);
+  @override
+  Future<void> deactivateProfile(int profileId) async {}
   @override
   Future<int> putFileProfile({
     required int? profileId,
     required Uint8List yamlBytes,
     required String label,
     bool Function()? isSessionCurrent,
+    Future<void> Function(int profileId)? beforeWrite,
+    ProfileRecoveryOwner? recoveryOwner,
   }) async {
     if (isSessionCurrent?.call() == false) throw const ProfileSyncCancelled();
     final id = profileId ?? _next++;
+    await beforeWrite?.call(id);
     profiles[id] = 'file:$label';
     return id;
   }
 
   @override
   List<int> currentProfileIds() => profiles.keys.toList();
+
+  @override
+  int? get selectedProfileId => null;
+
+  @override
+  Future<bool> hasWrittenProfile(int profileId) async => profiles.containsKey(profileId);
 }
 
 void main() {
@@ -202,6 +213,7 @@ void main() {
           planId: 1,
           planName: '测试套餐',
           period: XbPlanPeriod.monthly,
+          catalogCents: 1200,
           estimatedCents: 1200,
         ),
       );

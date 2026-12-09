@@ -16,6 +16,8 @@ abstract class PricePlan with _$PricePlan {
   }) = _PricePlan;
 }
 
+typedef PlanNodeItem = ({String name, bool officialOnly});
+
 /// 套餐列表项。
 @freezed
 abstract class PlanItem with _$PlanItem {

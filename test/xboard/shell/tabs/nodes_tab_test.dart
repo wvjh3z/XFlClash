@@ -9,6 +9,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/providers/app.dart' show coreStatusProvider, initProvider;
 import 'package:fl_clash/models/models.dart' show ProxiesTabState, Group, Proxy, PatchClashConfig;
 import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/providers/config.dart' show patchClashConfigProvider;
@@ -241,7 +242,43 @@ void main() {
     );
     await tester.pump();
     expect(find.text('本机代理内核未就绪'), findsOneWidget);
+    expect(find.textContaining('已下载线路配置'), findsNothing);
     expect(find.text('请检查网络后刷新节点。'), findsNothing);
+  });
+
+  testWidgets('有效套餐的准备、获取和等待内核状态不引导购买', (tester) async {
+    await pumpNodes(tester, auth: AuthState.authenticated, extraOverrides: [
+      userProfileProvider.overrideWith((_) async => const XbDomainSubscription(
+        email: 'fixture@example.invalid', uuid: 'fixture', planId: 1, totalBytes: 100, usedBytes: 0,
+      )),
+    ]);
+    await tester.pump();
+    expect(find.text('线路准备中'), findsOneWidget);
+    final c = ProviderScope.containerOf(tester.element(find.byType(NodesTab)));
+    c.read(nodeReadPhaseProvider.notifier).set(NodeReadPhase.loading);
+    await tester.pump();
+    expect(find.text('正在获取线路'), findsOneWidget);
+    c.read(subscriptionSyncStatusProvider.notifier).publish(
+      XbSyncOutcome.waitingForCore, c.read(authStateProvider.notifier).sessionRevision,
+    );
+    await tester.pump();
+    expect(find.text('正在启动代理内核'), findsOneWidget);
+    expect(find.textContaining('已下载线路配置'), findsNothing);
+    expect(find.text('前往续费 / 购买'), findsNothing);
+    c.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+    c.read(initProvider.notifier).value = true;
+    await tester.pump();
+    expect(find.text('代理内核未连接'), findsOneWidget);
+    expect(find.text('正在启动代理内核'), findsNothing);
+    c.read(coreStatusProvider.notifier).value = CoreStatus.connecting;
+    await tester.pump();
+    expect(find.text('正在启动代理内核'), findsOneWidget);
+    c.read(subscriptionSyncStatusProvider.notifier).publish(
+      XbSyncOutcome.refreshQueued, c.read(authStateProvider.notifier).sessionRevision,
+    );
+    await tester.pump();
+    expect(find.text('线路刷新已排队'), findsOneWidget);
+    expect(find.text('正在获取线路'), findsNothing);
   });
 
   testWidgets('空列表且资料读取失败不引导购买', (tester) async {

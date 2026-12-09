@@ -107,6 +107,9 @@ class FakeIntegrationService implements XboardService {
   }
 
   @override
+  Future<XbResult<List<PlanNodeItem>>> getPlanNodes(int planId) async => const XbSuccess([]);
+
+  @override
   Future<XbResult<List<PlanItem>>> getPlans() async {
     await _delay;
     return XbResult.success(const [

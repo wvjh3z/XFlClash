@@ -16,8 +16,10 @@
 library;
 
 import 'dart:async';
+import 'dart:io' show FileSystemEntity, FileSystemEntityType;
 import 'dart:math';
 
+import 'package:fl_clash/common/path.dart' show appPath;
 import 'package:fl_clash/core/desktop/startup_diagnostic.dart';
 import 'package:flutter/foundation.dart'
     show
@@ -33,6 +35,8 @@ import 'core_startup_report_budget.dart';
 import 'sentry_native_storage.dart';
 import 'sentry_process_tags.dart';
 import 'windows_startup_sample.dart';
+
+enum CoreExecutableObservation { file, notFound, other, unavailable }
 
 /// Sentry tag key（DD-23 8 类）。
 class SentryTagKeys {
@@ -98,6 +102,7 @@ class _SdkRuntime
   @override
   Future<void> initialize(void Function(SentryFlutterOptions) configure) async {
     final nativeDatabasePath = await prepareXbSentryNativeDatabase();
+    if (SentryBootstrap.restartRequired) return; // The startup budget expired during local I/O.
     SentryFlutterOptions? configured;
     await SentryFlutter.init((options) {
       configured = options;
@@ -259,12 +264,16 @@ class SentryBootstrap {
     required Future<bool> Function() readEnabled,
     String? environment,
     bool sharePreferenceWithSettings = false,
+    Duration preferenceBudget = const Duration(milliseconds: 500),
+    Duration nativeBudget = const Duration(milliseconds: 750),
   }) => _applicationStartup ??= _installForApplicationStartup(
     dsn: dsn,
     release: release,
     environment: environment,
     readEnabled: readEnabled,
     sharePreferenceWithSettings: sharePreferenceWithSettings,
+    preferenceBudget: preferenceBudget,
+    nativeBudget: nativeBudget,
   );
 
   static Future<void> _installForApplicationStartup({
@@ -273,10 +282,12 @@ class SentryBootstrap {
     required String? environment,
     required Future<bool> Function() readEnabled,
     required bool sharePreferenceWithSettings,
+    required Duration preferenceBudget,
+    required Duration nativeBudget,
   }) async {
     late _StartupPreferenceRead preference;
     try {
-      preference = _StartupPreferenceRead.enabled(await readEnabled());
+      preference = _StartupPreferenceRead.enabled(await readEnabled().timeout(preferenceBudget));
     } catch (error, stackTrace) {
       preference = _StartupPreferenceRead.failed(error, stackTrace);
     }
@@ -286,7 +297,12 @@ class SentryBootstrap {
       release: release,
       environment: environment,
       userOptedOut: preference.enabled != true,
-    );
+    ).timeout(nativeBudget, onTimeout: () {
+      // Stop waiting, not the serialized native operation. Never start a
+      // second SDK while a partially installed crash handler may exist.
+      _restartRequired = true;
+      _enabled = false;
+    });
   }
 
   /// Consume the pre-container read once. An explicit provider reload after
@@ -380,9 +396,11 @@ class SentryBootstrap {
       });
       _sdkHandler = FlutterError.onError;
       _initialized = true;
-      await _runtime.configureScope((scope) => _tags.forEach(scope.setTag));
-      _enabled = true;
-      if (supportsDesktopCoreStartup(
+      if (!_restartRequired) {
+        await _runtime.configureScope((scope) => _tags.forEach(scope.setTag));
+      }
+      _enabled = !_restartRequired;
+      if (_enabled && supportsDesktopCoreStartup(
         configuration.environment,
         _tags['xb.platform'],
       )) {
@@ -399,6 +417,7 @@ class SentryBootstrap {
       if (needsRestart) throw const SentryRestartRequiredException();
       rethrow;
     }
+    if (_restartRequired) await _stop();
   }
 
   static Future<void> _stop() async {
@@ -543,9 +562,26 @@ class SentryBootstrap {
           desktopCoreStartupObserver != _recordDesktopCoreStartup) {
         return;
       }
+      // Observe only a failed direct Windows launch, after budget admission.
+      // This says what stat saw at report time, not why CreateProcess failed.
+      CoreExecutableObservation? executableType;
+      if (_tags['xb.platform'] == 'windows' &&
+          diagnostic.reason == CoreStartupReason.processCreationFailed &&
+          diagnostic.osError == 2) {
+        try {
+          final type = await FileSystemEntity.type(appPath.corePath);
+          executableType = type == FileSystemEntityType.file ? CoreExecutableObservation.file
+              : type == FileSystemEntityType.notFound ? CoreExecutableObservation.notFound : CoreExecutableObservation.other;
+        } catch (_) {
+          executableType = CoreExecutableObservation.unavailable;
+        }
+        if (!_enabled || !identical(configuration, _configuration) ||
+            desktopCoreStartupObserver != _recordDesktopCoreStartup) return;
+      }
       await runtime.captureCoreStartup(
         desktopCoreStartupEvent(
           diagnostic,
+          executableTypeAtReport: executableType,
           processTags: {
             'xb.platform': _tags['xb.platform']!,
             'xb.arch': _tags['xb.arch']!,
@@ -559,6 +595,7 @@ class SentryBootstrap {
   static SentryEvent desktopCoreStartupEvent(
     CoreStartupDiagnostic diagnostic, {
     Map<String, String> processTags = const {},
+    CoreExecutableObservation? executableTypeAtReport,
   }) => SentryEvent(
     message: SentryMessage('Desktop Core startup failed'),
     level: SentryLevel.error,
@@ -578,6 +615,7 @@ class SentryBootstrap {
         'lease_acquired_ms': ?diagnostic.leaseAcquiredMs,
         'ipc_peer_seen_ms': ?diagnostic.peerSeenMs,
         'os_error': ?diagnostic.osError,
+        'executable_type_at_report': ?executableTypeAtReport?.name,
         'exit_code': ?diagnostic.exitCode,
       },
   );
@@ -728,6 +766,7 @@ class SentryBootstrap {
   /// Apply the saved preference. Native platforms require a fresh process;
   /// SDK shutdown cannot prove that every native crash handler was removed.
   static Future<void> setUserOptOut(bool optedOut) {
+    if (_restartRequired) return Future.error(const SentryRestartRequiredException());
     if (optedOut ||
         (preferenceChangesRequireRestart && _userOptedOut != optedOut)) {
       _enabled = false;

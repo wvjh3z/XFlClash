@@ -420,6 +420,16 @@ void main() {
       expect((r as XbSuccess).data, 'https://h/sub/tok');
     });
 
+    test('subscription URL and account lookup preserve explicit HTTP 429', () async {
+      when(() => apis.subscriptionApi.getSubscribeUrl())
+          .thenThrow(ApiException('Too many requests', 429));
+      when(() => apis.subscriptionApi.getSubscription())
+          .thenThrow(ApiException('Too many requests', 429));
+      for (final result in [await service.getSubscribeUrl(), await service.getSubscription()]) {
+        expect((result as XbFailure).error, isA<XbRateLimit>());
+      }
+    });
+
     test('logout：条件清本地会话，不调用缺失的服务端撤销接口', () async {
       when(() => sdk.auth).thenReturn(apis.authApi);
       when(() => apis.authApi.logout()).thenThrow(Exception('server down'));

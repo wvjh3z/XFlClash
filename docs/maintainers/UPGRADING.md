@@ -37,7 +37,7 @@
 4. 新增、调整、移除接缝先告知具体文件、用途、必要性、平台及类型；新接缝/依赖按当前授权取得用户决策，已授权不重复询问。PATCHES/FLCLASH_ANCHORS仍是机器登记唯一源，不把功能表当白名单。现有pre-commit按固定路径触发，未覆盖全部登记文件；手动CI和hook未运行都不能作为守卫通过证据。
 5. 小批适配后先检查源码，再执行适当轻量回归和已授权主机预检。升级交付须在授权且有环境的主机按WORKFLOWS执行完整锚点及接缝白名单守卫，记录真实上游基线与结果；未执行标为待验，不恢复本机工具链。macOS/iOS无设备或无Runner结果时保留缺口，不拿Linux主题模拟代替原生验证。
 6. 按[ACCEPTANCE两级门槛](ACCEPTANCE.md#升级合并与发布门槛)分别判断可合并、可发布；取得对应授权后按[WORKFLOWS合并步骤](WORKFLOWS.md#合并升级成果到-main)操作。合并、构建、草稿上传、公开发布是不同动作，不相互推导授权。
-7. 每次失败更新[构建失败经验](../build-failures/README.md)，按底座版本归档实际修复及正负控。构建后的APK/EXE/AppImage/DMG、匹配符号和设备行为是独立验收。资源目前并非全自动覆盖：Android最终包契约不检查启动图标/横幅/Flutter logo，现有几何测试仅针对B；A及其他资源须按BUILD_RELEASE的专项成品步骤核验，不能以源图存在或CI通过替代。
+7. 每次失败更新[构建失败经验](../build-failures/README.md)，按底座版本归档实际修复及正负控。构建后的APK/EXE/AppImage/DMG、匹配符号和设备行为是独立验收。资源目前并非全自动覆盖：Android 最终 APK 的 Flutter 应用内 logo 已由 `tool/check_fallback_assets.py` 比对所选品牌源字节；该检查不验证启动器、横幅、通知小图标或设备实际呈现，这些资源仍须按 BUILD_RELEASE 的专项成品步骤核验，不能以源图存在或CI通过替代。
 
 ## 本次升级记录模板
 

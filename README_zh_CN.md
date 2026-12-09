@@ -6,7 +6,7 @@
 
 ## XFlclash
 
-XFlclash 是 [FlClash](https://github.com/chen08209/FlClash) 的二次开发，品牌 Xboard 客户端业务在 `lib/xboard/` 中维护。当前产品采用形态 A「首页 / 节点 / 我的」界面，FlClash 底座继续负责内核、VPN、代理、Profile 和平台集成。当前底座版本及源码固定点见[升级基线](docs/maintainers/UPGRADE_BASELINE.md)；原生发行/设备验收状态另见 Docs/STATUS。
+XFlclash 是 [FlClash](https://github.com/chen08209/FlClash) 的二次开发，品牌 Xboard 客户端业务在 `lib/xboard/` 中维护。当前产品采用形态 A「首页 / 节点 / 商店 / 我的」界面，FlClash 底座继续负责内核、VPN、代理、Profile 和平台集成。当前底座版本及源码固定点见[升级基线](docs/maintainers/UPGRADE_BASELINE.md)；原生发行/设备验收状态另见 Docs/STATUS。
 
 ### 项目文档与开发入口
 

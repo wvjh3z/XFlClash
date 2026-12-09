@@ -96,13 +96,19 @@ class XboardDatabase extends _$XboardDatabase {
     required int profileId,
     required String flavorId,
     required String userIdHash,
-  }) => into(xboardProfileIndexV1).insertOnConflictUpdate(
-    XboardProfileIndexV1Companion(
-      profileId: Value(profileId),
-      flavorId: Value(flavorId),
-      userIdHash: Value(userIdHash),
-    ),
-  );
+  }) async {
+    // A matching reservation needs no INSERT. In particular a v1 database
+    // can still contain a sibling duplicate that must survive validation.
+    // Other claims go through the existing ownership triggers as usual.
+    await customInsert(
+      '''INSERT INTO xboard_profile_index_v1 (profile_id, flavor_id, user_id_hash)
+         SELECT ?1, ?2, ?3 WHERE NOT EXISTS (
+           SELECT 1 FROM xboard_profile_index_v1
+           WHERE profile_id = ?1 AND flavor_id = ?2 AND user_id_hash = ?3)''',
+      variables: [Variable.withInt(profileId), Variable.withString(flavorId), Variable.withString(userIdHash)],
+      updates: {xboardProfileIndexV1},
+    );
+  }
 
   /// R7.6 去重查询：当前 flavor + userIdHash 已有的 profileId（无则 null）。
   Future<int?> findProfileId({

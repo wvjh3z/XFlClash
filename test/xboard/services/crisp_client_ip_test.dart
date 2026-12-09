@@ -24,15 +24,18 @@ class _Driver implements CrispChatDriver {
   }
 }
 void main() {
-  test('only a fresh mainland public IPv4 qualifies', () {
-    for (final c in ['HK', 'MO', 'TW', 'US', null]) {
-      expect(crispClientIp(XbExitIpResult('1.2.3.4', c)), isNull);
+  test('public exit IP is independent of country and address family', () {
+    for (final c in ['CN', 'HK', 'MO', 'TW', 'US', null]) {
+      for (final ip in ['1.2.3.4', '2606:4700:4700::1111']) {
+        expect(crispClientIp(XbExitIpResult(ip, c)), ip);
+      }
     }
     for (final ip in ['10.1.2.3','192.168.1.1','100.64.0.1','127.0.0.1','::1',
-      '2001:db8::1','0.0.0.0','203.0.113.3','224.1.1.1','invalid']) {
+      '2001:db8::1','3fff::1','2002::1','fc00::1','fe80::1','ff02::1',
+      '::ffff:192.168.1.1','fe80::1%3','0.0.0.0','203.0.113.3','224.1.1.1','invalid']) {
       expect(crispClientIp(XbExitIpResult(ip,'CN')),isNull);
     }
-    expect(crispClientIp(const XbExitIpResult('1.2.3.4','CN')),'1.2.3.4');
+    expect(crispClientIp(null), isNull);
   });
   test('late updates are optional, scoped, and cleared; guests never send IP', () async {
     final driver = _Driver();

@@ -400,6 +400,15 @@ class XboardServiceImpl
         XbDomainError.network(NetworkErrorKind.unknown, e.message),
       );
     } on ApiException catch (e) {
+      // These rejections belong to the public display only, never to checkout.
+      if (operation == 'getPlanNodes' && const {403, 404, 422}.contains(e.code)) {
+        final message = e.code == 422 ? '套餐信息无效，请返回商店刷新后再试' : '此套餐暂未提供公开节点列表';
+        return XbFailure(XbBusiness(BusinessErrorKind.planNotFound, message, null));
+      }
+      if (e.code == 429 &&
+          (operation == 'getSubscribeUrl' || operation == 'getSubscription' || operation == 'getPlanNodes')) {
+        return XbResult.failure(XbDomainError.rateLimit(RateLimitKind.generic, null, e.message));
+      }
       return XbResult.failure(
         XbDomainError.business(BusinessErrorKind.generic, e.message, null),
       );
@@ -432,6 +441,7 @@ class XboardServiceImpl
       'getSubscription',
       'getSubscribeUrl',
       'getPlans',
+      'getPlanNodes',
       'getOrders',
       'getOrder',
       'checkCoupon',
@@ -448,7 +458,7 @@ class XboardServiceImpl
   }
 
   static bool _shouldFailover(XbDomainError error) => switch (error) {
-    XbNetwork() => true,
+    XbNetwork(:final kind) => kind != NetworkErrorKind.cancelled,
     XbServer() => true,
     _ => false,
   };
@@ -735,6 +745,10 @@ class XboardServiceImpl
         final r = await _sdk.user.checkLogin();
         return XbCheckLogin(isLogin: r.isLogin);
       });
+
+  @override
+  Future<XbResult<List<PlanNodeItem>>> getPlanNodes(int planId) =>
+      _guard('getPlanNodes', () => _sdk.plan.getPlanNodes(planId));
 
   @override
   Future<XbResult<List<PlanItem>>> getGuestCatalog() =>

@@ -52,7 +52,11 @@ void main() {
   setUp(() { previous = UrlLauncherPlatform.instance; launcher = _Launcher(); UrlLauncherPlatform.instance = launcher; });
   tearDown(() { UrlLauncherPlatform.instance = previous; XboardConfig.resetForTest(); });
 
+  Finder dialogSurface() => find.descendant(of: find.byType(AlertDialog),
+      matching: find.byWidgetPredicate((w) => w is Material && w.type == MaterialType.card));
+
   Future<void> pump(WidgetTester tester, _Probe probe, {
+    String changelog = '', void Function(Rect)? onPrompt,
     bool inApp = false, int count = 3, void Function()? lookupStarted,
     void Function(List<String>)? downloaded,
     XbUpdateDownload? download,
@@ -83,14 +87,44 @@ void main() {
         AppUpdateModel(versionCode: 99, versionName: 'fixture', region: 'unknown',
           downloads: (urls ?? List.generate(count, (i) => 'https://s$i.invalid/file'))
               .map((url) => AppDownload(url: url, region: 'unknown')).toList(),
-          sha256: '', changelog: '', force: false)),
+          sha256: '', changelog: changelog, force: false)),
     ))))));
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
+    onPrompt?.call(tester.getRect(dialogSurface()));
     await tester.tap(find.text('立即更新'));
     await tester.pump();
   }
 
+  for (final width in [280.0, 360.0, 1100.0]) {
+    testWidgets('update dialog bounds stay stable through selection and 17% at $width', (tester) async {
+      tester.view.physicalSize = Size(width, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final probe = _Probe()..hold = Completer<List<String>>();
+      final done = Completer<DownloadResult>();
+      late Rect initial;
+      await pump(tester, probe, inApp: true,
+        changelog: '1.优化使用体验\n2.修复一些已知bug',
+        onPrompt: (bounds) => initial = bounds,
+        download: ({required urls, required onProgress, cancelToken, requestLinuxExit}) {
+          onProgress(17, 100);
+          return done.future;
+        });
+      expect(initial.width, width < 320 ? width - 48 : 272);
+      expect(initial.center.dx, width / 2);
+      expect(find.text('选择线路中…'), findsOneWidget);
+      expect(tester.getRect(dialogSurface()), initial);
+      probe.hold!.complete(['https://s0.invalid/file']);
+      await tester.pumpAndSettle();
+      expect(find.text('17%'), findsWidgets);
+      expect(tester.getRect(dialogSurface()), initial);
+      done.complete(DownloadResult.networkError);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(dialogSurface()).width, initial.width);
+      expect(tester.takeException(), isNull);
+    });
+  }
   for (final brand in ['brand_a', 'brand_b']) {
     for (final width in [320.0, 1100.0]) {
       for (final brightness in Brightness.values) {

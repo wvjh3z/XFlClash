@@ -62,4 +62,9 @@ abstract interface class ProfileSyncPort {
 
   /// 当前 FlClash 所有 profile id（孤儿对账用，§C）。
   List<int> currentProfileIds();
+
+  int? get selectedProfileId;
+
+  /// Check the persisted row and file before confirming an earlier write.
+  Future<bool> hasWrittenProfile(int profileId);
 }

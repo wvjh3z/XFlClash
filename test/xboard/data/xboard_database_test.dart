@@ -73,6 +73,10 @@ void main() {
     }));
     addTearDown(legacy.close);
     expect(await legacy.findProfileIds(flavorId: 'f', userIdHash: 'h'), [1, 2]);
+    await legacy.putIndex(profileId: 2, flavorId: 'f', userIdHash: 'h');
+    await expectLater(legacy.putIndex(profileId: 2, flavorId: 'f', userIdHash: 'other'),
+        throwsA(isA<SqliteException>()));
+    expect(await legacy.findProfileIds(flavorId: 'f', userIdHash: 'h'), [1, 2]);
     await expectLater(legacy.putIndex(profileId: 3, flavorId: 'f', userIdHash: 'h'), throwsA(isA<SqliteException>()));
     await legacy.deleteByProfileId(2);
     await legacy.putIndex(profileId: 1, flavorId: 'f', userIdHash: 'h');
