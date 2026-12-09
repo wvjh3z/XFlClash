@@ -10,6 +10,7 @@ import 'package:fl_clash/providers/config.dart' show appSettingProvider;
 import 'package:fl_clash/xboard/storage/legacy_brand_migration.dart';
 import 'package:fl_clash/pages/error.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:rust_api/rust_api.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
@@ -39,25 +40,36 @@ void startClient({required Future<void> Function() initializeRust}) {
       };
       var initializing = true;
       var exitRequested = false;
+      var rustAvailable = false;
+      var branded = false;
+      ProviderContainer? prepared;
       try {
         final xboardConfig = XboardConfig.fromEnvironment();
+        branded = xboardConfig.formA;
         final appFrame = Completer<void>();
-        late final Future<void> rustReady = initializeRust();
+        // The placeholder and application can await this from different error
+        // zones. Deliver an initialization failure once, to the startup catch.
+        late final rustReady = Future<void>.sync(initializeRust)
+            .then<({Object error, StackTrace stack})?>((_) {
+              rustAvailable = true;
+              return null;
+            }, onError: (Object error, StackTrace stack) => (error: error, stack: stack));
         Future<void>? windowBinding;
         Future<void> bindStartupWindow() {
           return windowBinding ??= rustReady
-              .then((_) => desktopWindow.ensureInitialized())
+              .then<void>((failure) async {
+                if (failure == null) await desktopWindow.ensureInitialized();
+              })
               .catchError((Object error, StackTrace stack) {
                 windowBinding = null;
                 Error.throwWithStackTrace(error, stack);
               });
         }
-        ProviderContainer? prepared;
         if (xboardConfig.formA) {
           runApp(XbStartupScreen(
             name: xboardConfig.appName,
             activate: system.isDesktop ? () => _revealSlowStartup(
-              () => initializing && !exitRequested, bindStartupWindow, activate: true,
+              () => initializing && !exitRequested, bindStartupWindow, () => rustAvailable, activate: true,
             ) : null,
             onExit: () {
               if (!initializing || exitRequested) return;
@@ -65,7 +77,7 @@ void startClient({required Future<void> Function() initializeRust}) {
               unawaited(_exitAfterInitFailure());
             },
             revealIfNeeded: () => _revealSlowStartup(() =>
-                initializing && !exitRequested && prepared?.read(appSettingProvider).silentLaunch != true, bindStartupWindow),
+                initializing && !exitRequested && prepared?.read(appSettingProvider).silentLaunch != true, bindStartupWindow, () => rustAvailable),
           ));
           if (system.isDesktop) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -85,7 +97,10 @@ void startClient({required Future<void> Function() initializeRust}) {
         if (exitRequested) return;
         await migrateOwnedDesktopPreference();
         if (exitRequested) return;
-        await rustReady;
+        final rustFailure = await rustReady;
+        if (rustFailure != null) {
+          Error.throwWithStackTrace(rustFailure.error, rustFailure.stack);
+        }
         final version = await system.init();
         final container = await bootstrap.init(version);
         if (exitRequested) return;
@@ -121,7 +136,11 @@ void startClient({required Future<void> Function() initializeRust}) {
         if (exitRequested) return;
         XboardModule.captureStartupFailure('main initialization', e, s);
         runApp(initFailureApp(e, s));
-        unawaited(window?.showInitFailure(onExit: _exitAfterInitFailure));
+        if (branded && system.isDesktop && !rustAvailable) {
+          unawaited(_showStartupWindow());
+        } else if (!branded || prepared?.read(appSettingProvider).silentLaunch != true) {
+          unawaited(window?.showInitFailure(onExit: _exitAfterInitFailure));
+        }
       }
     },
     (error, stack) {
@@ -148,18 +167,38 @@ Future<void> _exitAfterInitFailure() async {
   window?.forceExit();
 }
 
-Future<bool> _revealSlowStartup(bool Function() stillWaiting, Future<void> Function() bindWindow, {bool activate = false}) async {
+Future<bool> _showStartupWindow({bool activate = false}) async {
+  try {
+    return await const MethodChannel('xboard/startup-window')
+        .invokeMethod<bool>('show', activate) ?? false;
+  } on MissingPluginException {
+    return false;
+  } on PlatformException {
+    return false;
+  }
+}
+
+Future<bool> _revealSlowStartup(bool Function() stillWaiting, Future<void> Function() bindWindow, bool Function() rustAvailable, {bool activate = false}) async {
   if (window == null || !stillWaiting()) return true;
   try {
     const probeBudget = Duration(seconds: 2);
     // A lost readiness reply must not prevent the first actual show request.
-    await bindWindow().timeout(probeBudget, onTimeout: () {});
+    final binding = bindWindow();
+    await binding.timeout(probeBudget, onTimeout: () {});
     if (!stillWaiting()) return true;
+    if (!rustAvailable()) {
+      if (!await _showStartupWindow(activate: activate)) return false;
+      // The Windows host is visible now, but Rust's first bind still hides
+      // its HWND. Recheck after that same bind, without starting another one.
+      await binding;
+      if (!stillWaiting() || !rustAvailable()) return true;
+    }
     if (!activate && await desktopWindow.isVisible().timeout(probeBudget, onTimeout: () => false)) return true;
     if (!stillWaiting()) return true;
     await window?.show();
     return !stillWaiting() || await desktopWindow.isVisible().timeout(probeBudget, onTimeout: () => false);
   } catch (error) {
+    if (stillWaiting() && !rustAvailable()) return _showStartupWindow(activate: activate);
     commonPrint.log('Startup window not ready: ${error.runtimeType}', logLevel: LogLevel.debug);
     return !stillWaiting();
   }

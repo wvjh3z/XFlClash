@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:logging/logging.dart';
@@ -37,20 +36,9 @@ class RustBuilder {
   String get _targetDir => cargoTargetDir(_helperPath, _environment);
   String get _outputPath => p.join(rootDir, config.outputDir);
 
-  String get _toolchain {
-    final pins = jsonDecode(
-      File(p.join(rootDir, 'tool', 'native_toolchain.json')).readAsStringSync(),
-    );
-    final version = pins is Map ? pins['rust'] : null;
-    if (version is! String || !RegExp(r'^\d+\.\d+\.\d+$').hasMatch(version)) {
-      throw BuildException('A fixed Rust version is required for the helper');
-    }
-    return version;
-  }
-
   Future<BuildExecution> build(Target target, String coreSha256) async {
     final triple = target.rustTriple;
-    final toolchain = _toolchain;
+    final toolchain = readPinnedRustToolchain(rootDir);
     final args = [
       'build',
       '--target',
@@ -65,6 +53,7 @@ class RustBuilder {
         checkoutDir: rootDir,
         toolchainDir: _helperPath,
         targetTriple: triple,
+        usePinnedToolchain: true,
       ),
     };
 

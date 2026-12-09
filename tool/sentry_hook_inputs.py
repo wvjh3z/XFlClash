@@ -1,6 +1,46 @@
 """Discover captured Native Assets inputs; never trust arbitrary manifest paths."""
 import json
+import hashlib
+import os
 from pathlib import Path
+
+
+def helper_companion(repo: Path, platform: str, architecture: str) -> Path:
+    """Locate the private output of this architecture's successful Helper build."""
+    goarch, cpu = {'x64': ('amd64', 'x86_64'), 'arm64': ('arm64', 'aarch64')}[architecture]
+    suffix, name = {'windows': ('pc-windows-msvc', 'helper.pdb'),
+                    'linux': ('unknown-linux-gnu', 'helper')}[platform]
+    tail = Path(f'{cpu}-{suffix}', 'release', name)
+    record = repo / '.dart_tool/setup_build_cache/v1' / f'{platform}-{goarch}-helper-release.json'
+    if record.is_symlink():
+        raise ValueError('invalid_helper_build_record')
+    if not record.exists():
+        # Older build snapshots may lack the private cache record.
+        return repo / 'services/helper' / (os.environ.get('CARGO_TARGET_DIR') or 'target') / tail
+    data = json.loads(record.read_text(encoding='utf-8'))
+    if not isinstance(data, dict) or data.get('schema') != 1 or not isinstance(data.get('outputs'), list):
+        raise ValueError('invalid_helper_build_record')
+    outputs = []
+    for row in data['outputs']:
+        if not isinstance(row, dict) or not isinstance(row.get('path'), str):
+            raise ValueError('invalid_helper_build_record')
+        stored = Path(row['path'])
+        if '..' in stored.parts:
+            raise ValueError('invalid_helper_build_record')
+        if stored.parts[-3:] == tail.parts:
+            outputs.append((repo / stored, row))
+    if len(outputs) != 1:
+        raise ValueError('ambiguous_or_missing_helper_companion')
+    path, row = outputs[0]
+    if path.is_symlink() or not path.is_file() or path.stat().st_size != row.get('size'):
+        raise ValueError('invalid_helper_companion')
+    with path.open('rb') as stream:
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    if digest.hexdigest() != row.get('sha256'):
+        raise ValueError('helper_companion_checksum_mismatch')
+    return path
 
 
 def rust_inputs(build_root: Path, platform: str):

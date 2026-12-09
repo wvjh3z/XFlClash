@@ -17,6 +17,23 @@ struct _MyApplication {
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
+static void show_startup_window(FlMethodChannel*, FlMethodCall* call, gpointer data) {
+  if (strcmp(fl_method_call_get_name(call), "show") != 0) {
+    fl_method_call_respond_not_implemented(call, nullptr);
+    return;
+  }
+  g_autoptr(GObject) object = G_OBJECT(g_weak_ref_get(static_cast<GWeakRef*>(data)));
+  if (object != nullptr) {
+    gtk_widget_show(GTK_WIDGET(object));
+    FlValue* activate = fl_method_call_get_args(call);
+    if (fl_value_get_type(activate) == FL_VALUE_TYPE_BOOL && fl_value_get_bool(activate)) {
+      gtk_window_present(GTK_WINDOW(object));
+    }
+  }
+  g_autoptr(FlValue) visible = fl_value_new_bool(object != nullptr && gtk_widget_get_visible(GTK_WIDGET(object)));
+  fl_method_call_respond_success(call, visible, nullptr);
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
@@ -86,6 +103,17 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  g_autoptr(FlMethodChannel) startup_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)), "xboard/startup-window", FL_METHOD_CODEC(codec));
+  auto* startup_window = new GWeakRef;
+  g_weak_ref_init(startup_window, G_OBJECT(window));
+  fl_method_channel_set_method_call_handler(startup_channel, show_startup_window, startup_window,
+      [](gpointer data) {
+        auto* ref = static_cast<GWeakRef*>(data);
+        g_weak_ref_clear(ref);
+        delete ref;
+      });
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

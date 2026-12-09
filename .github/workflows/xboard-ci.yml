@@ -21,7 +21,7 @@ on:
         description: 'Current documentation commit'
         type: string
         required: true
-        default: 'c312bd8fe790dd8cff8c8e9f3c95c4047e41fe1a'
+        default: 'e8a567cd9fdebb6da73b338cc087b7b3f9cfddbd'
 
 permissions:
   contents: read
@@ -143,6 +143,9 @@ jobs:
 
       - name: Test anchor and seam guard failure cases
         run: python tool/flutter_check.py --no-pub tool/test/check_line_anchors_test.dart tool/test/check_seam_whitelist_test.dart
+
+      - name: Test branded startup with and without the Rust window bridge
+        run: python tool/flutter_check.py --no-pub --dart-define=XB_FORM_A=true test/xboard/widgets/xb_startup_window_entry_test.dart test/xboard/widgets/xb_startup_runner_fallback_test.dart test/xboard/widgets/xb_startup_late_window_binding_test.dart
 
       # 形态 A 复用和主题约束；全量上游差异已由上面的统一白名单检查覆盖。
       - name: Seam import guard (adapter rule)

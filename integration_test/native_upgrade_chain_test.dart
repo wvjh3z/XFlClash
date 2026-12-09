@@ -1,4 +1,4 @@
-/// Local Linux acceptance for the v0.9.1 upgrade. Uses real Flutter plugins,
+/// Local Linux upgrade acceptance. Uses real Flutter plugins,
 /// SDK HTTP, encrypted subscriptions, SQLite, Rust IPC and the Go core.
 /// All account data is a loopback fixture; system proxy/TUN/DNS changes are off.
 library;
@@ -37,6 +37,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+import 'package:yaml/yaml.dart';
 
 import '../test/xboard/services/_bootstrap_crypto_helper.dart';
 
@@ -53,6 +54,8 @@ rules:
   - MATCH,验收线路
 dns:
   enable: false
+tun:
+  dns-mode: disabled
 ''';
 
 // The headless host has no NetworkManager. All SDK/core network I/O below
@@ -296,7 +299,6 @@ void main() {
             ),
             networkProps: const NetworkProps(
               systemProxy: false,
-              autoSetSystemDns: false,
             ),
             vpnProps: const VpnProps(enable: false, systemProxy: false),
             patchClashConfig: PatchClashConfig(
@@ -352,7 +354,7 @@ void main() {
       try {
         ConnectivityPlatform.instance = _FixtureConnectivity();
         stage('before-production-main');
-        application.main(const []);
+        application.main();
         FlutterError.onError = originalErrors;
         stage('after-production-main-call');
         await _until(
@@ -384,10 +386,6 @@ void main() {
         );
         FlutterError.onError = originalErrors;
         expect(container.read(networkSettingProvider).systemProxy, isFalse);
-        expect(
-          container.read(networkSettingProvider).autoSetSystemDns,
-          isFalse,
-        );
         expect(container.read(patchClashConfigProvider).tun.enable, isFalse);
         expect(container.read(authStateProvider), AuthState.unauthenticated);
         expect(container.read(apiEndpointProvider), panel.origin);
@@ -460,7 +458,9 @@ void main() {
             .singleWhere((p) => p.id == id);
         expect(profile.url, isEmpty);
         final profileFile = File(await appPath.getProfilePath('$id'));
-        expect(await profileFile.readAsString(), contains(_node));
+        final savedProfile = await profileFile.readAsString();
+        expect(savedProfile, contains(_node));
+        expect(loadYaml(savedProfile)['tun']['dns-mode'], 'disabled');
         // Authentication/subscription can finish before the login route's
         // exit animation. Wait for its barrier to leave before clicking tabs.
         await _until(

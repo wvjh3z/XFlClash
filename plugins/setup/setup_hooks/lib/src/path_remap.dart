@@ -1,8 +1,21 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'error.dart';
 import 'util.dart';
+
+String readPinnedRustToolchain(String rootDir) {
+  final pins = jsonDecode(
+    File(p.join(rootDir, 'tool', 'native_toolchain.json')).readAsStringSync(),
+  );
+  final version = pins is Map ? pins['rust'] : null;
+  if (version is! String || !RegExp(r'^\d+\.\d+\.\d+$').hasMatch(version)) {
+    throw BuildException('A fixed Rust version is required for native build inputs');
+  }
+  return version;
+}
 
 /// `strip` leaves panic locations and C `__FILE__` in rodata, and
 /// `profile.*.trim-paths` is unstable on the pinned toolchains.
@@ -11,12 +24,14 @@ Map<String, String> trimmedPathEnvironment({
   required String toolchainDir,
   required String targetTriple,
   Map<String, String>? environment,
+  bool usePinnedToolchain = false,
 }) {
   final env = environment ?? Platform.environment;
   final prefixes = _pathPrefixes(
     checkoutDir: checkoutDir,
     toolchainDir: toolchainDir,
     env: env,
+    toolchain: usePinnedToolchain ? readPinnedRustToolchain(checkoutDir) : null,
   );
   return {
     ..._rustflags(env, targetTriple, [
@@ -37,23 +52,21 @@ List<(String, String)> _pathPrefixes({
   required String checkoutDir,
   required String toolchainDir,
   required Map<String, String> env,
+  required String? toolchain,
 }) {
-  final verbose =
-      runCommand('rustc', ['-vV'], workingDirectory: toolchainDir).stdout
-          as String;
+  String rustc(List<String> arguments) => runCommand(
+        toolchain == null ? 'rustc' : 'rustup',
+        [if (toolchain != null) ...['run', toolchain, 'rustc'], ...arguments],
+        workingDirectory: toolchainDir,
+      ).stdout as String;
+  final verbose = rustc(['-vV']);
   final commit =
       RegExp(
         r'^commit-hash: (\S+)$',
         multiLine: true,
       ).firstMatch(verbose)?.group(1) ??
       'unknown';
-  final sysroot =
-      (runCommand('rustc', [
-                '--print',
-                'sysroot',
-              ], workingDirectory: toolchainDir).stdout
-              as String)
-          .trim();
+  final sysroot = rustc(['--print', 'sysroot']).trim();
   final home = env['HOME'] ?? env['USERPROFILE'];
   final cargoHome =
       env['CARGO_HOME'] ?? (home == null ? null : p.join(home, '.cargo'));

@@ -9,7 +9,21 @@
 
 ### v0.9.5 候选 · 客服绑定与安装器守卫
 
+**晚绑定与品牌符号收集复验：**Windows 首次 Rust 绑定隐藏 HWND 是上游行为；品牌等待页先通过 runner 显窗后，需要等待原绑定完成，再检查是否仍在等待以及窗口是否可见。旧品牌适配在受控晚绑定后 40 秒内无 Rust show，修订后只恢复一次；不改上游 Win32 绑定。三个品牌启动入口用例 3/3（Flutter 替身，非 Win32 实窗）。Helper 符号收集从实际平台/架构的 setup_build_cache 成功记录定位私有输出，验证大小、SHA-256 及既有 PE/PDB 或 ELF 匹配；没有历史记录时才使用 Cargo 目标目录惯例。默认/自定义路径与篡改负控包含在 Linux 机符号套件 35 通过、1 跳过中。
+
+升级冒烟夹具改用无参生产 `main()` 和 Profile 显式 `tun.dns-mode: disabled`，自有 fake 补齐 SDK 服务接口；integration_test 目标分析无编译错误，未执行真实安装/连通冒烟。托盘品牌回调夹具改为发送新 TrayHost 的 itemSelected，模式测试显式隔离 Core 插件，两个文件合计 110/110。旧 macOS `autoSetSystemDns` 的移除与 `native` 默认合成已对照上游 v0.9.5，本项目不额外迁移或覆写用户 Profile；上游行为变化继续列为旧用户升级边界。
+
+**提交 `5b81d4e3` 的发行入口初次复核（以下是修前结果）：**品牌模块回归不执行发布工作流的全部准备步骤。指定 Linux 机、Flutter 3.50.1 上另查出三个阻断：
+
+- 工作流无条件以 `--align-package-name` 调 `tool/prepare_release_context.dart`。候选相对旧品牌删除了根 `distribute_options.yaml`；用临时合成品牌输入跑实际 Dart CLI 返回 1，仅补入旧品牌的两行模板后同一命令返回 0。已有 CLI 测试自行创建模板，不能证明干净 checkout 含它。
+- `plugins/setup/setup_hooks` 的锁校验通过，`dart test` 49 通过、1 失败。`cargo_target_test.dart` 的临时工程没有品牌 `RustBuilder` 必读的 `tool/native_toolchain.json`。这是必经测试夹具阻断，不是已证实的真实 Helper 编译失败。
+- `tool/test/native_hook_environment_test.py` 在正式仓库命令下运行了 10 个测试方法，含子场景共 17 次失败。至少两条独立链：目标 Flutter 的过滤结果仍含测试注入的 `RUSTUP_TOOLCHAIN`；路径映射探测直接运行 `rustc -vV`，在错误父工具链下失败。符号缓存的 invalidation 断言也失败，不能把每条都归为同一根因或仅删除旧断言。修复验收须原样重跑正式测试入口，覆盖错误工具链、符号变更、无变化二次执行三个方向。
+
+另在有目标 Flutter 和固定 distributor 源码/已准备依赖图的隔离环境复跑双品牌桌面注入与 Windows 运行库契约 19 项通过。以上只证明相应准备入口；未运行正式发行矩阵，未提交修复。
+
 品牌模块首次整跑：SDK 非集成测试 746/746；客户端 3845 通过、10 跳过、31 失败。失败并非全是像素变化。隔离目录缺 sibling Docs，补入候选机器资料；迁移旧启动顺序、SQLite schema 23 和 Windows 默认字体的过时预期。保留启动锁先于数据初始化、真实 worker 的 busy timeout/rollback journal、品牌雅黑字体及缩放断言。公告读取门控在容器先销毁、页面随后退出时仍会通知监听器；现结束门控生命周期并忽略迟到读者通知。复跑截图套件不再报此异常，但仍有 19 个像素差异与 2 个可读性断言失败。SQLite 并行复跑另出现一次临时 `libsqlite3.so` 解析失败，单独实跑 15/15；不能将单跑成功当作并发失败已关闭。初次排查未更新基准 PNG。随后在固定旧品牌环境做三方对照，修正遮罩及说明胶囊对比度；19 张图逐组获批后按摘要复制。完整品牌回归 3876 通过、10 跳过、0 失败，未构建成品。
+
+**工作区修订与原入口复验：**恢复 `distribute_options.yaml`，CLI 测试改为拷贝仓库模板再连续切换 Windows/Linux/Android，5/5。Helper 夹具补入实际工具链清单；Helper 和 rust_api 的路径映射探测用 `rustup run <固定版本> rustc`，不再听任父进程选择。setup_hooks 锁校验与 50/50 测试通过。Flutter 3.50.1 既转发 `CARGO_*` / `RUSTUP_*`，又按大小与 mtime 对缓存走快路径。两个正式打包入口在启动编译前，只对本项目 setup/rust_api 的外层缓存记录移除可选 stat 提示，保留原哈希和编译产物。原生 hook 测试 10/10：真实 runner 对同 stat 改写的原始记录负控漏检，应用正式准备逻辑后正确失效，恢复后再次执行不重建；错误父工具链及错误版本负控保留。全部为准备/回归测试，不等于正式包或符号上传成功。
 
 Flutter 3.50.1 的首次候选生成在 sibling SDK 的 `flutter pub get --enforce-lockfile` 返回 65，尚未进入客户端 codegen。原 SDK `2cb06d2` 的锁是旧工具链产物，新环境需要改变 6 个依赖；这与 #200/#201 引用缺 API 的旧 SDK 不是同一错误。SDK 的升级锁须在隔离分支用目标工具链生成，再按原命令强制复验；正式发行仍需能取到对应的固定 SDK 提交。不能以取消 CI 的 `--enforce-lockfile` 替代修复。
 

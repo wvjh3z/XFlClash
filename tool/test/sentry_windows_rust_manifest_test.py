@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """CMake declarations plus Native Assets handoff; no Windows client compilation."""
 import io
+import hashlib
 import contextlib
 import json
 import os
@@ -54,6 +55,28 @@ class RustManifestTests(unittest.TestCase):
         self.assertEqual({r[0] for r in rows},{'FlClash','rust_api','FlClashHelperService'})
         self.assert_companions_inside(rows, build)
         self.assertEqual((build/'sentry-hook-inputs/windows/helper/helper.pdb').read_bytes(),b'matching')
+
+    def test_helper_uses_the_recorded_target_even_after_build_environment_changes(self):
+        build, _, _, _ = self.fixture()
+        root = build.parent
+        tail = Path('x86_64-pc-windows-msvc/release/helper.pdb')
+        default = root / 'services/helper/target' / tail
+        private = root / 'custom-cargo-target' / tail
+        private.parent.mkdir(parents=True)
+        default.rename(private)
+        default.write_bytes(b'stale')
+        record = root / '.dart_tool/setup_build_cache/v1/windows-amd64-helper-release.json'
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({'schema': 1, 'outputs': [{
+            'path': str(private), 'size': private.stat().st_size,
+            'sha256': hashlib.sha256(private.read_bytes()).hexdigest(),
+        }]}))
+        with mock.patch('prepare_sentry_windows_assets.check_symbol', side_effect=self.check):
+            prepare_windows_assets(build, 'fixture-cli')
+            self.assertEqual((build/'sentry-hook-inputs/windows/helper/helper.pdb').read_bytes(), b'matching')
+            private.write_bytes(b'tampered')
+            with self.assertRaisesRegex(ValueError, 'checksum_mismatch'):
+                prepare_windows_assets(build, 'fixture-cli')
 
     def test_arm64_both_brands_prepare_matched_symbols_and_reject_wrong_architecture(self):
         for brand in ('OmoFly','Daishu'):

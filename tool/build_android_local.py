@@ -623,6 +623,8 @@ def main(argv: list[str] | None = None) -> int:
                        "--build-name=" + base, "--build-number=" + str(number), "--target-platform", ARCHES[args.arch][1]]
             if args.mode == "release":
                 command.append("--split-debug-info=build/debug-info")
+            from release_pipeline import require_native_content_checks
+            require_native_content_checks(root)
             builder.run(command, "flutter-apk")
             apk = root / f"build/app/outputs/flutter-apk/app-{args.flavor}-{args.mode}.apk"
             if not apk.is_file():

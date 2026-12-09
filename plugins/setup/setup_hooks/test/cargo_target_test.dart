@@ -17,6 +17,9 @@ void main() {
   setUp(() {
     root = Directory.systemTemp.createTempSync('setup_cargo_target_');
     root = Directory(root.resolveSymbolicLinksSync());
+    final pins = File(p.join('..', '..', '..', 'tool', 'native_toolchain.json'));
+    final toolDir = Directory(p.join(root.path, 'tool'))..createSync();
+    pins.copySync(p.join(toolDir.path, 'native_toolchain.json'));
     inherited = p.join(root.path, 'elsewhere');
   });
 

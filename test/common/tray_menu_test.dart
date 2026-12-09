@@ -176,28 +176,10 @@ void main() {
           expect(_labels(showCall()), contains(Mode.global.label));
           expect(_labels(showCall()), isNot(contains(Mode.direct.label)));
           final item = _item(showCall(), Mode.global.label);
-          await TestDefaultBinaryMessengerBinding
-              .instance
-              .defaultBinaryMessenger
-              .handlePlatformMessage(
-                _channel.name,
-                const StandardMethodCodec().encodeMethodCall(
-                  MethodCall('onMenuItemSelected', {'id': item['id']}),
-                ),
-                (_) {},
-              );
+          host.emit(TraySignalKind.itemSelected, item['id']! as int);
           expect(container.read(patchClashConfigProvider).mode, Mode.global);
           final rule = _item(showCall(), Mode.rule.label);
-          await TestDefaultBinaryMessengerBinding
-              .instance
-              .defaultBinaryMessenger
-              .handlePlatformMessage(
-                _channel.name,
-                const StandardMethodCodec().encodeMethodCall(
-                  MethodCall('onMenuItemSelected', {'id': rule['id']}),
-                ),
-                (_) {},
-              );
+          host.emit(TraySignalKind.itemSelected, rule['id']! as int);
           expect(container.read(patchClashConfigProvider).mode, Mode.rule);
         },
       );

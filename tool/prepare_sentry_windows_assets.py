@@ -1,7 +1,7 @@
 """Append matched Native Assets/helper PDBs to the CMake target inventory."""
 from pathlib import Path
 import shutil
-from sentry_hook_inputs import rust_inputs
+from sentry_hook_inputs import helper_companion, rust_inputs
 from upload_sentry_symbols import SymbolError, check_symbol, fingerprint
 
 
@@ -45,13 +45,12 @@ def prepare_windows_assets(build_root: Path, cli: str):
     if not helper.is_file():
         raise SymbolError('Windows helper missing from final bundle')
     helper_id = check_symbol(cli, helper, 'pe')['debug_ids']
-    candidates = list((root.parent / 'services/helper/target').glob('*/release/helper.pdb'))
-    matches = [p for p in candidates if not p.is_symlink() and check_symbol(cli, p, 'pdb')['debug_ids'] == helper_id]
-    if len(matches) != 1:
+    source = helper_companion(root.parent, 'windows', record['architecture'])
+    if not source.is_file() or source.is_symlink() or check_symbol(cli, source, 'pdb')['debug_ids'] != helper_id:
         raise SymbolError('Windows helper requires one matching private PDB')
     destination = root / 'sentry-hook-inputs/windows/helper/helper.pdb'
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(matches[0], destination)
+    shutil.copyfile(source, destination)
     paired(helper, destination)
     additions.append(['FlClashHelperService', str(helper), str(destination)])
     rows = [row for row in rows if row[0] not in {'rust_api','FlClashHelperService'}]

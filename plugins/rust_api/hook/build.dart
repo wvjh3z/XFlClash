@@ -35,6 +35,7 @@ Map<String, String> _trimmedPathEnvironment(BuildInput input) {
     checkoutDir: Directory.fromUri(input.packageRoot.resolve('../..')).path,
     toolchainDir: Directory.fromUri(input.packageRoot.resolve(_cratePath)).path,
     targetTriple: rustTargetTriple(input.config.code),
+    usePinnedToolchain: true,
   );
 }
 

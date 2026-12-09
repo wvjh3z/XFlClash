@@ -259,6 +259,13 @@ class FakeIntegrationService implements XboardService {
   @override
   Future<XbResult<List<String>>> getWithdrawMethods() async => _unsupported();
   @override
+  Future<XbResult<int>> getWithdrawalRecordCount() async => _unsupported();
+  @override
+  Future<XbResult<Uri>> getOfficialSiteUrl({
+    required bool quickLogin,
+    required bool Function() isActive,
+  }) async => _unsupported();
+  @override
   Future<XbResult<XbShareLink>> getShareLink() async => _unsupported();
   @override
   Future<XbResult<List<XbTutorial>>> getTutorials() async =>
