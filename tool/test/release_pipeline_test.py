@@ -31,6 +31,33 @@ class PipelineTests(unittest.TestCase):
         self.root=Path(self.temp.name);self.dist=self.root/'dist';self.dist.mkdir()
         self.report=self.root/'report.json'
 
+    @unittest.skipIf(os.name == 'nt', 'Directory symlink fixture requires POSIX')
+    def test_cache_root_alias_is_allowed_but_redirected_records_are_not(self):
+        project = self.root / 'project'
+        slot = project / '.dart_tool/hooks_runner/setup/slot'
+        slot.mkdir(parents=True)
+        alias = self.root / 'alias'
+        alias.symlink_to(project, target_is_directory=True)
+        record = slot / 'dependencies.dependencies_hash_file.json'
+        data = {'file_system': [{'size': 1, 'last_modified': 2, 'hash': 'abc'}]}
+        record.write_text(json.dumps(data))
+        pipeline.require_native_content_checks(alias)
+        self.assertEqual(json.loads(record.read_text()), {'file_system': [{'hash': 'abc'}]})
+        outside = self.root / 'outside'
+        outside.mkdir()
+        target = outside / record.name
+        target.write_text(json.dumps(data))
+        record.unlink()
+        record.symlink_to(target)
+        with self.assertRaisesRegex(pipeline.PipelineError, 'unexpected_native_cache_path'):
+            pipeline.require_native_content_checks(alias)
+        record.unlink()
+        slot.rmdir()
+        slot.symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(pipeline.PipelineError, 'unexpected_native_cache_path'):
+            pipeline.require_native_content_checks(alias)
+        self.assertEqual(json.loads(target.read_text()), data)
+
     def test_mac_architecture_reaches_real_package_subprocess_for_both_brands(self):
         for flavor in ('brand_a','brand_b'):
             for arch, expected, excluded in [('amd64','x86_64','arm64'),('arm64','arm64','x86_64')]:

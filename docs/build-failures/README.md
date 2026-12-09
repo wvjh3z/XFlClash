@@ -7,6 +7,16 @@
 记录区分“失败已确认”“修复待实施”“受控验证通过”“正式构建复验通过”，不能由后续不相关改动或一次本机成功替代。每次修复更新原事件，记录实际提交/工作区状态、正负控、正式入口及未验证边界，不另建重复事件。
 
 
+### v0.9.5 候选 · 品牌 B build 46 的三个发行门禁
+
+[Release Package 48337780910](https://github.com/wvjh3z/XFlClash/actions/runs/48337780910) 基线为 `2930ac9c`。Linux ARM64 成功，macOS ARM64 取消；以下是其他五个目标的阻断，非同一编译错误。
+
+- Windows 双架构、macOS AMD64：`require_native_content_checks` 对比真实记录路径和未解析别名的包路径，抛 `unexpected_native_cache_path`。仅规范化受信任的工作根并校验记录的完整路径；根目录别名为正控，槽位或记录重定向至外部为负控。
+- Android：实测移除 `force-version-code-ignoring-abi` 后，应用的 `onVariants` 仍最后写入 `1000038`，旧负控误把成功判成失败。Flutter 3.50.1 的夹具保留该成功对照；同时移除应用策略和 offset 开关才应观察到 `1038`、`2038` 并拒绝。正式生产版本号策略未改。
+- Linux AMD64：已更新的 Jammy 索引引用了返回 404 的 dbus `.deb`。仅下载阶段明确命中 `pool/*.deb` 的 404，才在既有总预算内转到另一签名源重新取索引，最多一次；签名、完整性、Release 索引错误及安装失败仍停止。此修复不保证两个源一定有该包。
+
+本地复核为离线 Python 门禁；真实 Windows/macOS 路径、Android Gradle 输出及 Ubuntu 下载源需用修后提交执行正式 workflow 确认。不能将离线通过视为新版安装包已生成。
+
 ### v0.9.5 候选 · 节点原型落地的组件验收
 
 桌面改用固定分组工具栏后，旧模式用例仍要求桌面没有 `XbGroupTabs`。更新的是布局断言；两品牌对 GLOBAL 的可见性、切换和刷新后回退的断言保留。商店节点标签原有用例位于 `test/xboard/widgets/xb_plan_device_help_test.dart`，不要把弹窗源码文件名当作测试入口。桌面行高最初误传给 `Ink.constraints`，静态分析和组件测试编译都报该参数不存在；最小高度应设在外层 `Container`，保留内部墨水反馈。

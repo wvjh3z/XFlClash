@@ -23,10 +23,13 @@ def require_native_content_checks(root):
     Missing optional stat hints make the pinned runner compare its stored
     content hashes. Unchanged files still hit the cache; no outputs are removed.
     """
-    cache = Path(root) / '.dart_tool' / 'hooks_runner'
+    # Runner temp/workspace prefixes can have aliases (e.g. /var on macOS).
+    # Canonicalize only the trusted root; links *inside* the cache cannot
+    # redirect a write to another file or hook slot.
+    cache = Path(root).resolve() / '.dart_tool' / 'hooks_runner'
     for package in ('setup', 'rust_api'):
         for record in (cache / package).glob('*/dependencies.dependencies_hash_file.json'):
-            if record.resolve().parent.parent != (cache / package).absolute():
+            if record.resolve() != record:
                 raise PipelineError('unexpected_native_cache_path')
             data = json.loads(record.read_text(encoding='utf-8'))
             changed = False

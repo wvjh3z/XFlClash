@@ -99,6 +99,40 @@ sys.exit(behavior.get('code',0))
         second = next(x for x in calls[2]['args'] if x.startswith('Dir::State::lists='))
         self.assertNotEqual(first, second)
 
+    def test_missing_deb_refreshes_signed_indexes_once_only(self):
+        error = 'E: Failed to fetch https://security.ubuntu.com/ubuntu/pool/main/d/dbus/dbus_1_amd64.deb  404  Not Found'
+        failure = {'code': 100, 'output': '  404  Not Found\n' + error}
+        for persistent in (False, True):
+            with self.subTest(persistent=persistent):
+                self.calls.unlink(missing_ok=True)
+                behavior = {'canonical:download': failure}
+                if persistent:
+                    behavior['azure:download'] = failure
+                code, report = self.run_fixture(behavior)
+                self.assertEqual(code, 100 if persistent else 0)
+                self.assertEqual([x['phase'] for x in self.recorded()],
+                                 ['update', 'download', 'update', 'download'] + ([] if persistent else ['install']))
+                self.assertIn('archive_missing', report['attempts'][1]['network'])
+
+    def test_other_404_and_integrity_errors_do_not_retry(self):
+        archive = 'E: Failed to fetch https://archive.ubuntu.com/ubuntu/pool/main/a/a.deb 404 Not Found'
+        for phase, output in [('update', '404 Not Found'), ('download', '404 Not Found'),
+                              ('download', archive + '\nHash Sum mismatch'),
+                              ('download', archive + '\nE: Failed to fetch https://archive.ubuntu.com/InRelease 404 Not Found')]:
+            with self.subTest(phase=phase, output=output):
+                self.calls.unlink(missing_ok=True)
+                code, _ = self.run_fixture({'canonical:' + phase: {'code': 100, 'output': output}})
+                self.assertEqual(code, 100)
+                self.assertTrue(all(c['profile'] == 'canonical' for c in self.recorded()))
+
+    def test_missing_archive_even_with_zero_exit_never_installs_from_failed_profile(self):
+        error = 'E: Failed to fetch https://archive.ubuntu.com/ubuntu/pool/main/a/a.deb 404 Not Found'
+        code, report = self.run_fixture({'canonical:download': {'code': 0, 'output': error}})
+        self.assertEqual(code, 0)
+        self.assertEqual(report['attempts'][1]['exit_code'], 100)
+        self.assertEqual([(c['profile'], c['phase']) for c in self.recorded() if c['phase'] == 'install'],
+                         [('azure', 'install')])
+
     def test_permanent_errors_override_network_and_do_not_fail_over(self):
         for message in ['NO_PUBKEY DEADBEEF', "Clearsigned file isn't valid, got 'NOSPLIT'", 'Release file is expired',
                         'Hash Sum mismatch', 'does not have a Release file',
