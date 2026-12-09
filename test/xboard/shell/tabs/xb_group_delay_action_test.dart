@@ -127,8 +127,8 @@ void main() {
     adapter.pending['A']!.complete();
     await tester.pump();
     expect(find.text('60s'), findsOneWidget);
-    expect(visibleLabel('冷却'), findsOneWidget);
-    expect(visibleLabel('测延迟'), findsNothing);
+    expect(visibleLabel('冷却'), findsNothing);
+    expect(visibleLabel('测延迟'), findsOneWidget);
     expect(advertisesAction('A · 测速冷却 60 秒'), isTrue);
     expect(tester.getSize(action), originalSize);
     expect(find.text('测延迟 60s'), findsOneWidget); // Already-mounted desktop observes cooldown.

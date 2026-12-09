@@ -185,6 +185,8 @@
 <a id="f09"></a>
 ### F09 智能／全局模式及入口一致性
 
+品牌首页问号在手机和桌面都打开[居中模式说明](../../lib/xboard/shell/tabs/home/mode_info_dialog.dart)。智能使用豆绿分流图标和「日常推荐」，全局使用雾蓝汇流图标；「知道了」保留品牌渐变，只关闭弹窗，不切换模式。
+
 - **归类／要求**：自有规则+复用模式执行。用户要求：品牌仅智能(rule)/全局(global)，隐藏直连，旧direct归一rule；保留底座三态枚举，不新增第三个品牌模式。 决定出处：REQ-MODE（见文末）。
 - **原版0.9.2**：[lib/providers/actions/setup.dart · changeMode](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/providers/actions/setup.dart)修改PatchClashConfig并切GLOBAL组；[lib/common/tray.dart · mode menu](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/common/tray.dart)及hotkey入口原版支持三态。
 - **当前品牌实现**：[lib/xboard/config/xb_mode_policy.dart](../../lib/xboard/config/xb_mode_policy.dart)用于默认/读取/写入、托盘菜单；[lib/xboard/shell/adapters/xb_mode_adapter.dart](../../lib/xboard/shell/adapters/xb_mode_adapter.dart)展示和纠偏。

@@ -1,6 +1,6 @@
 /// 形态 A 代理模式切换段（spec `xboard-form-a-ui-revamp` / W3.4 / R3.1·R3.2·R3.6）。
 ///
-/// 二选一控件「智能 / 全局」（仅 smart/global，隐藏 direct，R3.1）；标题右 ⓘ → 模式说明 sheet。
+/// 二选一控件「智能 / 全局」（仅 smart/global，隐藏 direct，R3.1）；标题右 ⓘ → 居中模式说明弹窗。
 /// 切换 → `XbModeAdapter.setMode`（R3.2）。游客态 dim（R3.6）。
 ///
 /// **适配层铁律**：经 `XbModeAdapter`（W2.3）读写，不直接碰 FlClash provider。
@@ -13,7 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 
 import '../../adapters/xb_mode_adapter.dart';
-import 'mode_info_sheet.dart';
+import 'mode_info_dialog.dart';
 
 /// 代理模式切换段。
 class XbModeSegment extends ConsumerWidget {
@@ -52,7 +52,7 @@ class XbModeSegment extends ConsumerWidget {
                     Icons.help_outline,
                     color: scheme.onSurfaceVariant,
                   ),
-                  onPressed: () => showModeInfoSheet(context),
+                  onPressed: () => showModeInfoDialog(context),
                   tooltip: '代理模式说明',
                 ),
               ],

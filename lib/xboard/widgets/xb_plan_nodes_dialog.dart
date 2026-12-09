@@ -6,6 +6,7 @@ import '../models/plan_item.dart';
 import '../models/xb_result.dart';
 import '../models/xb_domain_error.dart';
 import 'xb_emoji_text.dart';
+import 'xb_official_badge.dart';
 import 'xb_plan_device_help.dart';
 import 'xb_theme.dart';
 
@@ -131,7 +132,7 @@ class _NodeList extends StatelessWidget {
           try {
             if (nodes.any((node) => node.officialOnly)) {
               final overhang =
-                  (_OfficialBadge.measureHeight(painter, context) / 2)
+                  (XbOfficialBadge.measureHeight(painter, context) / 2)
                       .ceilToDouble();
               // The badge straddles the border. Keep clear of both the
               // preceding card and the centered name inside this card.
@@ -204,83 +205,12 @@ class _NodeRow extends StatelessWidget {
                   alignment: Alignment.centerRight,
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
-                    child: _OfficialBadge(),
+                    child: XbOfficialBadge(),
                   ),
                 ),
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-class _OfficialBadge extends StatelessWidget {
-  const _OfficialBadge();
-
-  static const _vip = 'VIP';
-  static const _exclusive = '官方客户端专属';
-  static const _verticalPadding = 1.0;
-  static const _borderWidth = 1.0;
-  static const _textStyle = TextStyle(
-    fontSize: 11,
-    height: 1.4,
-    fontWeight: FontWeight.w600,
-  );
-
-  static double measureHeight(TextPainter painter, BuildContext context) {
-    final style = MediaQuery.boldTextOf(context)
-        ? _textStyle.copyWith(fontWeight: FontWeight.bold)
-        : _textStyle;
-    var height = 0.0;
-    for (final label in [_vip, _exclusive]) {
-      painter.text = TextSpan(text: label, style: style);
-      painter.layout();
-      height = math.max(height, painter.height);
-    }
-    return height + 2 * (_verticalPadding + _borderWidth);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final edge = dark ? const Color(0xff705838) : const Color(0xffeee0c4);
-    return Container(
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: edge,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: edge, width: _borderWidth),
-      ),
-      child: DefaultTextStyle(
-        style: _textStyle.copyWith(
-          color: dark ? const Color(0xfff6e5bf) : const Color(0xff735624),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ColoredBox(
-              color: dark ? const Color(0xff705838) : const Color(0xffeee0c4),
-              child: const Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: 4,
-                  vertical: _verticalPadding,
-                ),
-                child: Text(_vip),
-              ),
-            ),
-            ColoredBox(
-              color: dark ? const Color(0xff493b28) : const Color(0xfffaf4e9),
-              child: const Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: 4,
-                  vertical: _verticalPadding,
-                ),
-                child: Text(_exclusive),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }

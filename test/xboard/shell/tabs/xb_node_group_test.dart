@@ -52,6 +52,12 @@ Future<void> pump(WidgetTester tester, XbGroupSummary group, {ThemeData? theme})
 }
 
 void main() {
+  testWidgets('含专线的节点复用商店标签，普通节点不标注', (tester) async {
+    await pump(tester, _group(XbGroupKind.selector, nodeNames: ['香港专线', '香港普通']));
+    expect(find.text('VIP'), findsOneWidget);
+    expect(find.text('官方客户端专属'), findsOneWidget);
+    expect(find.text('香港专线', findRichText: true), findsOneWidget);
+  });
   for (final brightness in Brightness.values) {
     testWidgets('Android $brightness：自动命中标签白字品牌渐变，节点毫秒不留空格', (tester) async {
       final scheme = ColorScheme.fromSeed(seedColor: Colors.red, brightness: brightness)

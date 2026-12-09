@@ -41,6 +41,7 @@ Future<Fixture> pumpGroups(
   Brightness brightness = Brightness.light,
   bool outsideAction = false,
   bool trailing = false,
+  bool desktop = false,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = Size(width, 800);
@@ -71,6 +72,11 @@ Future<Fixture> pumpGroups(
               headerBuilder: trailing
                   ? (_, group) => SizedBox(height: 44, child: Text('action:${group.name}'))
                   : null,
+              toolbarBuilder: desktop ? (_, group, strip) => SizedBox(
+                height: 58, child: Row(children: [
+                  const Text('选择线路'), Expanded(child: strip), const Text('操作'),
+                ]),
+              ) : null,
               header: const SizedBox(
                 height: 56,
                 child: Center(child: Text('group header')),
@@ -132,6 +138,82 @@ Future<void> pickLast(WidgetTester tester, Fixture fixture) async {
 }
 
 void main() {
+  testWidgets('desktop resize reveals the active chip without changing groups', (tester) async {
+    final fixture = await pumpGroups(tester, count: 10, width: 1900, desktop: true);
+    final last = find.text(fixture.groups.last.name, findRichText: true);
+    await tester.tap(last);
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(600, 800);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('展开全部分组'), findsOneWidget);
+    expect(last.hitTestable(), findsOneWidget);
+    expect(fixture.calls, [fixture.groups.last.name]);
+  });
+
+  testWidgets('desktop menu re-selection reveals a manually scrolled-away chip', (tester) async {
+    final fixture = await pumpGroups(tester, desktop: true);
+    final horizontal = find.byWidgetPredicate(
+      (w) => w is Scrollable && w.axisDirection == AxisDirection.right,
+    ).first;
+    final position = tester.state<ScrollableState>(horizontal).position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    final first = find.text(fixture.groups.first.name, findRichText: true);
+    expect(first.hitTestable(), findsNothing);
+    await tester.tap(find.byTooltip('展开全部分组'));
+    await tester.pumpAndSettle();
+    final menu = find.byKey(const ValueKey('desktop-group-menu'));
+    await tester.tap(find.descendant(of: menu, matching: first));
+    await tester.pumpAndSettle();
+    expect(menu, findsNothing);
+    expect(first.hitTestable(), findsOneWidget);
+    expect(fixture.calls, isEmpty);
+  });
+
+  for (final count in [6, 40]) {
+    testWidgets(
+      'desktop overflow: $count groups fit content or scroll to the last',
+      (tester) async {
+        final fixture = await pumpGroups(tester, count: count, desktop: true);
+        final arrow = find.byTooltip('展开全部分组');
+        expect(arrow, findsOneWidget);
+        await tester.tap(arrow);
+        await tester.pumpAndSettle();
+        final menu = find.byKey(const ValueKey('desktop-group-menu'));
+        final rect = tester.getRect(menu);
+        expect(rect.top, greaterThan(30));
+        expect(rect.bottom, count == 6 ? lessThan(600) : closeTo(800, 1));
+        final item = find.descendant(
+          of: menu,
+          matching: find.text(fixture.groups.last.name, findRichText: true),
+        );
+        await tester.scrollUntilVisible(
+          item,
+          160,
+          scrollable: find.descendant(
+            of: menu,
+            matching: find.byType(Scrollable),
+          ),
+        );
+        await tester.ensureVisible(item);
+        await tester.tap(item);
+        await tester.pumpAndSettle();
+        expect(menu, findsNothing);
+        expect(fixture.selection, fixture.groups.last.name);
+        await tester.tap(arrow);
+        await tester.pumpAndSettle();
+        expect(item.hitTestable(), findsOneWidget);
+        if (count == 6) {
+          tester.view.physicalSize = const Size(1600, 800);
+          await tester.pumpAndSettle();
+          expect(menu, findsNothing);
+          expect(arrow, findsNothing);
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('header action follows selected group without crowding the overflow menu', (tester) async {
     final fixture = await pumpGroups(tester, width: 360, trailing: true);
     final chipContext = tester.element(find.byType(prism.Card).first);

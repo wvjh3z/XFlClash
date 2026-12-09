@@ -12,6 +12,7 @@
 library;
 
 import 'package:fl_clash/xboard/widgets/xb_emoji_text.dart';
+import 'package:fl_clash/xboard/widgets/xb_official_badge.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -116,14 +117,16 @@ class _XbNodeGroupState extends ConsumerState<XbNodeGroup> {
     final autoMode = group.isComputed && adapter.isAutoMode(ref, group.name);
 
     // 节点行（单列直排 / 多列网格）。
+    final alignBadges = widget.columns > 1 && group.nodes.any((n) => n.name.contains('专线'));
     final rows = group.nodes
         .map(
           (n) => _NodeRow(
             key: widget.scrollToNode == n.name ? _targetKey : null,
             group: group,
             node: n,
-            // 桌面双列（columns>1）行更高（原型 PC .node padding 13 vs 移动 11）。
+            // Grid cards reserve the same badge clearance in both columns.
             large: widget.columns > 1,
+            alignBadges: alignBadges,
             // 计算选择组：选中=当前生效节点；selector：选中=手选名。
             isSelected: group.isSelectable && selected == n.name,
             // 「自动」标签：computed 组自动模式下，标在 core 当前命中的那个节点（=selected），
@@ -141,9 +144,6 @@ class _XbNodeGroupState extends ConsumerState<XbNodeGroup> {
         )
         .toList();
 
-    // 可滚动节点列表，头部仅保留测速动作，不展示组类型及说明入口。
-    // 桌面 master-detail（columns>1）：去掉列表左右内边距 —— 否则它叠加在 rail↔列表的 20px
-    // 间隔上（20+16≈36），看起来分组栏离节点列表过远（原型 .md gap 仅 20）。
     final desktop = widget.columns > 1;
     return ListView(
       controller: _scrollCtrl,
@@ -152,9 +152,9 @@ class _XbNodeGroupState extends ConsumerState<XbNodeGroup> {
       // 定位场景：放大缓存范围，确保目标行（可能在视口外）已 build → GlobalKey 可解析居中。
       // ignore: deprecated_member_use
       cacheExtent: widget.scrollToNode != null ? 5000.0 : null,
-      padding: EdgeInsets.fromLTRB(desktop ? 0 : 16, 2, desktop ? 0 : 16, 24),
+      padding: EdgeInsets.fromLTRB(desktop ? 20 : 16, 2, desktop ? 20 : 16, 24),
       children: [
-        // Android 的入口位于分组工具栏；桌面保留原文字动作。
+        // Standalone callers can still supply an in-list test action.
         if (widget.showDelayAction) Padding(
           padding: const EdgeInsets.fromLTRB(0, 0, 0, 8),
           child: Row(
@@ -196,14 +196,16 @@ class _NodeRow extends ConsumerWidget {
     this.isAutoHit = false,
     this.onTap,
     this.large = false,
+    required this.alignBadges,
   });
 
   final XbGroupSummary group;
   final XbNodeItem node;
   final bool isSelected;
 
-  /// 桌面双列态：行内距竖向 11→13（原型 PC `.node` 比移动端高）。
+  /// Desktop grid spacing and latency presentation.
   final bool large;
+  final bool alignBadges;
 
   /// computed 组自动模式下，本节点是否 core 当前命中节点（标「自动」标签）。
   final bool isAutoHit;
@@ -217,74 +219,102 @@ class _NodeRow extends ConsumerWidget {
     final adapter = ref.watch(xbNodesAdapterProvider);
 
     final mobile = !large && Theme.of(context).platform == TargetPlatform.android;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: DecoratedBox(
-        // 原型 .node 有 sd1 轻微阴影（白卡在浅灰底上微微浮起）。
-        decoration: BoxDecoration(
+    final card = Container(
+      constraints: large ? const BoxConstraints(minHeight: 48) : null,
+      // 原型 .node 有 sd1 轻微阴影（白卡在浅灰底上微微浮起）。
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(XbTokens.rMd),
+        boxShadow: t.shadow1,
+      ),
+      child: Material(
+        color: isSelected
+            ? Color.alphaBlend(scheme.primary.withValues(alpha: 0.07), t.card)
+            : t.card,
+        borderRadius: BorderRadius.circular(XbTokens.rMd),
+        child: InkWell(
+          onTap: onTap,
           borderRadius: BorderRadius.circular(XbTokens.rMd),
-          boxShadow: t.shadow1,
-        ),
-        child: Material(
-            color: isSelected
-                ? Color.alphaBlend(
-                    scheme.primary.withValues(alpha: 0.07), t.card)
-                : t.card,
-            borderRadius: BorderRadius.circular(XbTokens.rMd),
-            child: InkWell(
-              onTap: onTap,
+          child: Ink(
+            decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(XbTokens.rMd),
-              child: Ink(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(XbTokens.rMd),
-                  border: Border.all(
-                    color: isSelected ? scheme.primary : t.line,
-                    width: isSelected ? 1.4 : 1,
+              border: Border.all(
+                color: isSelected ? scheme.primary : t.line,
+                width: isSelected ? 1.4 : 1,
+              ),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            child: Row(
+              children: [
+                // 节点名占据剩余空间（Expanded，单独 ellipsis），右侧依次「自动」/延迟/勾。
+                Expanded(
+                  child: XbEmojiText(
+                    node.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: isSelected
+                          ? FontWeight.w700
+                          : FontWeight.w400,
+                      color: t.on,
+                    ),
                   ),
                 ),
-                padding:
-                    EdgeInsets.symmetric(horizontal: 14, vertical: large ? 13 : 11),
-                child: Row(
-                  children: [
-                    // 节点名占据剩余空间（Expanded，单独 ellipsis），右侧依次「自动」/延迟/勾。
-                    Expanded(
-                      child: XbEmojiText(
-                        node.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight:
-                              isSelected ? FontWeight.w600 : FontWeight.w500,
-                          color: t.on,
+                if (isAutoHit) ...[
+                  const SizedBox(width: 8),
+                  if (mobile) const _AutoBadge() else const XbTag('自动'),
+                ],
+                const SizedBox(width: 10),
+                // 延迟按自然宽度紧跟名字（不再定宽右对齐 —— 那样会在名字与延迟间留空白、
+                // 把名字过早挤成省略号；名字优先完整展示）。
+                _DelayText(
+                  key: ValueKey((node.name, node.type, node.testUrl)),
+                  compactUnit: mobile,
+                  proxyName: node.name,
+                  type: node.type,
+                  testUrl: node.testUrl,
+                  adapter: adapter,
+                ),
+                if (isSelected) ...[
+                  const SizedBox(width: 7),
+                  Icon(Icons.check, size: 20, color: scheme.primary),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final exclusive = node.name.contains('专线');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: exclusive || alignBadges
+          ? Stack(
+              children: [
+                Padding(
+                  padding: EdgeInsets.only(
+                    top: MediaQuery.textScalerOf(context).scale(8) + 2,
+                  ),
+                  child: card,
+                ),
+                if (exclusive)
+                  const Positioned(
+                    top: 0,
+                    left: 12,
+                    right: 9,
+                    child: IgnorePointer(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: XbOfficialBadge(),
                         ),
                       ),
                     ),
-                    if (isAutoHit) ...[
-                      const SizedBox(width: 8),
-                      if (mobile) const _AutoBadge() else const XbTag('自动'),
-                    ],
-                    const SizedBox(width: 10),
-                    // 延迟按自然宽度紧跟名字（不再定宽右对齐 —— 那样会在名字与延迟间留空白、
-                    // 把名字过早挤成省略号；名字优先完整展示）。
-                    _DelayText(
-                      key: ValueKey((node.name, node.type, node.testUrl)),
-                      compactUnit: mobile,
-                      proxyName: node.name,
-                      type: node.type,
-                      testUrl: node.testUrl,
-                      adapter: adapter,
-                    ),
-                    if (isSelected) ...[
-                      const SizedBox(width: 7),
-                      Icon(Icons.check, size: 20, color: scheme.primary),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ),
-      ),
+                  ),
+              ],
+            )
+          : card,
     );
   }
 }
