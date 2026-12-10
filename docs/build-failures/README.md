@@ -2,6 +2,14 @@
 
 <a id="构建失败经验索引"></a>
 
+### v0.9.5 · 品牌 B build 51：Windows AMD64 准备 Flutter 失败
+
+[Actions 48508221431](https://github.com/wvjh3z/XFlClash/actions/runs/48508221431) 第一次运行使用 `main` 的 `fea14b87`。Windows AMD64 在 `Setup Flutter (pinned)` 下载完 SDK 后，`subosito/flutter-action@v2/setup.sh: line 54: unzip: command not found`，退出码 127，尚未开始应用打包。只能确认该步骤调用不到 `unzip`，未核实是 runner 未安装还是 PATH 不可见。其余六个目标成功，构建号回写跳过。旧 run 的 Re-run 使用原工作流，不包含下面的修复。
+
+冷缓存对照：[B50 Windows AMD64](https://github.com/wvjh3z/XFlClash/actions/runs/48446398170/job/148811572436) 和 [B51 Windows AMD64](https://github.com/wvjh3z/XFlClash/actions/runs/48508221431/job/149020081795) 均未命中同一 SDK 缓存，均执行 `subosito/flutter-action` 提交 `1a449444c387b1966244ae4d4f8c696479add0b2`；发行 workflow、矩阵请求脚本和工具链锁在两次源码间无差异。[安装脚本第 54 行](https://github.com/subosito/flutter-action/blob/1a449444c387b1966244ae4d4f8c696479add0b2/setup.sh#L52-L57) 对 ZIP 直接调用 `unzip -q -o`。两批 runner 都标为 `windows-2022`，但实际镜像由 `20261129.381.1` 变为 `20261207.389.1`。两版镜像清单均列 7zip 26.06，不能据此推断存在同名 `unzip` 命令。[B51 Windows ARM64](https://github.com/wvjh3z/XFlClash/actions/runs/48508221431/job/149020081877) 缓存也未命中，但走固定提交的 Git 源码安装，不经过 ZIP 分支。修复应在 AMD64 安装步骤前明确准备并用同一 Bash 验证解压工具；正式复验须覆盖 SDK 缓存未命中的路径。
+
+工作区修复：仅 Windows AMD64 在 Flutter 安装前用 Git Bash 查找 `unzip`，缺失时从 Chocolatey 社区源安装固定包 `unzip 6.0.0.20250209`，再以 `unzip -q -o ... -d ...` 对有空格的 ZIP 和目标目录实际解压并校验文件内容。失败即停止，不以 7zip 版本或缓存命中替代。POSIX 缩小 PATH 的夹具执行工作流原命令，模拟 Chocolatey 补装，覆盖已有、缺失、安装失败和解压器返回 0 却不产出文件。共享门禁 269 项通过，actionlint / shellcheck 通过。正式 Windows 的实际补装和 Flutter 冷缓存解压尚未复验。
+
 本目录随客户端代码和分支维护，适用于两个品牌、GitHub Actions、Jenkins及指定构建机。排障及修复交付必须读取和更新，见客户端[AGENTS](../../AGENTS.md)。main当前底座及后续版本的失败事件在此维护；历史记录保留在 [v0.8.93 复盘](v0.8.93.md) 和 [v0.9.1 Jenkins/Actions 复盘](v0.9.1.md)，不复制其正文。当前操作步骤以 [DEVELOPMENT](https://github.com/wvjh3z/proxy-suite-docs/blob/main/DEVELOPMENT.md) 为准，归档硬性要求见 [CONVENTIONS](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONVENTIONS.md#构建失败后的修复经验必须归档硬性约定)。
 
 记录区分“失败已确认”“修复待实施”“受控验证通过”“正式构建复验通过”，不能由后续不相关改动或一次本机成功替代。每次修复更新原事件，记录实际提交/工作区状态、正负控、正式入口及未验证边界，不另建重复事件。

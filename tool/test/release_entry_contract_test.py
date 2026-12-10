@@ -3,9 +3,11 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -52,6 +54,42 @@ def validate_download_and_codegen(text):
 
 
 class WorkflowEntryContracts(unittest.TestCase):
+    @unittest.skipIf(os.name == 'nt', 'POSIX fixture for the Windows Git Bash step')
+    def test_windows_amd64_flutter_zip_bootstrap(self):
+        workflow = (ROOT / '.github/workflows/release-package.yml').read_text(encoding='utf-8')
+        before_flutter = workflow.split('      - name: Setup Flutter (pinned)', 1)[0]
+        step = before_flutter.split('      - name: Prepare unzip for the Windows Flutter SDK\n')[1]
+        self.assertIn("if: matrix.platform == 'windows' && matrix.arch == 'amd64'", step)
+        self.assertIn('shell: bash', step)
+        script = textwrap.dedent(step.split('        run: |\n')[1].split('\n\n')[0])
+        for case in ('already-installed', 'install', 'install-fails', 'broken-unzip'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                for name in ('mktemp', 'rm', 'mkdir'):
+                    (root / name).symlink_to(shutil.which(name))
+                (root / 'python').symlink_to(sys.executable)
+                unzip = root / 'unzip'
+                system_unzip = shutil.which('unzip')
+                self.assertIsNotNone(system_unzip)
+                if case == 'already-installed':
+                    unzip.symlink_to(system_unzip)
+                if case == 'broken-unzip':
+                    unzip.write_text('#!/bin/sh\nexit 0\n')
+                    unzip.chmod(0o755)
+                # Only Chocolatey's installation is simulated. The workflow
+                # creates and extracts a real archive using the reduced PATH.
+                installer = root / 'choco'
+                installer.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$PATH/install.args"\n' +
+                    ('exit 23\n' if case == 'install-fails' else
+                     f'{shlex.quote(shutil.which("ln"))} -s {shlex.quote(system_unzip)} "$PATH/unzip"\n'))
+                installer.chmod(0o755)
+                result = subprocess.run(['/bin/bash', '-c', script], env={**os.environ, 'PATH': temp},
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode == 0, case in ('already-installed', 'install'), result.stderr)
+                self.assertEqual((root / 'install.args').exists(), case in ('install', 'install-fails'))
+                if case == 'install':
+                    self.assertIn('--version=6.0.0.20250209', (root / 'install.args').read_text().splitlines())
+
     def test_current_workflows_keep_downloads_and_generation_separate(self):
         for name in ('release-package.yml','xboard-ci.yml'):
             validate_download_and_codegen((ROOT/'.github/workflows'/name).read_text(encoding='utf-8'))

@@ -380,6 +380,29 @@ jobs:
         if: matrix.platform == 'windows'
         run: git config --global core.longpaths true
 
+      # On a cold cache flutter-action extracts the stable Windows ZIP with
+      # Info-ZIP; the ARM64 source checkout does not use this command.
+      - name: Prepare unzip for the Windows Flutter SDK
+        if: matrix.platform == 'windows' && matrix.arch == 'amd64'
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          if ! command -v unzip >/dev/null; then
+            choco install unzip --version=6.0.0.20250209 --yes --no-progress --source=https://community.chocolatey.org/api/v2/
+          fi
+          command -v unzip
+          probe=$(mktemp -d)
+          trap 'rm -rf "$probe"' EXIT
+          (
+            cd "$probe"
+            mkdir -p flutter/bin
+            printf '%s' flutter-zip-ok > flutter/bin/probe
+            python -m zipfile -c 'sdk probe.zip' flutter
+            unzip -q -o 'sdk probe.zip' -d 'sdk output'
+            test "$(< 'sdk output/flutter/bin/probe')" = flutter-zip-ok
+          )
+
       # Stable has no Linux ARM64 archive. Use the action's source install
       # path at the exact SAME stable commit; never follow floating master.
       - name: Setup Flutter (pinned)
