@@ -7,6 +7,16 @@
 记录区分“失败已确认”“修复待实施”“受控验证通过”“正式构建复验通过”，不能由后续不相关改动或一次本机成功替代。每次修复更新原事件，记录实际提交/工作区状态、正负控、正式入口及未验证边界，不另建重复事件。
 
 
+### v0.9.5 候选 · 节点改版后的截图与编辑器测试
+
+`7b52971a` 的本地品牌套件有 14 张截图不匹配。桌面侧栏及关于页仍以旧底座文字为基线，测试也未注入安装版本，实际渲染为 `内核 —`。两组截图现注入 `PackageInfo` 并在截图前断言 `内核 0.9.5`。节点页按 `2930ac9c` 的横向分组、操作区、专线标记和空态布局逐图对照。仅替换这 14 张图；不带更新开关复跑三个测试文件，18 项通过。
+
+同次运行的编辑器 `setUpAll` 缺少 `librust_api.so`，随后清理未初始化目录又报错。现仅在临时目录创建成功后注册清理。缺库仍应报告初始化失败；保存行为的正控需要与当前 Rust/Dart 桥匹配的 Linux 库。正式入口为 `xboard-ci.yml` 的 `Prepare the Linux editor test library` 和 `Test (xboard + contract)`。
+
+本机复验：不传库时只报初始化失败；用 Rust 1.99.0、当前源码和锁文件编译 Linux 测试库后，`single-save` 通过，SQLite 实际写入 1 行。两个已知上游场景默认跳过。用户目录解包 GTK 开发依赖时，若 `libglib-2.0.so` 的目标只在系统运行库目录，链接器可能退回静态库，直到加载时才报 `undefined symbol: sysprof_clock`。在私有目录补齐对已安装同版共享库的链接并使用 `-Wl,-z,defs` 重新链接即可；不要跳过编辑器初始化。
+
+带该测试库复跑 `test/xboard/`、`test/sdk_contract_test.dart` 与 `test/_fixtures/`：3882 项通过，12 项跳过，0 项失败。
+
 ### v0.9.5 候选 · 品牌 B build 46 的三个发行门禁
 
 [Release Package 48337780910](https://github.com/wvjh3z/XFlClash/actions/runs/48337780910) 基线为 `2930ac9c`。Linux ARM64 成功，macOS ARM64 取消；以下是其他五个目标的阻断，非同一编译错误。
@@ -16,6 +26,8 @@
 - Linux AMD64：已更新的 Jammy 索引引用了返回 404 的 dbus `.deb`。仅下载阶段明确命中 `pool/*.deb` 的 404，才在既有总预算内转到另一签名源重新取索引，最多一次；签名、完整性、Release 索引错误及安装失败仍停止。此修复不保证两个源一定有该包。
 
 本地复核为离线 Python 门禁；真实 Windows/macOS 路径、Android Gradle 输出及 Ubuntu 下载源需用修后提交执行正式 workflow 确认。不能将离线通过视为新版安装包已生成。
+
+[品牌 B build 49](https://github.com/wvjh3z/XFlClash/actions/runs/48385091600) 使用 `7b52971a`：Android 和 Linux 双架构成功，全平台结果仍为失败。Windows 双架构在 `Check brand resource checkout` 各有 91 项通过、1 项失败，期望 LF，实际 YAML 为 CRLF。macOS AMD64 在解析 Swift 包时遇到 Git 克隆 `early EOF` 和 `Could not resolve host: github.com`；macOS ARM64 取消。以上为该次日志结论，截图及编辑器测试修复不处理这些发行失败。
 
 ### v0.9.5 候选 · 节点原型落地的组件验收
 

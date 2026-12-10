@@ -15,6 +15,7 @@ import 'package:fl_clash/xboard/shell/xboard_app_shell.dart';
 import 'shell_fixture.dart';
 
 Future<void> expectDesktopGolden(WidgetTester tester, String filename) async {
+  expect(find.text('内核 0.9.5'), findsOneWidget);
   await expectXbGolden(
     tester,
     find.byType(XboardAppShell),
@@ -25,6 +26,7 @@ Future<void> expectDesktopGolden(WidgetTester tester, String filename) async {
 
 void main() {
   setUpAll(loadGoldenFonts);
+  setUp(setGoldenPackageInfo);
 
   testWidgets('桌面外壳 · 首页（NavRail + 双栏）', (t) async {
     final eb = ErrorWidget.builder;
