@@ -154,7 +154,7 @@ class XbIpCard extends ConsumerWidget {
       'GB': '英国', 'DE': '德国', 'FR': '法国', 'NL': '荷兰',
       'CH': '瑞士', 'ES': '西班牙', 'CA': '加拿大', 'AU': '澳大利亚',
       'IN': '印度', 'VN': '越南', 'TH': '泰国', 'MY': '马来西亚',
-      'RU': '俄罗斯', 'TR': '土耳其', 'AE': '迪拜', 'PH': '菲律宾',
+      'RU': '俄罗斯', 'TR': '土耳其', 'AE': '阿联酋', 'PH': '菲律宾',
     };
     return names[code.toUpperCase()] ?? code.toUpperCase();
   }

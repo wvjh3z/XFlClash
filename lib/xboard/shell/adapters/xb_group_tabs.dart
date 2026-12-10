@@ -523,23 +523,47 @@ class _GroupStripState extends State<_GroupStrip> {
             box.size.bottomRight(Offset.zero),
             ancestor: overlay,
           );
-          final width = math.min(220.0, bounds.maxWidth);
+          final platform = material.Theme.of(anchor).platform;
+          final mobile = !widget.toolbar &&
+              (platform == TargetPlatform.android || platform == TargetPlatform.iOS);
+          final scale = MediaQuery.textScalerOf(context);
+          final rowHeight = mobile
+              ? math.max(44.0, scale.scale(20) + 24)
+              : math.max(36.0, scale.scale(20) + 12);
+          final inset = mobile ? 8.0 : 4.0;
+          var desiredWidth = 200.0;
+          if (mobile) {
+            desiredWidth = 160;
+            for (final (i, name) in widget.names.indexed) {
+              final labelWidth = prism.EmojiText.widthOf(context, name, const TextStyle(fontSize: 15));
+              final badge = widget.policy.badge(name);
+              final badgeWidth = badge == null ? 0.0 :
+                  prism.EmojiText.widthOf(context, badge, const TextStyle(fontSize: 10, fontWeight: FontWeight.w700)) + 12;
+              desiredWidth = math.max(desiredWidth,
+                  labelWidth + badgeWidth + 2 * inset + (i == widget.controller.index ? 48 : 24));
+            }
+            desiredWidth = math.min(desiredWidth, 280);
+          }
+          final width = math.min(desiredWidth, bounds.maxWidth);
           final right = (bounds.maxWidth - corner.dx).clamp(
             0.0,
             bounds.maxWidth - width,
           );
-          final available = math.max(0.0, bounds.maxHeight - corner.dy);
+          final top = mobile ? math.max(0.0, corner.dy - box.size.height - 8) : corner.dy;
+          final available = math.max(0.0, bounds.maxHeight - top);
           return Stack(
             children: [
               Positioned(
                 right: right,
-                top: corner.dy,
+                top: top,
                 width: width,
                 child: _DesktopGroupMenu(
                   names: widget.names,
                   policy: widget.policy,
                   selected: widget.controller.index,
-                  availableHeight: available,
+                  availableHeight: mobile ? math.min(available, 7.5 * rowHeight + 2 * inset) : available,
+                  rowHeight: rowHeight,
+                  inset: inset,
                   onSelect: (i) => navigator.pop(i),
                 ),
               ),
@@ -731,7 +755,7 @@ class _GroupStripState extends State<_GroupStrip> {
             WidgetsBinding.instance.addPostFrameCallback((_) => _reveal(jump: true));
           }
           return SizedBox(
-            height: 36,
+            height: 33,
             child: Row(
               children: [
                 Expanded(
@@ -803,12 +827,16 @@ class _DesktopGroupMenu extends StatefulWidget {
     required this.selected,
     required this.policy,
     required this.availableHeight,
+    required this.rowHeight,
+    required this.inset,
     required this.onSelect,
   });
   final List<String> names;
   final int selected;
   final XbGroupPolicy policy;
   final double availableHeight;
+  final double rowHeight;
+  final double inset;
   final ValueChanged<int> onSelect;
 
   @override
@@ -819,13 +847,10 @@ class _DesktopGroupMenuState extends State<_DesktopGroupMenu> {
   late final _scroll = ScrollController(initialScrollOffset: _initialOffset());
 
   double _initialOffset() {
-    final maximum = math.max(0.0, widget.names.length * _rowHeight + 8 - widget.availableHeight);
-    final center = 4 + (widget.selected + .5) * _rowHeight;
+    final maximum = math.max(0.0, widget.names.length * widget.rowHeight + 2 * widget.inset - widget.availableHeight);
+    final center = widget.inset + (widget.selected + .5) * widget.rowHeight;
     return (center - widget.availableHeight / 2).clamp(0.0, maximum);
   }
-
-  double get _rowHeight =>
-      math.max(36.0, MediaQuery.textScalerOf(context).scale(20) + 12);
 
   @override
   void dispose() {
@@ -847,8 +872,8 @@ class _DesktopGroupMenuState extends State<_DesktopGroupMenu> {
         child: ListView.builder(
           controller: _scroll,
           shrinkWrap: true,
-          itemExtent: _rowHeight,
-          padding: const EdgeInsets.all(4),
+          itemExtent: widget.rowHeight,
+          padding: EdgeInsets.all(widget.inset),
           itemCount: widget.names.length,
           itemBuilder: (_, i) {
             final selected = i == widget.selected;
@@ -856,7 +881,8 @@ class _DesktopGroupMenuState extends State<_DesktopGroupMenu> {
             final badge = widget.policy.badge(name);
             final enabled = widget.policy.allows(name);
             return material.ListTile(
-              minTileHeight: _rowHeight,
+              minTileHeight: widget.rowHeight,
+              contentPadding: EdgeInsets.symmetric(horizontal: widget.inset == 8 ? 12 : 16),
               dense: true,
               selected: selected,
               enabled: enabled,

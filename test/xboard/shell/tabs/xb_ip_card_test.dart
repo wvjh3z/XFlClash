@@ -102,6 +102,12 @@ void main() {
     expect(find.text('🇭🇰', findRichText: true), findsOneWidget);
   });
 
+  testWidgets('AE 显示国家阿联酋而非城市迪拜', (t) async {
+    await _pump(t, const XbIpStatus(loading: false, ip: '203.0.113.24', countryCode: 'AE'));
+    expect(find.text('出口 IP (阿联酋)'), findsOneWidget);
+    expect(find.text('🇦🇪', findRichText: true), findsOneWidget);
+  });
+
   testWidgets('未连接本地 IP（中国）→ 出口 IP (中国)', (t) async {
     await _pump(
       t,

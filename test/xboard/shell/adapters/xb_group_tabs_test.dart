@@ -184,9 +184,22 @@ void main() {
       testWidgets('policy menu: desktop=$desktop, $policy', (tester) async {
         final fixture = await pumpGroups(tester, desktop: desktop, policy: policy);
         final global = policy == XbGroupPolicy.global;
+        if (desktop) {
+          final label = find.text(global ? 'GLOBAL' : '🖐️ 手动选择', findRichText: true);
+          final chip = find.ancestor(of: label, matching: find.byType(material.InkWell)).first;
+          expect(tester.getSize(chip).height, 33);
+        }
         await tester.tap(find.byTooltip('展开全部分组'));
         await tester.pumpAndSettle();
         final menu = find.byKey(const ValueKey('desktop-group-menu'));
+        if (desktop) {
+          expect(tester.getSize(menu).width, 200);
+        } else {
+          final rows = find.descendant(of: menu, matching: find.byType(material.ListTile));
+          expect(tester.getSize(rows.first).height, 44);
+          expect(tester.getSize(menu).height, 7.5 * 44 + 16);
+          expect(tester.getSize(menu).width, inInclusiveRange(160,280));
+        }
         final manual = find.descendant(of: menu, matching: find.text('🖐️ 手动选择', findRichText: true));
         expect(find.descendant(of: menu, matching: find.text(global ? '唯一策略' : '主策略')), findsOneWidget);
         expect(tester.widget<material.ListTile>(find.ancestor(of: manual, matching: find.byType(material.ListTile))).enabled, !global);

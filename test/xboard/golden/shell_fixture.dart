@@ -89,6 +89,7 @@ Future<void> pumpShell(
   XboardService? service,
   XboardConfig? config,
   DateTime? expiryNow,
+  XbNoticeState noticeFeed = XbNoticeState.empty,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
@@ -115,7 +116,7 @@ Future<void> pumpShell(
       authStateProvider.overrideWith(() => _FakeAuth(auth)),
       // Ordinary shell snapshots model a successful empty notice response,
       // independently of whichever account/commerce service a case injects.
-      noticeStateProvider.overrideWith((_) async => XbNoticeState.empty),
+      noticeStateProvider.overrideWith((_) async => noticeFeed),
       isStartProvider.overrideWith((ref) => core == CoreStatus.connected),
       proxiesTabStateProvider.overrideWith((ref) => tab),
       netDetectionOverride(ip: core == CoreStatus.connected ? '47.243.10.20' : '113.96.10.20', countryCode: core == CoreStatus.connected ? 'HK' : 'CN'),

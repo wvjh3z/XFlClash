@@ -19,6 +19,7 @@ import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/util/app_version.dart';
 import 'package:fl_clash/xboard/widgets/xb_center_toast.dart';
+import 'package:fl_clash/xboard/widgets/xb_announcement.dart' show XbNoticeVisibility;
 import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbBrandTheme;
 import 'package:fl_clash/xboard/widgets/xb_update_dialog.dart';
 
@@ -344,12 +345,15 @@ class _XboardAppShellState extends ConsumerState<XboardAppShell> {
                     final nav = _contentNavKey.currentState;
                     if (nav != null && nav.canPop()) nav.maybePop(result);
                   },
-                  child: Navigator(
-                    key: _contentNavKey,
-                    onGenerateRoute: (_) => PageRouteBuilder<void>(
-                      transitionDuration: Duration.zero,
-                      reverseTransitionDuration: Duration.zero,
-                      pageBuilder: (_, _, _) => _buildTabRoute(),
+                  child: XbNoticeVisibility(
+                    visible: ModalRoute.isCurrentOf(context) != false,
+                    child: Navigator(
+                      key: _contentNavKey,
+                      onGenerateRoute: (_) => PageRouteBuilder<void>(
+                        transitionDuration: Duration.zero,
+                        reverseTransitionDuration: Duration.zero,
+                        pageBuilder: (_, _, _) => _buildTabRoute(),
+                      ),
                     ),
                   ),
                 ),

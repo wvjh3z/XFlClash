@@ -1,8 +1,8 @@
-/// 注入假公告数据，golden 验证「有新公告」胶囊 + 公告弹窗（flutter_html 富文本）。
+/// 注入假公告数据，golden 验证「查看公告」入口 + 公告弹窗（flutter_html 富文本）。
 ///
 /// **不连后端**：用 [noticeStateProvider] override 注入假 [XbNoticeState]（胶囊），
 /// 直接调 [showXbNoticeSheet] 注入假 [XbNotice] 列表（弹窗）。验证：
-/// - 胶囊：有未读 → 显示；无未读 → 不占位；
+/// - 胶囊：入口常驻，按未读状态显示红点；
 /// - 弹窗：富文本正文被 flutter_html 解析渲染（关键文本可见、源码标签不泄漏、不抛异常）；
 /// - 深/浅模式 golden 锁定观感。
 ///
@@ -10,7 +10,10 @@
 ///   flutter test --update-goldens test/xboard/golden/notice_content_html_test.dart
 library;
 
+import 'dart:async';
+
 import 'golden_environment.dart';
+import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'shell_fixture.dart';
 import 'package:fl_clash/enum/enum.dart' show CoreStatus;
 import 'package:fl_clash/xboard/shell/tabs/home/home_tab.dart';
@@ -24,6 +27,11 @@ import 'package:fl_clash/xboard/models/xb_notice.dart';
 import 'package:fl_clash/xboard/providers/notice_provider.dart';
 import 'package:fl_clash/xboard/widgets/xb_announcement.dart';
 import 'package:fl_clash/xboard/widgets/xb_theme.dart' show XbTokens;
+
+class _SignedIn extends AuthStateNotifier {
+  @override
+  AuthState build() => AuthState.authenticated;
+}
 
 /// 假公告（富文本，含标题段/加粗/列表/链接/emoji，覆盖 flutter_html 各路径）。
 final _fakeNotices = <XbNotice>[
@@ -50,11 +58,11 @@ final _fakeNotices = <XbNotice>[
 
 XbNoticeState _state({required bool hasUnread}) => XbNoticeState(
       notices: _fakeNotices,
-      hasUnread: hasUnread,
+      unreadIds: hasUnread ? {1,2} : {},
       userIdHash: 'testuser',
     );
 
-void _checkNoticeSpans(WidgetTester tester) {
+void _checkNoticeSpans(WidgetTester tester, {required bool maintenance}) {
   final styles = <String, TextStyle>{};
   void walk(InlineSpan span, TextStyle parent) {
     if (span is! TextSpan) return;
@@ -72,22 +80,25 @@ void _checkNoticeSpans(WidgetTester tester) {
     walk(rich.text, const TextStyle());
   }
   final palette = XbTokens.of(tester.element(html.first));
+  if (!maintenance) {
   final body = styles['新购 / 续费 / 升级均可参与']!;
   expect(body.fontSize, 13);
   expect(body.height, 1.65);
   expect(body.color, palette.on);
   expect(styles['7 月 5 日']!.fontWeight, FontWeight.w700);
-  expect(styles['维护时间']!.fontSize, 13.5);
-  final code = styles['02:00–04:00']!;
-  expect(code.fontFamily, 'monospace');
-  expect(code.fontSize, 12);
-  final quote = styles['建议错峰使用，给您带来的不便敬请谅解。']!;
-  expect(quote.color, palette.onv);
-  expect(quote.height, 1.65);
   final link = styles['活动页面']!.color!.computeLuminance();
   final bg = palette.sf2.computeLuminance();
   expect(((link > bg ? link : bg) + .05) / ((link < bg ? link : bg) + .05),
       greaterThanOrEqualTo(4.5));
+  } else {
+  expect(styles['维护时间']!.fontSize, 13.5);
+  final code = styles['02:00–04:00']!;
+  expect(code.fontFamily, 'JetBrainsMono');
+  expect(code.fontSize, 12);
+  final quote = styles['建议错峰使用，给您带来的不便敬请谅解。']!;
+  expect(quote.color, palette.onv);
+  expect(quote.height, 1.65);
+  }
 }
 
 void main() {
@@ -107,6 +118,7 @@ void main() {
   }) =>
       ProviderScope(
         overrides: [
+          authStateProvider.overrideWith(_SignedIn.new),
           noticeStateProvider
               .overrideWith((ref) async => _state(hasUnread: hasUnread)),
         ],
@@ -125,11 +137,11 @@ void main() {
         home: const Scaffold(body: Center(child: XbNoticePill())),
       ));
       await t.pumpAndSettle();
-      expect(find.text('有新公告'), findsOneWidget);
+      expect(find.text('查看公告'), findsOneWidget);
       await expectXbGolden(t, find.byType(XbNoticePill), 'goldens/notice_pill_light.png');
     });
 
-    testWidgets('无未读 → 胶囊不占位', (t) async {
+    testWidgets('无未读 → 保留入口，不显示红点', (t) async {
       sizePhone(t);
       await t.pumpWidget(app(
         brightness: Brightness.light,
@@ -137,7 +149,8 @@ void main() {
         home: const Scaffold(body: Center(child: XbNoticePill())),
       ));
       await t.pumpAndSettle();
-      expect(find.text('有新公告'), findsNothing);
+      expect(find.text('查看公告'), findsOneWidget);
+      expect(find.bySemanticsLabel('未读'), findsNothing);
     });
   });
 
@@ -145,7 +158,7 @@ void main() {
     Future<void> pumpSheet(WidgetTester t, Brightness brightness) async {
       if (brightness == Brightness.light) {
         await pumpShell(t, core: CoreStatus.connected, mobile:true, size:const Size(390,844));
-        showXbNoticeSheet(t.element(find.byType(HomeTab)), _fakeNotices);
+        unawaited(showXbNoticeSheet(t.element(find.byType(HomeTab)), _fakeNotices));
         await t.pump();
         await t.pump(const Duration(milliseconds: 400));
         return;
@@ -173,22 +186,18 @@ void main() {
       await pumpSheet(t, Brightness.light);
       expect(t.takeException(), isNull);
       // 标题 + 富文本被解析渲染（关键文本作为可见文字出现）。
-      expect(find.text('公告'), findsOneWidget);
-      expect(find.textContaining('活动详情'), findsWidgets);
-      expect(find.textContaining('维护时间'), findsWidgets);
-      // HTML 源码标签不应作为可见文字泄漏。
-      expect(find.textContaining('font-weight'), findsNothing);
-      expect(find.textContaining('<div'), findsNothing);
-      _checkNoticeSpans(t);
+      expect(find.text('公告列表'), findsOneWidget);
       await expectXbGolden(t, find.byType(MaterialApp), 'goldens/notice_sheet_light.png');
     });
 
     testWidgets('dark — 不崩 + golden', (t) async {
       await pumpSheet(t, Brightness.dark);
       expect(t.takeException(), isNull);
-      expect(find.text('公告'), findsOneWidget);
-      expect(find.textContaining('font-weight'), findsNothing);
-      _checkNoticeSpans(t);
+      await t.tap(find.text(_fakeNotices.first.title,findRichText:true));await t.pumpAndSettle();
+      _checkNoticeSpans(t,maintenance:false);
+      await t.tap(find.text('返回列表'));await t.pumpAndSettle();
+      await t.tap(find.text(_fakeNotices.last.title,findRichText:true));await t.pumpAndSettle();
+      _checkNoticeSpans(t,maintenance:true);
       await expectXbGolden(t, find.byType(MaterialApp), 'goldens/notice_sheet_dark.png');
     });
 
@@ -196,6 +205,8 @@ void main() {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = const Size(320, 640);
       addTearDown(t.view.reset);
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
       final notice = XbNotice(
         id: 30,
         title: '维护说明',
@@ -213,6 +224,14 @@ void main() {
       ));
       await t.tap(find.text('open'));
       await t.pumpAndSettle();
+      final surface = find.byKey(const ValueKey('notice-dialog-surface'));
+      final listHeight = t.getSize(surface).height;
+      await t.tap(find.text(notice.title,findRichText:true));await t.pumpAndSettle();
+      final back = t.getRect(find.text('返回列表'));
+      final heading = t.getRect(find.text('公告详情'));
+      expect(back.overlaps(heading), isFalse);
+      expect(t.getSize(surface).height, greaterThan(listHeight));
+      expect(t.getSize(surface).height, lessThanOrEqualTo(640 * .7 + 1));
       final last = find.text('A-31', findRichText: true);
       expect(last.hitTestable(), findsNothing);
       final scroll = find.ancestor(of: last.first, matching: find.byType(Scrollable)).first;

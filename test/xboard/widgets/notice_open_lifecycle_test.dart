@@ -36,6 +36,66 @@ class _Store extends NoticeReadStore {
   }
 }
 void main() {
+  for (final width in [390.0, 1000.0]) {
+    testWidgets('live unread opens on visible home only; same version stays read ($width)', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 900);
+      addTearDown(t.view.reset);
+      final visible = ValueNotifier(false);
+      addTearDown(visible.dispose);
+      final store = _Store();
+      var version = 1;
+      final c = ProviderContainer(overrides: [
+        noticeReadStoreProvider.overrideWithValue(store),
+        noticeStateProvider.overrideWith((_) async => XbNoticeState(
+          userIdHash: 'owner', unreadIds: {1},
+          notices: [XbNotice(id: 1, title: '版本 $version', content: '正文',
+              createdAt: DateTime(2026), updatedAt: version)],
+        )),
+      ]);
+      addTearDown(c.dispose);
+      c.read(bootstrapReadyProvider.notifier).set(true);
+      c.read(authStateProvider.notifier).markAuthenticated();
+      await t.pumpWidget(UncontrolledProviderScope(container: c, child: MaterialApp(
+        home: ValueListenableBuilder<bool>(valueListenable: visible,
+          builder: (_, enabled, child) => TickerMode(enabled: enabled, child: child!),
+          child: const XbNoticePill()),
+      )));
+      await t.pumpAndSettle();
+      expect(store.requests, isEmpty);
+      visible.value = true;
+      await t.pumpAndSettle();
+      expect(find.text('版本 1', findRichText: true), findsOneWidget);
+      expect(store.batches, isEmpty);
+      await t.tap(find.text('我知道了'));
+      await t.pumpAndSettle();
+      c.invalidate(noticeStateProvider);
+      await t.pumpAndSettle();
+      expect(find.text('公告列表'), findsNothing, reason: '同批次不重复提醒');
+      expect(store.batches, isEmpty, reason: '关闭列表不标已读');
+      await t.tap(find.text('查看公告'));
+      await t.pumpAndSettle();
+      expect(t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '全部')).selected, isTrue);
+      await t.tap(find.text('版本 1', findRichText: true)); await t.pumpAndSettle();
+      expect(store.batches, [[1]]);
+      store.requests.single.complete();
+      await t.tap(find.text('返回列表')); await t.pumpAndSettle();
+      expect(find.text('未读 0'), findsOneWidget);
+      await t.tap(find.text('我知道了'));
+      await t.pumpAndSettle();
+      c.invalidate(noticeStateProvider);
+      await t.pumpAndSettle();
+      expect(find.text('公告列表'), findsNothing);
+      version++;
+      c.invalidate(noticeStateProvider);
+      await t.pumpAndSettle();
+      expect(find.text('版本 2', findRichText: true), findsOneWidget);
+      await t.tap(find.text('版本 2', findRichText: true)); await t.pumpAndSettle();
+      expect(store.requests.length, 2);
+      store.requests.last.complete();
+      await t.pumpWidget(const SizedBox());
+    });
+  }
   testWidgets('API 恢复先于公告首读失败，只补读一次且无需手点', (tester) async {
     final service = _Service();
     final slow = Completer<XbResult<List<XbNotice>>>();
@@ -73,7 +133,7 @@ void main() {
     container.read(networkRecoveryProvider.notifier).publish();
     await tester.pumpAndSettle();
     expect(find.text('公告暂未更新'), findsNothing);
-    expect(find.text('有新公告'), findsNothing);
+    expect(find.text('查看公告'), findsNothing);
     container.read(networkRecoveryProvider.notifier).publish();
     await tester.pumpAndSettle();
     expect(calls, 2);
@@ -123,7 +183,7 @@ void main() {
     await t.pumpWidget(UncontrolledProviderScope(container:c, child: MaterialApp(home:
       ValueListenableBuilder<bool>(valueListenable:visible,builder:(_,v,child)=>TickerMode(enabled:v,child:child!),child:const XbNoticePill()))));
     await t.pump(const Duration(hours:2));expect(reads,0);
-    visible.value = true;await t.pumpAndSettle();expect(reads,1);expect(find.text('有新公告'),findsOneWidget);
+    visible.value = true;await t.pumpAndSettle();expect(reads,1);expect(find.text('查看公告'),findsOneWidget);
     // A slow request spans a poll deadline, and hide/show.
     // None of these may start a parallel HTTP read.
     await t.pump(const Duration(minutes: 6));
@@ -131,11 +191,11 @@ void main() {
     visible.value = true; await t.pump(Duration.zero);
     expect(reads, 1);
     pending.complete(const XbFailure(XbNetwork(XbNetworkKind.connectionFailed,'offline')));
-    await t.pumpAndSettle();expect(find.text('有新公告'), findsOneWidget);
-    await t.tap(find.text('有新公告'));await t.pumpAndSettle();
+    await t.pumpAndSettle();expect(find.text('查看公告'), findsOneWidget);
+    await t.tap(find.text('查看公告'));await t.pumpAndSettle();
     expect(find.text('缓存公告',findRichText:true), findsOneWidget);
     await t.tap(find.text('我知道了'));await t.pumpAndSettle();
-    expect(find.text('有新公告'),findsNothing);
+    expect(find.text('查看公告'),findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
   for (final brand in ['brand_a', 'brand_b']) {
@@ -151,7 +211,7 @@ void main() {
           final visible = ValueNotifier(true);
           addTearDown(visible.dispose);
           var reads = 0;
-          var state = XbNoticeState(notices: [XbNotice(id: 1, title: 'fixture notice', content: '<p>fixture body</p>', createdAt: DateTime(2026), updatedAt: 1)], hasUnread: true, userIdHash: 'fixture-owner');
+          var state = XbNoticeState(notices: [XbNotice(id: 1, title: 'fixture notice', content: '<p>fixture body</p>', createdAt: DateTime(2026), updatedAt: 1)], unreadIds: {1}, userIdHash: 'fixture-owner');
           await tester.pumpWidget(ProviderScope(overrides: [
             noticeReadStoreProvider.overrideWithValue(store),
             noticeStateProvider.overrideWith((ref) async { reads++; return state; }),
@@ -159,31 +219,34 @@ void main() {
           await tester.pumpAndSettle();
           final container = ProviderScope.containerOf(tester.element(find.byType(XbNoticePill)));
           container.read(authStateProvider.notifier).markAuthenticated();
-          VoidCallback tapCallback() => tester.widget<GestureDetector>(find.ancestor(of: find.text('有新公告'), matching: find.byType(GestureDetector)).first).onTap!;
+          await tester.pumpAndSettle();
+          VoidCallback tapCallback() => tester.widget<TextButton>(find.ancestor(of: find.text('查看公告'), matching: find.byType(TextButton)).first).onPressed!;
           final tap = tapCallback();
           tap();
           expect(store.requests, isEmpty, reason: 'pushing a route is not displaying the sheet');
           await tester.pumpAndSettle();
           expect(find.text('fixture notice', findRichText: true), findsOneWidget);
+          expect(store.requests, isEmpty);
+          await tester.tap(find.text('fixture notice', findRichText:true));await tester.pumpAndSettle();
           expect(store.requests.length, 1);
           if (mode == 'dispose' || mode == 'remount') {
             visible.value = false; await tester.pump();
             store.requests[0].complete();
             await tester.tap(find.text('我知道了'));await tester.pumpAndSettle();
             if (mode == 'remount') { visible.value = true;await tester.pumpAndSettle(); }
-            expect(find.text('公告', skipOffstage: false), findsNothing);
+            expect(find.text('公告列表', skipOffstage: false), findsNothing);
             expect(store.requests.length, 1);
           } else if (mode == 'repeat') {
             tap();tap();await tester.pump();expect(store.requests.length, 1);
             state = XbNoticeState(notices: [...state.notices, XbNotice(id: 2, title: 'new',
-              content: 'new', createdAt: DateTime(2026), updatedAt: 2)], hasUnread: true, userIdHash: state.userIdHash);
+              content: 'new', createdAt: DateTime(2026), updatedAt: 2)], unreadIds: {1,2}, userIdHash: state.userIdHash);
             container.invalidate(noticeStateProvider);
             await tester.pump();
             expect(find.text('new'), findsNothing);
             expect(store.batches.single,[1]);
             store.requests[0].complete();
             await tester.tap(find.text('我知道了'));await tester.pumpAndSettle();
-            expect(find.text('有新公告'), findsOneWidget);
+            expect(find.text('查看公告'), findsOneWidget);
             expect(reads, 2, reason: 'only the explicit refresh, not marking as read, refetched');
           } else {
             container.read(authStateProvider.notifier).markUnauthenticated();

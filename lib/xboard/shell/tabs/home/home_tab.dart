@@ -285,7 +285,6 @@ class _HomeTabState extends ConsumerState<HomeTab> {
         // 固定标题栏（原型 .chd）：标题「首页」+ 右侧更新胶囊，底部分隔线。
         const XbContentHeader(
           title: '首页',
-          titleTrailing: XbNoticePill(large: true),
           trailing: _HomeUpdatePill(large: true),
         ),
         Expanded(
@@ -441,7 +440,7 @@ class _HomeHeader extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          // 左：品牌名 + 「有新公告」胶囊（紧挨标题；无未读则胶囊不占位）。
+          // 左侧品牌名；右侧由更新与公告共用。
           Flexible(
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -460,8 +459,6 @@ class _HomeHeader extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                const SizedBox(width: 8),
-                const XbNoticePill(),
               ],
             ),
           ),
@@ -486,7 +483,7 @@ class _HomeUpdatePill extends StatelessWidget {
     return Consumer(
       builder: (ctx, r, _) {
         final update = r.watch(availableUpdateProvider);
-        if (update == null) return const SizedBox.shrink();
+        if (update == null) return XbNoticePill(large: large);
         return GestureDetector(
           onTap: () => showXbUpdateDialog(ctx, update),
           child: Container(

@@ -1,9 +1,4 @@
-/// 公告 UI（form-a 首页）：标题旁「有新公告」胶囊 + 点击弹出公告 sheet。
-///
-/// - 胶囊（[XbNoticePill]）：watch [noticeStateProvider]，仅 `hasUnread` 时显示（纯文字，无红点）。
-/// - 点击：**打开即已读**（用户决策）—— 弹窗首帧展示后，仅标记该快照（不重新请求正文）。
-/// - sheet 正文用 flutter_html 渲染（复用 §6.5 框架：emoji 分流 / 正文清洗 / 主题色 / 链接），
-///   HTML 和 Markdown 共用正文样式与链接处理。
+/// 首页公告入口：实时未读自动提醒，详情首帧才记录对应版本为已读。
 library;
 
 import 'dart:async';
@@ -18,30 +13,61 @@ import '../providers/notice_provider.dart';
 import '../providers/display_snapshot.dart';
 import '../providers/auth_state_provider.dart';
 import '../providers/xboard_providers.dart';
-import '../shell/sheets/sheet_scaffold.dart';
-import '../util/format.dart' show xbDate;
+import '../config/xboard_config.dart';
+import '../util/format.dart' show xbDateMinute;
 import '../util/html_link.dart';
-import '../util/html_text.dart' show wrapEmojiForHtml, kXbEmojiClass;
+import '../util/html_text.dart' show wrapEmojiForHtml, kXbEmojiClass, htmlToPlainText;
 import '../util/notice_html.dart';
-import 'xb_ui_kit.dart' show XbGradientAction;
+import 'xb_ui_kit.dart' show XbGradientAction, XbBrandTheme;
 import 'xb_network_read_recovery.dart';
 import 'xb_html_contrast.dart' show xbReadableHtmlColor;
 import 'xb_theme.dart' show XbTokens;
 
-// Acknowledge only the exact snapshot that the user opened. A later server
-// response computes unread status from its own notice versions and owner.
-final _openedSnapshot = NotifierProvider.autoDispose<_OpenedSnapshot, XbNoticeState?>(_OpenedSnapshot.new);
-class _OpenedSnapshot extends Notifier<XbNoticeState?> {
+// Prompt suppression is session-only. Reading a detail is persisted separately.
+typedef _Progress = ({String owner, Map<int, int> prompted, Map<int, int> read});
+final _progress = NotifierProvider<_NoticeProgress, _Progress>(_NoticeProgress.new);
+
+class _NoticeProgress extends Notifier<_Progress> {
   @override
-  XbNoticeState? build() {
+  _Progress build() {
     ref.watch(authStateProvider);
     ref.watch(displaySnapshotKeyProvider);
-    return null;
+    return (owner: '', prompted: {}, read: {});
   }
-  void acknowledge(XbNoticeState notice) => state = notice;
+
+  void shown(XbNoticeState feed) {
+    final versions = <int, int>{if (state.owner == feed.userIdHash) ...state.prompted};
+    for (final notice in feed.notices) {
+      if ((versions[notice.id] ?? -1) < notice.updatedAt) {
+        versions[notice.id] = notice.updatedAt;
+      }
+    }
+    state = (
+      owner: feed.userIdHash,
+      prompted: versions,
+      read: state.owner == feed.userIdHash ? state.read : {},
+    );
+  }
+
+  void opened(XbNoticeState feed, XbNotice n) {
+    state = (
+      owner: feed.userIdHash,
+      prompted: state.prompted,
+      read: {...state.read, n.id: n.updatedAt},
+    );
+  }
 }
 
 final noticeClockProvider = Provider<DateTime Function()>((_) => DateTime.now);
+
+/// Root dialogs cover the shell but do not change its nested home route.
+class XbNoticeVisibility extends InheritedWidget {
+  const XbNoticeVisibility({super.key, required this.visible, required super.child});
+  final bool visible;
+
+  @override
+  bool updateShouldNotify(XbNoticeVisibility oldWidget) => oldWidget.visible != visible;
+}
 
 /// 首页标题旁的未读公告入口。
 class XbNoticePill extends ConsumerStatefulWidget {
@@ -63,10 +89,16 @@ class _XbNoticePillState extends ConsumerState<XbNoticePill> {
   int _failures = 0;
   XbNoticeState? _last;
   Object? _owner;
-  bool get _foreground => WidgetsBinding.instance.lifecycleState == null ||
+  bool get _foreground =>
+      WidgetsBinding.instance.lifecycleState == null ||
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
-  bool get _active => mounted && _visible && _foreground && !_opening &&
-      ref.read(authStateProvider) == AuthState.authenticated && ref.read(bootstrapReadyProvider);
+  bool get _active =>
+      mounted &&
+      _visible &&
+      _foreground &&
+      !_opening &&
+      ref.read(authStateProvider) == AuthState.authenticated &&
+      ref.read(bootstrapReadyProvider);
 
   late final AppLifecycleListener _lifecycle;
 
@@ -75,21 +107,32 @@ class _XbNoticePillState extends ConsumerState<XbNoticePill> {
     super.initState();
     _gate = ref.read(noticeReadGateProvider);
     _now = ref.read(noticeClockProvider);
-    _lifecycle = AppLifecycleListener(onStateChange: (_) {
-      _gate.setVisible(this, _visible && _foreground);
-      _schedule(returning: true);
-    });
+    _lifecycle = AppLifecycleListener(
+      onStateChange: (_) {
+        _gate.setVisible(this, _visible && _foreground);
+        _schedule(returning: true);
+        if (mounted && _foreground) setState(() {});
+      },
+    );
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final visible = TickerMode.valuesOf(context).enabled && ModalRoute.of(context)?.isCurrent != false;
+    final shell = context.dependOnInheritedWidgetOfExactType<XbNoticeVisibility>();
+    final visible =
+        shell?.visible != false &&
+        TickerMode.valuesOf(context).enabled &&
+        ModalRoute.of(context)?.isCurrent != false;
     if (visible != _visible) {
       _visible = visible;
       _gate.setVisible(this, visible && _foreground);
       _timer?.cancel();
-      if (visible) WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _schedule(returning: true); });
+      if (visible) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _schedule(returning: true);
+        });
+      }
     }
   }
 
@@ -97,13 +140,20 @@ class _XbNoticePillState extends ConsumerState<XbNoticePill> {
     _timer?.cancel();
     if (!_active) return;
     final state = ref.read(noticeStateProvider);
-    if (state.isLoading || (state.hasError && !xbIsRecoverableReadError(state.error))) return;
+    if (state.isLoading || (state.hasError && !xbIsRecoverableReadError(state.error))) {
+      return;
+    }
     final now = _now();
     final due = _retryAt ?? (_success ?? now).add(const Duration(minutes: 5));
-    final onReturn = returning && _retryAt == null && _success != null &&
+    final onReturn =
+        returning &&
+        _retryAt == null &&
+        _success != null &&
         now.difference(_success!) >= const Duration(minutes: 1);
     _timer = Timer(onReturn || !due.isAfter(now) ? Duration.zero : due.difference(now), () {
-      if (_active && !ref.read(noticeStateProvider).isLoading) ref.invalidate(noticeStateProvider);
+      if (_active && !ref.read(noticeStateProvider).isLoading) {
+        ref.invalidate(noticeStateProvider);
+      }
     });
   }
 
@@ -115,34 +165,90 @@ class _XbNoticePillState extends ConsumerState<XbNoticePill> {
     super.dispose();
   }
 
-  Future<void> _open(XbNoticeState notice) async {
+  Future<void> _open(XbNoticeState feed, {bool automatic = false}) async {
     if (!mounted || _opening) return;
     _opening = true;
     _timer?.cancel();
     final revision = ref.read(authStateProvider.notifier).sessionRevision;
+    final snapshotKey = ref.read(displaySnapshotKeyProvider);
     try {
-      await showXbNoticeSheet(context, notice.notices, onShown: () {
-        if (!mounted || revision != ref.read(authStateProvider.notifier).sessionRevision) return;
-        ref.read(_openedSnapshot.notifier).acknowledge(notice);
-        unawaited(ref.read(noticeReadStoreProvider).markRead(notice.notices, userIdHash: notice.userIdHash));
-      });
+      await showDialog<void>(
+        context: context,
+        builder: (_) => Consumer(
+          builder: (_, dialogRef, _) {
+            bool current() =>
+                dialogRef.read(authStateProvider) == AuthState.authenticated &&
+                dialogRef.read(authStateProvider.notifier).sessionRevision == revision &&
+                dialogRef.read(displaySnapshotKeyProvider) == snapshotKey;
+            dialogRef.watch(authStateProvider);
+            dialogRef.watch(displaySnapshotKeyProvider);
+            if (!current()) {
+              return const _NoticeDialog(
+                key: ValueKey('session-changed'),
+                notices: [],
+                unread: {},
+                initialUnread: false,
+                status: '账号状态已变化，请关闭后重试。',
+              );
+            }
+            final progress = dialogRef.watch(_progress);
+            final ids = {...feed.unreadIds};
+            if (progress.owner == feed.userIdHash) {
+              ids.removeWhere(
+                (id) =>
+                    feed.notices.any((n) => n.id == id && (progress.read[id] ?? -1) >= n.updatedAt),
+              );
+            }
+            return _NoticeDialog(
+              notices: feed.notices,
+              unread: ids,
+              initialUnread: automatic,
+              onShown: () {
+                if (current()) dialogRef.read(_progress.notifier).shown(feed);
+              },
+              onRead: (n) {
+                if (!current()) return;
+                dialogRef.read(_progress.notifier).opened(feed, n);
+                unawaited(
+                  dialogRef.read(noticeReadStoreProvider).markRead([
+                    n,
+                  ], userIdHash: feed.userIdHash),
+                );
+              },
+            );
+          },
+        ),
+      );
     } finally {
       _opening = false;
-      if (mounted) _schedule(returning: true);
+      if (mounted) {
+        _schedule(returning: true);
+        setState(() {}); // A newer notice may have arrived while this sheet was open.
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final auth = ref.watch(authStateProvider);
-    final owner = (auth, ref.read(authStateProvider.notifier).sessionRevision,
-        ref.watch(displaySnapshotKeyProvider));
+    final owner = (
+      auth,
+      ref.read(authStateProvider.notifier).sessionRevision,
+      ref.watch(displaySnapshotKeyProvider),
+    );
     if (_owner != owner) {
-      _owner = owner; _last = null; _success = null; _retryAt = null; _failures = 0; _timer?.cancel();
+      _owner = owner;
+      _last = null;
+      _success = null;
+      _retryAt = null;
+      _failures = 0;
+      _timer?.cancel();
     }
     final result = ref.watch(noticeStateProvider);
     final disk = ref.watch(noticeDiskSnapshotProvider).asData?.value;
-    if (!result.isLoading && !result.hasError && result.asData != null) _last = result.asData!.value;
+    if (!result.isLoading && !result.hasError && result.asData != null) {
+      _last = result.asData!.value;
+    }
     ref.listen(noticeStateProvider, (_, next) {
       if (next.isLoading) return;
       if (next.hasError) {
@@ -150,112 +256,293 @@ class _XbNoticePillState extends ConsumerState<XbNoticePill> {
         _retryAt = _now().add(Duration(minutes: (1 << (_failures - 1)).clamp(1, 30)));
         if (!xbIsRecoverableReadError(next.error)) _last = null;
       } else {
-        _success = _now(); _retryAt = null; _failures = 0;
+        _success = _now();
+        _retryAt = null;
+        _failures = 0;
       }
       _schedule();
     });
-    xbListenForPendingReadRecovery(context, ref,
+    xbListenForPendingReadRecovery(
+      context,
+      ref,
       state: () => ref.read(noticeStateProvider),
       future: () => ref.read(noticeStateProvider.future),
       current: () => _active,
       retry: () => ref.invalidate(noticeStateProvider),
     );
-    final s = _last ?? disk;
-    final opened = ref.watch(_openedSnapshot);
-    final alreadyOpened = s != null && opened != null && opened.userIdHash == s.userIdHash &&
-        s.notices.every((n) => opened.notices.any((seen) => seen.id == n.id && seen.updatedAt >= n.updatedAt));
-    if ((result.hasError && !xbIsRecoverableReadError(result.error)) || s == null || !s.hasUnread || alreadyOpened) {
-      return const SizedBox.shrink();
+    if (auth != AuthState.authenticated) return const SizedBox.shrink();
+    final s = result.hasError && !xbIsRecoverableReadError(result.error) ? null : _last ?? disk;
+    final progress = ref.watch(_progress);
+    if (s == null || s.notices.isEmpty) return const SizedBox.shrink();
+    final sameOwner = progress.owner == s.userIdHash;
+    final unread = s.notices
+        .where(
+          (n) =>
+              s.unreadIds.contains(n.id) &&
+              (!sameOwner || (progress.read[n.id] ?? -1) < n.updatedAt),
+        )
+        .toList();
+    if (unread.any((n) => !sameOwner || (progress.prompted[n.id] ?? -1) < n.updatedAt) &&
+        _active &&
+        !result.isLoading &&
+        identical(result.asData?.value, s)) {
+      final revision = ref.read(authStateProvider.notifier).sessionRevision;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_active ||
+            revision != ref.read(authStateProvider.notifier).sessionRevision ||
+            ref.read(availableUpdateProvider) != null ||
+            ModalRoute.of(context)?.isCurrent == false ||
+            ModalRoute.of(Navigator.of(context).context)?.isCurrent == false) {
+          return;
+        }
+        final latest = ref.read(noticeStateProvider);
+        if (!latest.isLoading && identical(latest.asData?.value, s)) {
+          unawaited(_open(s, automatic: true));
+        }
+      });
     }
-    final scheme = Theme.of(context).colorScheme;
-    return GestureDetector(
-      onTap: () => _open(s),
-      child: Container(
-        padding: widget.large
-            ? const EdgeInsets.symmetric(horizontal: 14, vertical: 7)
-            : const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          color: scheme.primary.withValues(alpha: 0.10),
-          border: Border.all(color: scheme.primary.withValues(alpha: 0.22)),
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.campaign_outlined,
-                size: widget.large ? 16 : 14, color: scheme.primary),
-            const SizedBox(width: 4),
-            Text('有新公告',
-                style: TextStyle(
-                    fontSize: widget.large ? 13 : 11,
-                    fontWeight: FontWeight.w600,
-                    color: scheme.primary)),
-          ],
-        ),
+    return TextButton.icon(
+      onPressed: () => _open(s),
+      icon: const Icon(Icons.campaign_outlined, size: 16),
+      label: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('查看公告', style: TextStyle(fontSize: widget.large ? 14 : 13)),
+          if (unread.isNotEmpty)
+            Padding(padding: const EdgeInsets.only(left: 4), child: _UnreadDot()),
+        ],
       ),
     );
   }
 }
 
-/// 公告弹窗（底部 sheet）：标题「公告」+ 公告列表（标题↔日期 + 富文本正文）+「我知道了」。
-Future<void> showXbNoticeSheet(BuildContext context, List<XbNotice> notices, {VoidCallback? onShown}) {
-  var reported = false;
-  return showXbBottomSheet<void>(
-    context: context,
-    builder: (ctx) {
-      if (!reported && onShown != null) {
-        reported = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (ctx.mounted && ModalRoute.of(ctx)?.isCurrent == true) onShown();
-        });
+class _UnreadDot extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: '未读',
+    child: Container(
+      width: 7,
+      height: 7,
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.primary,
+        shape: BoxShape.circle,
+      ),
+    ),
+  );
+}
+
+/// Standalone preview of the same list/detail route.
+Future<void> showXbNoticeSheet(BuildContext context, List<XbNotice> notices) => showDialog<void>(
+  context: context,
+  builder: (_) => _NoticeDialog(
+    notices: notices,
+    unread: {for (final n in notices) n.id},
+    initialUnread: false,
+  ),
+);
+
+class _NoticeDialog extends StatefulWidget {
+  const _NoticeDialog({
+    super.key,
+    required this.notices,
+    required this.unread,
+    required this.initialUnread,
+    this.onShown,
+    this.onRead,
+    this.status,
+  });
+  final List<XbNotice> notices;
+  final Set<int> unread;
+  final bool initialUnread;
+  final String? status;
+  final VoidCallback? onShown;
+  final ValueChanged<XbNotice>? onRead;
+  @override
+  State<_NoticeDialog> createState() => _NoticeDialogState();
+}
+
+class _NoticeDialogState extends State<_NoticeDialog> {
+  late bool onlyUnread = widget.initialUnread;
+  XbNotice? detail;
+  final opened = <int, int>{};
+  bool reported = false;
+  void select(XbNotice n) {
+    setState(() => detail = n);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || detail != n || ModalRoute.of(context)?.isCurrent != true) {
+        return;
       }
-      final t = XbTokens.of(ctx);
-      final brand = Theme.of(ctx).colorScheme.primary;
-      final quoteBg = Color.alphaBlend(brand.withValues(alpha: .05), t.sf2);
-      final linkInk = xbReadableHtmlColor(xbReadableHtmlColor(brand, t.sf2), quoteBg);
-      return SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Text('公告',
-                    style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                        color: t.on)),
-              ),
-              const SizedBox(height: 14),
-              Flexible(
-                child: SingleChildScrollView(
+      setState(() => opened[n.id] = n.updatedAt);
+      widget.onRead?.call(n);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!reported && widget.onShown != null) {
+      reported = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+          widget.onShown?.call();
+        }
+      });
+    }
+    final all = [...widget.notices]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final unread = all
+        .where((n) => widget.unread.contains(n.id) && (opened[n.id] ?? -1) < n.updatedAt)
+        .toList();
+    final rows = onlyUnread ? unread : all;
+    final n = detail;
+    return XbBrandTheme(
+      brandColor: Color(XboardConfig.current.brandColor),
+      child: Builder(
+        builder: (ctx) {
+          final t = XbTokens.of(ctx);
+          final brand = Theme.of(ctx).colorScheme.primary;
+          final surface = Color.alphaBlend(brand.withValues(alpha: .05), t.sf2);
+          return LayoutBuilder(
+            builder: (_, bounds) => Dialog(
+              insetPadding: const EdgeInsets.symmetric(horizontal: 16),
+              backgroundColor: t.sf2,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              child: ConstrainedBox(
+                key: const ValueKey('notice-dialog-surface'),
+                constraints: BoxConstraints(maxWidth: 540, maxHeight: bounds.maxHeight * .7),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
                   child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      for (var i = 0; i < notices.length; i++) ...[
-                        if (i > 0) Divider(height: 1, color: t.hair),
-                        _NoticeItem(notice: notices[i], quoteBg: quoteBg, linkInk: linkInk),
-                      ],
+                      _NoticeHeader(onBack: n == null ? null : () => setState(() => detail = null)),
+                      if (n == null)
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            for (final filter in [false, true])
+                              ChoiceChip(
+                                label: Text(filter ? '未读 ${unread.length}' : '全部'),
+                                selected: onlyUnread == filter,
+                                showCheckmark: false,
+                                onSelected: (_) => setState(() => onlyUnread = filter),
+                              ),
+                          ],
+                        ),
+                      Flexible(
+                        child: SingleChildScrollView(
+                          key: PageStorageKey(n == null ? 'list-$onlyUnread' : 'detail-${n.id}'),
+                          child: n != null
+                              ? _NoticeItem(
+                                  notice: n,
+                                  quoteBg: surface,
+                                  linkInk: xbReadableHtmlColor(
+                                    xbReadableHtmlColor(brand, t.sf2),
+                                    surface,
+                                  ),
+                                )
+                              : rows.isEmpty
+                              ? Padding(
+                                  padding: const EdgeInsets.all(20),
+                                  child: Center(
+                                    child: Text(widget.status ?? (onlyUnread ? '没有未读公告' : '暂无公告')),
+                                  ),
+                                )
+                              : Column(
+                                  children: [
+                                    for (final row in rows)
+                                      _NoticeCard(
+                                        notice: row,
+                                        unread: unread.contains(row),
+                                        onTap: () => select(row),
+                                      ),
+                                  ],
+                                ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      XbGradientAction(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        child: const Text('我知道了'),
+                      ),
                     ],
                   ),
                 ),
               ),
-              const SizedBox(height: 6),
-              SizedBox(
-                width: double.infinity,
-                child: XbGradientAction(
-                  height: 50,
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('我知道了'),
-                ),
-              ),
-            ],
-          ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _NoticeHeader extends StatelessWidget {
+  const _NoticeHeader({required this.onBack});
+  final VoidCallback? onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 40),
+      child: Center(child: Text(onBack == null ? '公告列表' : '公告详情',
+        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700))),
+    );
+    if (onBack == null) return title;
+    final back = Align(alignment: AlignmentDirectional.centerStart, child: TextButton.icon(
+      icon: const Icon(Icons.chevron_left, size: 16), label: const Text('返回列表'),
+      style: TextButton.styleFrom(padding: EdgeInsets.zero), onPressed: onBack,
+    ));
+    // Equal side columns keep the title centered. If the leading control
+    // doesn't fit, put it on its own line instead of shrinking the type.
+    return LayoutBuilder(builder: (context, bounds) {
+      final scale = MediaQuery.textScalerOf(context);
+      final backWidth = 4 * scale.scale(14) + 32;
+      if (bounds.maxWidth < 2 * backWidth + 4 * scale.scale(18)) {
+        return Column(mainAxisSize: MainAxisSize.min, children: [back, title]);
+      }
+      return Row(children: [Expanded(child: back), title, const Spacer()]);
+    });
+  }
+}
+
+class _NoticeCard extends StatelessWidget {
+  const _NoticeCard({required this.notice, required this.unread, required this.onTap});
+  final XbNotice notice;
+  final bool unread;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = XbTokens.of(context);
+    final summary = htmlToPlainText(
+      noticeRenderableHtml(notice.content),
+    ).replaceAll(RegExp(r'\s+'), ' ').trim();
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: t.hair),
+        borderRadius: BorderRadius.circular(11),
+      ),
+      child: ListTile(
+        onTap: onTap,
+        title: XbEmojiText(notice.title),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(summary, maxLines: 1, overflow: TextOverflow.ellipsis),
+            Text(
+              '${xbDateMinute(notice.createdAt.toLocal())} 发布',
+              style: TextStyle(fontSize: 11, color: t.onv),
+            ),
+          ],
         ),
-      );
-    },
-  );
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [if (unread) _UnreadDot(), const Icon(Icons.chevron_right, size: 18)],
+        ),
+      ),
+    );
+  }
 }
 
 /// 单条公告：标题行(标题 ←→ 日期) + flutter_html 富文本正文（复用 §6.5 框架）。
@@ -275,23 +562,13 @@ class _NoticeItem extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: XbEmojiText(notice.title,
-                    style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        color: t.on)),
-              ),
-              const SizedBox(width: 10),
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(xbDate(notice.createdAt),
-                    style: TextStyle(fontSize: 11, color: t.onv)),
-              ),
-            ],
+          XbEmojiText(
+            notice.title,
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: t.on),
+          ),
+          Text(
+            '发布时间：${xbDateMinute(notice.createdAt.toLocal())}',
+            style: TextStyle(fontSize: 12, color: t.onv),
           ),
           const SizedBox(height: 8),
           // 正文：emoji 分流 + 正文清洗（§6.5）；链接走统一框架（base=当前 API endpoint）。
@@ -299,21 +576,27 @@ class _NoticeItem extends ConsumerWidget {
             data: wrapEmojiForHtml(noticeRenderableHtml(notice.content)),
             style: {
               'body': Style(
-                  margin: Margins.zero,
-                  padding: HtmlPaddings.zero,
-                  fontSize: FontSize(13),
-                  lineHeight: const LineHeight(1.65),
-                  color: t.on),
-              'h4': Style(fontSize: FontSize(13.5), fontWeight: FontWeight.w700,
-                  margin: Margins.only(top: 10, bottom: 4)),
+                margin: Margins.zero,
+                padding: HtmlPaddings.zero,
+                fontSize: FontSize(13),
+                lineHeight: const LineHeight(1.65),
+                color: t.on,
+              ),
+              'h4': Style(
+                fontSize: FontSize(13.5),
+                fontWeight: FontWeight.w700,
+                margin: Margins.only(top: 10, bottom: 4),
+              ),
               'p': Style(margin: Margins.symmetric(vertical: 6)),
-              'ul': Style(margin: Margins.symmetric(vertical: 6),
-                  padding: HtmlPaddings.only(left: 20)),
+              'ul': Style(
+                margin: Margins.symmetric(vertical: 6),
+                padding: HtmlPaddings.only(left: 20),
+              ),
               'li': Style(margin: Margins.symmetric(vertical: 2)),
               'strong': Style(fontWeight: FontWeight.w700),
               'a': Style(color: linkInk, textDecoration: TextDecoration.none),
               'blockquote': Style(display: Display.block, color: t.onv),
-              'code': Style(fontFamily: 'monospace', fontSize: FontSize(12)),
+              'code': Style(fontFamily: 'JetBrainsMono', fontSize: FontSize(12)),
               '.$kXbEmojiClass': Style(fontFamily: 'Twemoji'),
             },
             // flutter_html 3.0.0 的普通 inline TextSpan 不绘制内边距/圆角；
@@ -323,29 +606,41 @@ class _NoticeItem extends ConsumerWidget {
                 tagsToExtend: const {'code', 'blockquote'},
                 builder: (ctx) {
                   final code = ctx.elementName == 'code';
-                  final content = Text.rich(TextSpan(
-                    style: ctx.style!.generateTextStyle(),
-                    children: ctx.inlineSpanChildren!,
-                  ));
+                  final content = Text.rich(
+                    TextSpan(
+                      style: ctx.style!.generateTextStyle(),
+                      children: ctx.inlineSpanChildren!,
+                    ),
+                  );
                   return WidgetSpan(
                     alignment: code ? PlaceholderAlignment.baseline : PlaceholderAlignment.bottom,
                     baseline: TextBaseline.alphabetic,
                     child: code
                         ? Container(
                             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                            decoration: BoxDecoration(color: t.sfc, borderRadius: BorderRadius.circular(5)),
+                            decoration: BoxDecoration(
+                              color: t.sfc,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
                             child: content,
                           )
                         : Padding(
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             child: ClipRRect(
-                              borderRadius: const BorderRadius.horizontal(right: Radius.circular(8)),
+                              borderRadius: const BorderRadius.horizontal(
+                                right: Radius.circular(8),
+                              ),
                               child: Container(
                                 width: double.infinity,
                                 padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
                                 decoration: BoxDecoration(
                                   color: quoteBg,
-                                  border: Border(left: BorderSide(width: 3, color: Color.lerp(brand, t.line, .5)!)),
+                                  border: Border(
+                                    left: BorderSide(
+                                      width: 3,
+                                      color: Color.lerp(brand, t.line, .5)!,
+                                    ),
+                                  ),
                                 ),
                                 child: content,
                               ),
@@ -355,8 +650,7 @@ class _NoticeItem extends ConsumerWidget {
                 },
               ),
             ],
-            onLinkTap: (url, _, _) =>
-                openHtmlLink(url, base: ref.read(apiEndpointProvider)),
+            onLinkTap: (url, _, _) => openHtmlLink(url, base: ref.read(apiEndpointProvider)),
           ),
         ],
       ),

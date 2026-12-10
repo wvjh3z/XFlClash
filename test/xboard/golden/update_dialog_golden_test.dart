@@ -6,6 +6,8 @@ library;
 
 import 'golden_environment.dart';
 import 'shell_fixture.dart';
+import 'package:fl_clash/xboard/models/xb_notice.dart';
+import 'package:fl_clash/xboard/providers/notice_provider.dart';
 import 'package:fl_clash/enum/enum.dart' show CoreStatus;
 import 'package:fl_clash/xboard/shell/tabs/home/home_tab.dart';
 
@@ -38,7 +40,13 @@ void main() {
   setUp(setGoldenPackageInfo);
 
   Future<void> pumpDialog(WidgetTester tester, {required bool force}) async {
-    await pumpShell(tester, core: CoreStatus.connected, mobile:true, size:const Size(390,844));
+    await pumpShell(tester, core: CoreStatus.connected, mobile:true, size:const Size(390,844),
+      noticeFeed:XbNoticeState(notices:[XbNotice(id:1,title:'历史公告',content:'内容',createdAt:DateTime(2026),updatedAt:1)],unreadIds:{},userIdHash:'fixture'));
+    final container = ProviderScope.containerOf(tester.element(find.byType(HomeTab)));
+    expect(find.text('查看公告'), findsOneWidget);
+    container.read(availableUpdateProvider.notifier).set(_model(force: force), prompt: false);
+    await tester.pumpAndSettle();
+    expect(find.text('查看公告'), findsNothing);
     showXbUpdateDialog(tester.element(find.byType(HomeTab)), _model(force: force));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));

@@ -2,7 +2,7 @@
 ///
 /// **gate**：仅 bootstrapReady + 已登录才拉（公告是 Xboard 已登录接口）；游客/未就绪 → 空态。
 /// 失败走 AsyncError，只有成功的空列表表示无公告。
-/// **已读判定**：拉回列表 vs 本地已读表（[NoticeReadStore]）→ `hasUnread` 驱动首页徽标。
+/// **已读判定**：拉回列表 vs 本地已读表（[NoticeReadStore]）→ `unreadIds` 驱动列表和首页徽标。
 library;
 
 import 'dart:async';
@@ -16,21 +16,21 @@ import '../util/notice_read_store.dart';
 import 'auth_state_provider.dart';
 import 'xboard_providers.dart';
 
-/// 公告状态：列表 + 是否有未读 + 当前 userIdHash（供"打开即已读"标记用，免二次取 hash）。
+/// 公告状态：列表、各条未读状态及当前已读分区。
 class XbNoticeState {
   const XbNoticeState({
     required this.notices,
-    required this.hasUnread,
+    required this.unreadIds,
     required this.userIdHash,
   });
 
   final List<XbNotice> notices;
-  final bool hasUnread;
+  final Set<int> unreadIds;
   final String userIdHash;
 
   static const empty = XbNoticeState(
     notices: <XbNotice>[],
-    hasUnread: false,
+    unreadIds: {},
     userIdHash: 'anon',
   );
 }
@@ -82,7 +82,7 @@ final noticeDiskSnapshotProvider = FutureProvider.autoDispose<XbNoticeState?>((r
   final snapshot = await store.loadSnapshot(key);
   if (snapshot == null || !ref.mounted) return null;
   return XbNoticeState(notices: snapshot.notices, userIdHash: snapshot.owner,
-      hasUnread: await store.hasUnread(snapshot.notices, userIdHash: snapshot.owner));
+      unreadIds: await store.unreadIds(snapshot.notices, userIdHash: snapshot.owner));
 });
 
 /// 首次读取以及显式刷新；首页保活时由徽标处理可见性及恢复。
@@ -115,10 +115,10 @@ final noticeStateProvider = FutureProvider.autoDispose<XbNoticeState>((
   final hash = await service.currentUserIdHash();
   if (!ref.mounted) return XbNoticeState.empty;
   if (key != null) await store.saveSnapshot(key, notices, hash);
-  final hasUnread = await store.hasUnread(notices, userIdHash: hash);
+  final unreadIds = await store.unreadIds(notices, userIdHash: hash);
   return XbNoticeState(
     notices: notices,
-    hasUnread: hasUnread,
+    unreadIds: unreadIds,
     userIdHash: hash,
   );
 }, retry: (retryCount, error) => null);

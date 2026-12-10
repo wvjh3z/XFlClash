@@ -345,7 +345,7 @@ class _WithdrawCommissionDialogState
               onCancel: _submitting ? null : _close,
               confirmLabel: !_form ? '提交提现申请' : '提交申请',
               busyLabel: _submitting ? '正在提交提现申请…'
-                  : !_form && _checking ? '正在核对提现条件…'
+                  : !_form && _checking ? '核对中'
                   : _form && _methodsChecking ? '正在读取收款方式…' : null,
               onConfirm: !_form ? (_eligible ? _continue : null) : (_canSubmit ? _submit : null),
             )

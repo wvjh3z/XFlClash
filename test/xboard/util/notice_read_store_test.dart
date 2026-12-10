@@ -80,11 +80,11 @@ void main() {
       expect(await store.hasUnread(const [], userIdHash: 'a'), isFalse);
     });
 
-    test('markRead 只保留当前返回的 id（表不膨胀）', () async {
+    test('逐条已读保留其他条目，旧版本不覆盖新版本', () async {
       await store.markRead([_n(1, 10), _n(2, 20)], userIdHash: 'a');
-      await store.markRead([_n(3, 30)], userIdHash: 'a'); // 新一批仅 id3
-      final seen = await store.load('a');
-      expect(seen.keys.toSet(), {3});
+      await store.markRead([_n(3, 30)], userIdHash: 'a');
+      await store.markRead([_n(1, 5)], userIdHash: 'a');
+      expect(await store.load('a'), {1:10, 2:20, 3:30});
     });
   });
 }

@@ -10,7 +10,7 @@
 ///   ② updatedAt > 表里记录（老公告被编辑过，内容更新）。
 /// 徽标显示 = 拉回的 ≤5 条里任意一条未读（[anyUnread]）。
 ///
-/// **标记已读**（[markRead]）：把当前拉回的每条 `表[id]=updatedAt` 落盘 → 这批全已读。
+/// **标记已读**（[markRead]）：合并实际打开的公告版本；兼容既有已读映射。
 library;
 
 import 'dart:convert';
@@ -46,7 +46,10 @@ class NoticeReadStore {
   /// 读已读映射表（损坏 JSON → 当空表，不抛）。
   Future<Map<int, int>> load(String userIdHash) async {
     final prefs = await _prefs;
-    final raw = prefs.getString(keyFor(userIdHash));
+    return _decode(prefs.getString(keyFor(userIdHash)));
+  }
+
+  Map<int,int> _decode(String? raw) {
     if (raw == null) return {};
     try {
       final decoded = jsonDecode(raw) as Map<String, dynamic>;
@@ -92,15 +95,26 @@ class NoticeReadStore {
     return anyUnread(notices, seen);
   }
 
-  /// 标记这批公告为已读：`表[id]=updatedAt`。只保留当前返回的 id（后端固定 ≤5 条，
-  /// 不让表无限增长）。永不抛（写失败不影响运行）。
+  Future<Set<int>> unreadIds(List<XbNotice> notices, {required String userIdHash}) async {
+    final seen = await load(userIdHash);
+    return {for (final notice in notices) if (noticeUnread(notice, seen)) notice.id};
+  }
+
+  /// Read and update the SharedPreferences cache without an intervening await.
+  /// Keep recently read entries bounded; older callbacks never lower a version.
   Future<void> markRead(
     List<XbNotice> notices, {
     required String userIdHash,
   }) async {
     try {
-      final map = {for (final n in notices) n.id.toString(): n.updatedAt};
       final prefs = await _prefs;
+      final seen = _decode(prefs.getString(keyFor(userIdHash)));
+      for (final n in notices) {
+        final previous = seen.remove(n.id);
+        seen[n.id] = previous != null && previous > n.updatedAt ? previous : n.updatedAt;
+      }
+      while (seen.length > 128) { seen.remove(seen.keys.first); }
+      final map = seen.map((id, version) => MapEntry(id.toString(), version));
       await prefs.setString(keyFor(userIdHash), jsonEncode(map));
     } catch (_) {
       // 写失败不影响运行（下次仍提示，可接受）。
