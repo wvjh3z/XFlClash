@@ -29,6 +29,12 @@
 
 [品牌 B build 49](https://github.com/wvjh3z/XFlClash/actions/runs/48385091600) 使用 `7b52971a`：Android 和 Linux 双架构成功，全平台结果仍为失败。Windows 双架构在 `Check brand resource checkout` 各有 91 项通过、1 项失败，期望 LF，实际 YAML 为 CRLF。macOS AMD64 在解析 Swift 包时遇到 Git 克隆 `early EOF` 和 `Could not resolve host: github.com`；macOS ARM64 取消。以上为该次日志结论，截图及编辑器测试修复不处理这些发行失败。
 
+**B49 漏检与修复范围**：Windows 旧夹具直接复制当前 checkout 的模板。在 LF 主机上它只测到了 LF 输入，没有复现 Windows 日志中的 CRLF。macOS 的首个失败步骤为 `Resolve macOS packages with bounded diagnostics`；旧脚本能记录 DNS 故障，却在 resolve 非零退出后立即结束，没有验证“一次断线后恢复”的路径。日志能确认克隆中断、域名解析失败，不能据此判定是 GitHub 还是 runner 的网络故障。修复随本节和回归测试一同提交；B49 运行的 SDK 实际 SHA、Docs 引用未核实。
+
+B49 后续修复：`prepare_release_context.dart` 在改写打包 YAML 前统一 CRLF 为 LF，避免追加 Linux 版本字段时混用换行。真实 CLI 夹具显式输入 CRLF，连续执行 Windows、Linux 两次和 Android，严格核对输出及旧字段清理。本机运行该 Windows 门禁的四份测试共 92 项通过。
+
+`resolve_macos_packages.py` 对 SwiftPM resolve 阶段明确的网络非零退出等待一秒，在原超时预算内沿用原缓存和参数最多重试一次。按每行脱敏诊断累计错误类别，即使完整性、权限或配置错误落在首尾摘要之外，后续网络错误也不会触发重试。等待后仍有预算才记录并发起第二次解析。离线解析器测试 37 项通过，覆盖瞬时恢复、持续失败、长日志混合错误和等待期间预算耗尽。网络持续不可用仍报错；Linux 夹具不替代 Windows 双架构和 macOS 的正式发行复验。
+
 ### v0.9.5 候选 · 节点原型落地的组件验收
 
 桌面改用固定分组工具栏后，旧模式用例仍要求桌面没有 `XbGroupTabs`。更新的是布局断言；两品牌对 GLOBAL 的可见性、切换和刷新后回退的断言保留。商店节点标签原有用例位于 `test/xboard/widgets/xb_plan_device_help_test.dart`，不要把弹窗源码文件名当作测试入口。桌面行高最初误传给 `Ink.constraints`，静态分析和组件测试编译都报该参数不存在；最小高度应设在外层 `Container`，保留内部墨水反馈。

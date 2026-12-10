@@ -219,6 +219,63 @@ class PackageResolutionTests(unittest.TestCase):
             self.assertEqual([item["point"] for item in report["cache_snapshots"]], ["before_resolve", "after_resolve"])
             self.assertEqual(report["scm_provider"], "default")
 
+    def test_failure_hint_survives_truncated_context(self):
+        for marker, category in (("checksum mismatch", "integrity_or_trust_failure"),
+                                 ("permission denied", "repository_access_failure"),
+                                 ("invalid manifest", "package_configuration_failure")):
+            with self.subTest(marker=marker):
+                context = diagnostic.ErrorContext()
+                for line in ["connection reset"] + ["progress"] * 10 + [marker] + ["progress"] * 30 + ["fatal: early EOF"]:
+                    context.add(line)
+                report = context.report()
+                self.assertNotIn(marker, report["error_context"])
+                self.assertTrue(report["error_context_truncated"])
+                self.assertEqual(report["failure_hint"], category)
+
+    def test_resolve_retries_only_network_exit_once_with_remaining_time(self):
+        complete = {"status": "complete"}
+        for messages, recovered, budget, expected in (
+            (["fatal: early EOF", "Could not resolve host: github.com"], True, 60, ["resolve", "resolve", "list"]),
+            (["fatal: early EOF"], False, 60, ["resolve", "resolve"]),
+            (["fatal: early EOF"], True, 1, ["resolve"]),
+            (["fatal: early EOF"], True, 2, ["resolve"]),
+            (["connection reset", "checksum mismatch"], True, 60, ["resolve"]),
+            (["connection reset", "invalid manifest"], True, 60, ["resolve"]),
+        ):
+            failure = {"status": "failed", "reason": "process_nonzero_exit",
+                       "failure_hint": diagnostic.failure_hint(messages)}
+            with self.subTest(messages=messages, recovered=recovered, budget=budget), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                project = root / "macos/Runner.xcodeproj/project.pbxproj"
+                project.parent.mkdir(parents=True)
+                project.touch()
+                report = root / "report.json"
+                clock = [0]
+                def delayed_wakeup(seconds):
+                    clock[0] += seconds + 1
+
+                with mock.patch.object(diagnostic.sys, "platform", "darwin"), \
+                     mock.patch.object(diagnostic.shutil, "which", return_value="/usr/bin/xcrun"), \
+                     mock.patch.object(diagnostic, "preflight_diagnostics", return_value=[]), \
+                     mock.patch.object(diagnostic, "cache_snapshot", return_value={}), \
+                     mock.patch.object(diagnostic.time, "monotonic", side_effect=lambda: clock[0]), \
+                     mock.patch.object(diagnostic.time, "sleep", side_effect=delayed_wakeup), \
+                     mock.patch("builtins.print") as output, \
+                     mock.patch.object(diagnostic, "run_stage", side_effect=[
+                         failure, complete if recovered else failure, complete]) as stage:
+                    result = diagnostic.main(["--project-root", temp, "--report", str(report),
+                                              "--resolve-timeout", str(budget)])
+                calls = [call.args for call in stage.call_args_list]
+                self.assertEqual([call[0] for call in calls], expected)
+                self.assertEqual(result, 0 if expected[-1] == "list" else 1)
+                retried = expected.count("resolve") == 2
+                self.assertEqual(any("retrying once" in str(call) for call in output.call_args_list), retried)
+                self.assertEqual("resolve_first_attempt" in json.loads(report.read_text()), retried)
+                if len(calls) > 1:
+                    self.assertEqual(calls[0][:4], calls[1][:4])
+                    self.assertLess(calls[1][4], budget)
+                    self.assertEqual(json.loads(report.read_text())["resolve_first_attempt"], failure)
+
     def test_diagnostic_metadata_keeps_only_versions_fixed_package_counts_and_ref_shas(self):
         self.assertEqual(diagnostic.diagnostic_metadata("xcode_version", b"Xcode 26.1\nBuild version SECRET\n"),
                          {"metadata_status": "complete", "version": "26.1"})

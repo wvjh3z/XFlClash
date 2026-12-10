@@ -135,8 +135,10 @@ void main() {
       File(
         '${temp.path}/pubspec.yaml',
       ).writeAsStringSync("name: fixture\nversion: '0.8.93+2026052901'\n");
-      File('$root/distribute_options.yaml')
-          .copySync('${temp.path}/distribute_options.yaml');
+      final template = File('$root/distribute_options.yaml').readAsStringSync();
+      File('${temp.path}/distribute_options.yaml').writeAsStringSync(
+        template.replaceAll('\r\n', '\n').replaceAll('\n', '\r\n'),
+      );
       final counter = File('${temp.path}/scripts/build_number.brand_b.txt')
         ..parent.createSync(recursive: true)
         ..writeAsStringSync('50\n');

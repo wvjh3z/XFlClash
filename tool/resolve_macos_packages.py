@@ -141,6 +141,7 @@ class ErrorContext:
         self.count = 0
         self.sensitive_block = False
         self.line_truncated = False
+        self.failure_categories = set()
 
     def add(self, text: str):
         if len(text) > MAX_ERROR_LINE_CHARS:
@@ -158,6 +159,7 @@ class ErrorContext:
             else:
                 self.sensitive_block = False
                 safe = safe_error_context(text)
+        self.failure_categories.add(failure_hint([safe]))
         self.count += 1
         if len(self.head) < 8:
             self.head.append(safe)
@@ -165,20 +167,30 @@ class ErrorContext:
             self.tail.append(safe)
 
     def report(self):
-        return {"error_context": self.head + list(self.tail),
+        hint = next((category for category in FAILURE_MARKERS if category in self.failure_categories),
+                    'unclassified_dependency_failure')
+        return {"error_context": self.head + list(self.tail), "failure_hint": hint,
                 "error_context_truncated": self.count > MAX_ERROR_CONTEXT_LINES or self.line_truncated}
+
+
+# Earlier categories take priority across the entire stage, regardless of line order.
+FAILURE_MARKERS = {
+    'integrity_or_trust_failure': ('checksum', 'fingerprint', 'signature verification'),
+    'package_configuration_failure': ('version conflict', 'no versions of', 'requires minimum platform',
+                                      'missing package product', 'could not find package', 'invalid manifest'),
+    'repository_access_failure': ('authentication failed', 'permission denied', 'repository not found',
+                                  'certificate verification failed', 'ssl certificate problem'),
+    'possible_transient_network_failure': ('could not resolve host', 'connection reset', 'connection timed out',
+                                           'fatal: early eof', 'network connection was lost', 'failed to connect',
+                                           'http 502', 'http 503', 'http 504'),
+}
 
 
 def failure_hint(lines: list[str]) -> str:
     text = '\n'.join(lines).lower()
-    if any(x in text for x in ('checksum', 'fingerprint', 'signature verification')):
-        return 'integrity_or_trust_failure'
-    if any(x in text for x in ('could not resolve host', 'connection reset', 'connection timed out',
-                               'network connection was lost', 'failed to connect', 'http 502', 'http 503', 'http 504')):
-        return 'possible_transient_network_failure'
-    if any(x in text for x in ('version conflict', 'no versions of', 'requires minimum platform',
-                               'missing package product', 'could not find package', 'invalid manifest')):
-        return 'package_configuration_failure'
+    for category, markers in FAILURE_MARKERS.items():
+        if any(marker in text for marker in markers):
+            return category
     return 'unclassified_dependency_failure'
 
 
@@ -666,7 +678,6 @@ def run_stage(name: str, argv: list[str], cwd: Path, environment: dict[str, str]
     if summary["status"] != "complete":
         summary.update(context.report())
         lines = summary["error_context"]
-        summary["failure_hint"] = failure_hint(lines)
         summary["root_cause_established"] = False
         for line in lines:
             emit(name + ": diagnostic " + line, flush=True)
@@ -796,8 +807,18 @@ def main(argv=None) -> int:
             if name == "resolve":
                 report["cache_snapshots"].append({"point": "before_resolve", "caches": cache_snapshot(root)})
                 write_report(args.report, report)
-            summary = run_stage(name, command, root / "macos", environment, timeout, observer=process_snapshot,
-                                sampler=timeout_sample if args.sample_on_timeout else None)
+            stage_options = dict(observer=process_snapshot, sampler=timeout_sample if args.sample_on_timeout else None)
+            deadline = time.monotonic() + timeout
+            summary = run_stage(name, command, root / "macos", environment, timeout, **stage_options)
+            if (name == "resolve" and summary.get("reason") == "process_nonzero_exit"
+                    and summary.get("failure_hint") == "possible_transient_network_failure"
+                    and deadline - time.monotonic() >= 2):
+                time.sleep(1)
+                remaining = int(deadline - time.monotonic())
+                if remaining > 0:
+                    report["resolve_first_attempt"] = summary
+                    print("resolve: transient network failure; retrying once within original timeout", flush=True)
+                    summary = run_stage(name, command, root / "macos", environment, remaining, **stage_options)
             report["stages"].append(summary)
             if name == "resolve":
                 report["cache_snapshots"].append({"point": "after_resolve", "caches": cache_snapshot(root)})
