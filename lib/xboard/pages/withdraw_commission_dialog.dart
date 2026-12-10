@@ -137,13 +137,9 @@ class _WithdrawCommissionDialogState
     int? cents;
     Object? failure;
     try {
-      // Read directly from the service, not the painted card or inviteInfoProvider
-      // (the provider may generate an invitation code as a side effect).
-      final result = await _withValidity(active, widget.owner.getInviteInfo);
+      final result = await _withValidity(active, widget.owner.getWithdrawalBalanceCents);
       failure = result.errorOrNull;
-      if (result case XbSuccess(:final data)) {
-        cents = withdrawBalanceCents(data.commissionBalanceYuan);
-      }
+      cents = result.dataOrNull;
     } catch (error) {
       failure = error;
     }

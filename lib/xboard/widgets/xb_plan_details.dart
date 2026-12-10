@@ -3,7 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/plan_item.dart';
-import '../providers/xboard_providers.dart';
+import '../providers/catalog_read_cache.dart';
+import '../providers/xboard_providers.dart' show apiEndpointProvider;
 import '../util/html_link.dart';
 import '../util/html_text.dart';
 import 'xb_html_contrast.dart';
@@ -66,10 +67,10 @@ class XbPlanDetails extends ConsumerWidget {
                   xbShowDialog<void>(
                     context: context,
                     brandColor: Theme.of(context).colorScheme.primary,
-                    builder: (_) => Consumer(builder: (context, dialogRef, _) => XbPlanNodesDialog(
-                      plan: plan,
-                      load: (id) => dialogRef.read(xboardServiceProvider).getPlanNodes(id),
-                    )),
+                    builder: (_) => Consumer(builder: (context, dialogRef, _) {
+                      final load = dialogRef.watch(planNodesReadProvider);
+                      return XbPlanNodesDialog(key: ObjectKey(load), plan: plan, load: load);
+                    }),
                   );
                 }),
               )),

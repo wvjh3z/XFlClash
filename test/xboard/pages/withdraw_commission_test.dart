@@ -118,7 +118,7 @@ final _submit = find.widgetWithText(FilledButton, '提交申请');
 void main() {
   testWidgets('恢复只补失败的提现条件和方式，不能触发申请', (tester) async {
     final service = _Service();
-    when(service.getInviteInfo).thenAnswer((_) async => XbSuccess(_invite(200)));
+    when(service.getWithdrawalBalanceCents).thenAnswer((_) async => const XbSuccess(20000));
     var reads = 0, methods = 0;
     when(service.getWithdrawalRecordCount).thenAnswer((_) async =>
       ++reads == 1 ? const XbFailure(XbNetwork(XbNetworkKind.timeout, 'offline'))
@@ -138,12 +138,12 @@ void main() {
     expect(find.byType(DropdownButton<String>), findsOneWidget);
     expect(reads, 2);
     expect(methods, 2);
-    verify(service.getInviteInfo).called(1);
+    verify(service.getWithdrawalBalanceCents).called(1);
     verifyNever(() => service.withdrawCommission(method: any(named: 'method'), account: any(named: 'account')));
   });
   testWidgets('320dp 大字号提现：金额保留左右列，键盘缩小视口后仍可确认', (tester) async {
     final service = _Service();
-    when(() => service.getInviteInfo()).thenAnswer((_) async => XbSuccess(_invite(268.50)));
+    when(() => service.getWithdrawalBalanceCents()).thenAnswer((_) async => const XbSuccess(26850));
     when(service.getWithdrawalRecordCount)
         .thenAnswer((_) async => const XbSuccess(10));
     when(() => service.getWithdrawMethods())
@@ -240,7 +240,7 @@ void main() {
       (200.0, 9, '已达标', '9 次 · 未达标', false),
       (200.0, 10, '已达标', '至少 10 次 · 已达标', true),
       (200.0, 0, '已达标', '0 次 · 未达标', false),
-      (0.0, 10, '无法核实', '至少 10 次 · 已达标', false),
+      (0.0, 10, '未达标', '至少 10 次 · 已达标', false),
       (null, 10, '无法核实', '至少 10 次 · 已达标', false),
       (200.0, null, '已达标', '读取失败', false),
     ]) {
@@ -248,12 +248,12 @@ void main() {
         tester,
       ) async {
         final service = _Service();
-        when(() => service.getInviteInfo()).thenAnswer(
+        when(() => service.getWithdrawalBalanceCents()).thenAnswer(
           (_) async => balance == null
               ? const XbFailure(
                   XbNetwork(XbNetworkKind.timeout, 'fixture timeout'),
                 )
-              : XbSuccess(_invite(balance)),
+              : XbSuccess((balance * 100).round()),
         );
         when(
           service.getWithdrawalRecordCount,
@@ -266,6 +266,7 @@ void main() {
         expect(find.text(statusBalance), findsOneWidget);
         expect(find.text(statusCount), findsOneWidget);
         expect(find.text('重新检测'), findsNothing);
+        if (balance == 0) expect(find.text('¥0.00'), findsOneWidget);
         if (count == null) {
           expect(find.text('0 次 · 未达标'), findsNothing);
         }
@@ -279,7 +280,7 @@ void main() {
         expect(tester.widget<FilledButton>(_continue).onPressed != null, pass);
         expect(_submit, findsNothing);
         expect(tester.getSize(_continue).width, closeTo(tester.getSize(find.widgetWithText(FilledButton, '关闭')).width, 0.1));
-        verify(() => service.getInviteInfo()).called(1);
+        verify(() => service.getWithdrawalBalanceCents()).called(1);
         verify(service.getWithdrawalRecordCount).called(1);
         verifyNever(() => service.getWithdrawMethods());
         verifyNever(
@@ -298,8 +299,8 @@ void main() {
     ) async {
       final service = _Service();
       final lateRecords = Completer<XbResult<int>>();
-      when(() => service.getInviteInfo()).thenAnswer(
-        (_) async => XbSuccess(_invite(200)),
+      when(() => service.getWithdrawalBalanceCents()).thenAnswer(
+        (_) async => const XbSuccess(20000),
       );
       when(
         service.getWithdrawalRecordCount,
@@ -349,8 +350,8 @@ void main() {
     ) async {
       final service = _Service();
       final response = Completer<XbResult<bool>>();
-      when(() => service.getInviteInfo()).thenAnswer(
-        (_) async => XbSuccess(_invite(200)),
+      when(() => service.getWithdrawalBalanceCents()).thenAnswer(
+        (_) async => const XbSuccess(20000),
       );
       when(
         service.getWithdrawalRecordCount,

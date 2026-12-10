@@ -1,12 +1,7 @@
 import '../models/xb_invite.dart';
-import '../util/money_input.dart';
 
 const withdrawMinimumCents = 20000;
 const withdrawMinimumPaidRecords = 10;
-
-// The legacy SDK defaults a missing commission_balance to zero.
-int? withdrawBalanceCents(double amountYuan) =>
-    parseYuanCents(amountYuan.toString());
 
 /// Xboard's first page contains only positive, already paid commission logs.
 /// Fetching [withdrawMinimumPaidRecords] rows is enough to prove the threshold;

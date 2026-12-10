@@ -96,6 +96,22 @@ void main() {
   setUpAll(() => registerFallbackValue(() => true));
   const urlChannel = MethodChannel('plugins.flutter.io/url_launcher');
 
+  for (final width in [390.0, 1100.0]) {
+    testWidgets('账号卡首次失败与正常外框同尺寸 $width', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 900);
+      addTearDown(tester.view.reset);
+      final surface = find.byKey(const ValueKey('mine-account-surface'));
+      await pumpMine(tester, auth: AuthState.authenticated,
+          sub: _sub(total: gb, used: 0).copyWith(resetDay: 6));
+      final normal = tester.getSize(surface);
+      await tester.pumpWidget(const SizedBox());
+      await pumpMine(tester, auth: AuthState.authenticated, failProfile: true);
+      expect(tester.getSize(surface), normal);
+      expect(find.text('账号资料同步失败'), findsOneWidget);
+    });
+  }
+
   setUpAll(() => registerFallbackValue(CrispConfig(websiteID: 'test')));
 
   for (final days in <int?>[5, 0, null, -1]) {
@@ -665,9 +681,7 @@ void main() {
     await tester.pump();
     expect(find.text('暂未获取账号资料，请刷新重试。'), findsOneWidget);
     expect(find.textContaining('已用 '), findsNothing);
-    final card = tester.widget<XbPlanNoticeCard>(find.byType(XbPlanNoticeCard));
-    expect(card.urgent, isFalse);
-    expect(card.icon, Icons.access_time);
+    expect(find.byIcon(Icons.cloud_off_outlined), findsOneWidget);
 
     // 点重新加载后显示骨架，不额外显示同步横幅。
     await tester.tap(find.text('刷新'));

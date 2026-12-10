@@ -6,6 +6,8 @@ import 'dart:async';
 import 'package:fl_clash/xboard/widgets/xb_emoji_text.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_html/flutter_html.dart';
+import 'package:flutter_html_svg/flutter_html_svg.dart';
+import 'package:flutter_html_table/flutter_html_table.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/xb_notice.dart';
@@ -16,7 +18,7 @@ import '../providers/xboard_providers.dart';
 import '../config/xboard_config.dart';
 import '../util/format.dart' show xbDateMinute;
 import '../util/html_link.dart';
-import '../util/html_text.dart' show wrapEmojiForHtml, kXbEmojiClass;
+import '../util/html_text.dart' show kXbEmojiClass;
 import '../util/notice_html.dart';
 import 'xb_ui_kit.dart' show XbGradientAction, XbBrandTheme;
 import 'xb_network_read_recovery.dart';
@@ -187,7 +189,7 @@ class _XbNoticePillState extends ConsumerState<XbNoticePill> {
                 key: ValueKey('session-changed'),
                 notices: [],
                 unread: {},
-                initialUnread: false,
+                automatic: false,
                 status: '账号状态已变化，请关闭后重试。',
               );
             }
@@ -202,7 +204,7 @@ class _XbNoticePillState extends ConsumerState<XbNoticePill> {
             return _NoticeDialog(
               notices: feed.notices,
               unread: ids,
-              initialUnread: automatic,
+              automatic: automatic,
               onShown: () {
                 if (current()) dialogRef.read(_progress.notifier).shown(feed);
               },
@@ -341,7 +343,7 @@ Future<void> showXbNoticeSheet(BuildContext context, List<XbNotice> notices) => 
   builder: (_) => _NoticeDialog(
     notices: notices,
     unread: {for (final n in notices) n.id},
-    initialUnread: false,
+    automatic: false,
   ),
 );
 
@@ -350,14 +352,14 @@ class _NoticeDialog extends StatefulWidget {
     super.key,
     required this.notices,
     required this.unread,
-    required this.initialUnread,
+    required this.automatic,
     this.onShown,
     this.onRead,
     this.status,
   });
   final List<XbNotice> notices;
   final Set<int> unread;
-  final bool initialUnread;
+  final bool automatic;
   final String? status;
   final VoidCallback? onShown;
   final ValueChanged<XbNotice>? onRead;
@@ -366,14 +368,44 @@ class _NoticeDialog extends StatefulWidget {
 }
 
 class _NoticeDialogState extends State<_NoticeDialog> {
-  late bool onlyUnread = widget.initialUnread;
+  static int newestFirst(XbNotice a, XbNotice b) {
+    final byDate = b.createdAt.compareTo(a.createdAt);
+    return byDate != 0 ? byDate : b.id.compareTo(a.id);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.automatic) {
+      final unread = widget.notices.where((n) => widget.unread.contains(n.id)).toList()
+        ..sort(newestFirst);
+      if (unread.isNotEmpty) {
+        detail = unread.first;
+        markAfterDisplay(unread.first);
+      }
+    }
+  }
+
+  late bool onlyUnread = widget.automatic;
   XbNotice? detail;
+  final _detailScroll = ScrollController();
   final opened = <int, int>{};
   bool reported = false;
+  @override
+  void dispose() {
+    _detailScroll.dispose();
+    super.dispose();
+  }
+
   void select(XbNotice n) {
     setState(() => detail = n);
+    markAfterDisplay(n);
+  }
+
+  void markAfterDisplay(XbNotice n) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || detail != n || ModalRoute.of(context)?.isCurrent != true) {
+      if (!mounted || detail != n || ModalRoute.of(context)?.isCurrent != true ||
+          !widget.unread.contains(n.id) || (opened[n.id] ?? -1) >= n.updatedAt) {
         return;
       }
       setState(() => opened[n.id] = n.updatedAt);
@@ -391,7 +423,7 @@ class _NoticeDialogState extends State<_NoticeDialog> {
         }
       });
     }
-    final all = [...widget.notices]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final all = [...widget.notices]..sort(newestFirst);
     final unread = all
         .where((n) => widget.unread.contains(n.id) && (opened[n.id] ?? -1) < n.updatedAt)
         .toList();
@@ -458,38 +490,59 @@ class _NoticeDialogState extends State<_NoticeDialog> {
                           ),
                         ),
                       Flexible(
-                        child: SingleChildScrollView(
-                          key: PageStorageKey(n == null ? 'list-$onlyUnread' : 'detail-${n.id}'),
-                          child: n != null
-                              ? _NoticeItem(
-                                  notice: n,
-                                  quoteBg: surface,
-                                  linkInk: xbReadableHtmlColor(
-                                    xbReadableHtmlColor(brand, t.sf2),
-                                    surface,
-                                  ),
-                                )
-                              : rows.isEmpty
-                              ? Padding(
-                                  padding: const EdgeInsets.all(20),
-                                  child: Center(
-                                    child: Text(widget.status ?? (onlyUnread ? '没有未读公告' : '暂无公告')),
-                                  ),
-                                )
-                              : Column(
-                                  children: [
-                                    for (final row in rows) ...[
-                                      if (row != rows.first)
-                                        Divider(height: 1, thickness: 1, color: t.hair),
-                                      _NoticeRow(
-                                        notice: row,
-                                        unread: unread.contains(row),
-                                        onTap: () => select(row),
+                        child: n != null
+                            ? RawScrollbar(
+                                controller: _detailScroll,
+                                thumbVisibility: true,
+                                scrollbarOrientation: ScrollbarOrientation.right,
+                                thickness: 4,
+                                radius: const Radius.circular(2),
+                                thumbColor: t.onv.withValues(alpha: .65),
+                                child: ScrollConfiguration(
+                                  behavior: ScrollConfiguration.of(ctx).copyWith(scrollbars: false),
+                                  child: SingleChildScrollView(
+                                    key: PageStorageKey('detail-${n.id}'),
+                                    controller: _detailScroll,
+                                    padding: const EdgeInsets.only(right: 8),
+                                    child: ScrollConfiguration(
+                                      behavior: ScrollConfiguration.of(ctx),
+                                      child: _NoticeItem(
+                                        notice: n,
+                                        quoteBg: surface,
+                                        linkInk: xbReadableHtmlColor(
+                                          xbReadableHtmlColor(brand, t.sf2),
+                                          surface,
+                                        ),
                                       ),
-                                    ],
-                                  ],
+                                    ),
+                                  ),
                                 ),
-                        ),
+                              )
+                            : SingleChildScrollView(
+                                key: PageStorageKey('list-$onlyUnread'),
+                                child: rows.isEmpty
+                                    ? Padding(
+                                        padding: const EdgeInsets.all(20),
+                                        child: Center(
+                                          child: Text(
+                                            widget.status ?? (onlyUnread ? '没有未读公告' : '暂无公告'),
+                                          ),
+                                        ),
+                                      )
+                                    : Column(
+                                        children: [
+                                          for (final row in rows) ...[
+                                            if (row != rows.first)
+                                              Divider(height: 1, thickness: 1, color: t.hair),
+                                            _NoticeRow(
+                                              notice: row,
+                                              unread: unread.contains(row),
+                                              onTap: () => select(row),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                              ),
                       ),
                       const SizedBox(height: 10),
                       XbGradientAction(
@@ -654,7 +707,7 @@ class _NoticeItem extends ConsumerWidget {
           const SizedBox(height: 8),
           // 正文：emoji 分流 + 正文清洗（§6.5）；链接走统一框架（base=当前 API endpoint）。
           Html(
-            data: wrapEmojiForHtml(noticeRenderableHtml(notice.content)),
+            data: noticeDetailHtml(notice.content, ref.watch(apiEndpointProvider)),
             style: {
               'body': Style(
                 margin: Margins.zero,
@@ -674,15 +727,44 @@ class _NoticeItem extends ConsumerWidget {
                 padding: HtmlPaddings.only(left: 20),
               ),
               'li': Style(margin: Margins.symmetric(vertical: 2)),
-              'strong': Style(fontWeight: FontWeight.w700),
+              'strong': Style(fontWeight: FontWeight.w700, color: linkInk),
               'a': Style(color: linkInk, textDecoration: TextDecoration.none),
               'blockquote': Style(display: Display.block, color: t.onv),
+              '.notice-warning': Style(
+                display: Display.block,
+                padding: HtmlPaddings.all(10),
+                backgroundColor: Color.alphaBlend(XbTokens.warn.withValues(alpha: .12), t.sf2),
+                border: const Border(left: BorderSide(color: XbTokens.warn, width: 3)),
+                color: t.onWarn,
+              ),
+              'td': Style(
+                padding: HtmlPaddings.all(6),
+                border: Border.all(color: t.line),
+              ),
+              'th': Style(
+                padding: HtmlPaddings.all(6),
+                border: Border.all(color: t.line),
+                backgroundColor: t.sfc,
+              ),
               'code': Style(fontFamily: 'JetBrainsMono', fontSize: FontSize(12)),
               '.$kXbEmojiClass': Style(fontFamily: 'Twemoji'),
             },
             // flutter_html 3.0.0 的普通 inline TextSpan 不绘制内边距/圆角；
             // 沿用解析后的子 spans，保留内嵌链接、强调和 emoji。
             extensions: [
+              const _ScrollableNoticeTable(),
+              TagWrapExtension(
+                tagsToWrap: {'img', 'svg'},
+                builder: (image) => Semantics(
+                  button: true,
+                  label: '放大图片',
+                  child: GestureDetector(
+                    onTap: () => _showNoticeImage(context, ref, image),
+                    child: image,
+                  ),
+                ),
+              ),
+              const SvgHtmlExtension(),
               TagExtension.inline(
                 tagsToExtend: const {'code', 'blockquote'},
                 builder: (ctx) {
@@ -737,4 +819,66 @@ class _NoticeItem extends ConsumerWidget {
       ),
     );
   }
+}
+
+class _ScrollableNoticeTable extends TableHtmlExtension {
+  const _ScrollableNoticeTable();
+
+  @override
+  InlineSpan build(ExtensionContext context) {
+    final span = super.build(context);
+    if (context.elementName != 'table' || span is! WidgetSpan) return span;
+    return WidgetSpan(
+      child: SingleChildScrollView(scrollDirection: Axis.horizontal, child: span.child),
+    );
+  }
+}
+
+void _showNoticeImage(BuildContext context, WidgetRef ref, Widget image) {
+  final revision = ref.read(authStateProvider.notifier).sessionRevision;
+  final owner = ref.read(displaySnapshotKeyProvider);
+  unawaited(
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Consumer(
+        builder: (_, viewerRef, _) {
+          final visible =
+              viewerRef.watch(authStateProvider) == AuthState.authenticated &&
+              viewerRef.watch(displaySnapshotKeyProvider) == owner &&
+              viewerRef.read(authStateProvider.notifier).sessionRevision == revision;
+          return Dialog.fullscreen(
+            backgroundColor: Colors.black,
+            child: SafeArea(
+              child: Stack(
+                children: [
+                  if (visible)
+                    Positioned.fill(
+                      child: InteractiveViewer(
+                        maxScale: 6,
+                        child: LayoutBuilder(
+                          builder: (_, bounds) => FittedBox(
+                            fit: BoxFit.contain,
+                            child: ConstrainedBox(constraints: bounds.loosen(), child: image),
+                          ),
+                        ),
+                      ),
+                    ),
+                  PositionedDirectional(
+                    top: 4,
+                    end: 4,
+                    child: IconButton(
+                      tooltip: '关闭图片',
+                      color: Colors.white,
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    ),
+  );
 }

@@ -48,8 +48,12 @@ void main() {
       final c = ProviderContainer(overrides: [
         noticeReadStoreProvider.overrideWithValue(store),
         noticeStateProvider.overrideWith((_) async => XbNoticeState(
-          userIdHash: 'owner', unreadIds: {1},
-          notices: [XbNotice(id: 1, title: '版本 $version', content: '正文',
+          userIdHash: 'owner', unreadIds: {1, 2},
+          notices: [XbNotice(id: 2, title: '更早未读', content: '旧正文',
+              createdAt: DateTime(2025), updatedAt: 1),
+            XbNotice(id: 3, title: '更晚但已读', content: '历史正文',
+              createdAt: DateTime(2026, 2), updatedAt: 1),
+            XbNotice(id: 1, title: '版本 $version', content: '正文',
               createdAt: DateTime(2026), updatedAt: version)],
         )),
       ]);
@@ -66,21 +70,25 @@ void main() {
       visible.value = true;
       await t.pumpAndSettle();
       expect(find.text('版本 1', findRichText: true), findsOneWidget);
-      expect(store.batches, isEmpty);
+      expect(find.text('公告详情'), findsOneWidget);
+      expect(find.text('正文', findRichText: true), findsWidgets);
+      expect(store.batches, [[1]]);
       await t.tap(find.text('我知道了'));
       await t.pumpAndSettle();
       c.invalidate(noticeStateProvider);
       await t.pumpAndSettle();
       expect(find.text('公告列表'), findsNothing, reason: '同批次不重复提醒');
-      expect(store.batches, isEmpty, reason: '关闭列表不标已读');
+      expect(find.text('公告详情'), findsNothing, reason: '关闭后不连弹旧未读');
+      expect(store.batches, [[1]]);
       await t.tap(find.text('查看公告'));
       await t.pumpAndSettle();
       expect(t.getSemantics(find.text('全部')).getSemanticsData().flagsCollection.isSelected.name, 'isTrue');
+      expect(find.text('公告列表'), findsOneWidget);
       await t.tap(find.text('版本 1', findRichText: true)); await t.pumpAndSettle();
       expect(store.batches, [[1]]);
       store.requests.single.complete();
       await t.tap(find.text('返回列表')); await t.pumpAndSettle();
-      expect(find.text('未读 0'), findsOneWidget);
+      expect(find.text('未读 1'), findsOneWidget);
       await t.tap(find.text('我知道了'));
       await t.pumpAndSettle();
       c.invalidate(noticeStateProvider);
@@ -90,7 +98,7 @@ void main() {
       c.invalidate(noticeStateProvider);
       await t.pumpAndSettle();
       expect(find.text('版本 2', findRichText: true), findsOneWidget);
-      await t.tap(find.text('版本 2', findRichText: true)); await t.pumpAndSettle();
+      expect(find.text('公告详情'), findsOneWidget);
       expect(store.requests.length, 2);
       store.requests.last.complete();
       await t.pumpWidget(const SizedBox());

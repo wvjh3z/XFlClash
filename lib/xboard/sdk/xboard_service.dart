@@ -204,6 +204,9 @@ abstract interface class XboardService {
   /// 已发放返佣首批记录数，上限为提现所需条数。失败与成功空页分开。
   Future<XbResult<int>> getWithdrawalRecordCount();
 
+  /// 本次用户信息响应中明确返回的可用佣金（分），不以默认零值代替缺失字段。
+  Future<XbResult<int>> getWithdrawalBalanceCents();
+
   /// 佣金提现（整笔；后端工单制，门槛 + 收款方式校验在后端）。
   Future<XbResult<bool>> withdrawCommission({
     required String method,

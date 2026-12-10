@@ -2,6 +2,20 @@
 
 <a id="构建失败经验索引"></a>
 
+### v0.9.5 · Jenkins 品牌 B Windows AMD64 build 53：CMake 找不到 NuGet 和 JNI
+
+[首次构建](https://jenkins.daishu.icu/job/xflclash/job/brand-b-windows-amd64-e6b8c9fc6145/1/console) 已完成品牌注入及打包器预检，`flutter build windows` 配置插件时报告 NuGet 不在 PATH、`FindJNI` 缺 `JAVA_INCLUDE_PATH/JAVA_INCLUDE_PATH2/JVM`，未归档 EXE。包工具预检不验证这两项。按既有 Windows 候选经验，在本任务准备阶段检查完整 JDK 的两个头文件和 `lib/jvm.lib`，需要时下载并验官方摘要；校验 NuGet 6.14.0 的 Microsoft Authenticode 签名，将两者注入打包进程，并运行 VC payload `DownloadOnly`。不修改机器级 PATH。[第二次构建](https://jenkins.daishu.icu/job/xflclash/job/brand-b-windows-amd64-e6b8c9fc6145/2/console) 使用同一源码快照和产品编号；以实际 CMake 配置通过、正式 EXE 归档及摘要核对为验收边界。
+
+第二次构建下载的 JDK ZIP 已通过官方 SHA-256 校验；当前 Git Bash 环境选中的 `tar.exe` 报 `This does not look like a tar archive`，退出 2，未进入打包。仅将该 ZIP 的解包步骤换成 PowerShell `Expand-Archive -LiteralPath`，保留解包前校验和解包后 JNI 头文件/JVM 库检查；[第三次构建](https://jenkins.daishu.icu/job/xflclash/job/brand-b-windows-amd64-e6b8c9fc6145/3/console) 沿用同一快照。
+
+第三次通过 ZIP 校验及解包，但 VC 预热的 `-File` 被 Windows 脚本执行策略拒绝（`UnauthorizedAccess`），未归档 EXE。后续迁往固定 [windows-amd64](https://jenkins.daishu.icu/job/xflclash/job/windows-amd64/)：任务级 RemoteSigned、真实 CMake x64 JNI/ATL 编译和下载校验前置；不更改主机级策略。预检和最终包分开验收。
+
+### v0.9.5 · Jenkins Android ARM64 #20：品牌 B build 52 预检失败
+
+[上传 #18](https://jenkins.daishu.icu/job/xflclash/job/upload-source-snapshot/18/) 已确认 `SNAPSHOT_READY 9be435b7f048`；[构建 #20](https://jenkins.daishu.icu/job/xflclash/job/android-arm64/20/) 的 `reports/jenkins-source.json` 也记录了同一快照。三仓检出命令均成功。`preflight` 实际通过 `/var/lib/jenkins-agent/tools/v091/run` 执行，返回 `Build adapter failed: ValueError`，没有异常详情，也没有 APK。安装任务未能回读 `TOOLCHAIN_READY`。已确认的配置偏差是 ARM64 任务仍固定使用旧启动器；这不能单独证明哪项预检抛出了异常。待节点确认锁定的 Flutter 3.50.1 安装收据并使 ARM64 任务使用 `.toolchains/run-xflclash-android` 后，用同一快照验证预检及正式签名产物；尚未修复或通过验收。
+
+[后续安装任务 #4](https://jenkins.daishu.icu/job/xflclash/job/install-flutter-sdk/4/console) 在下载 Flutter 3.50.1 时失败：900 秒收到 437,761,889 / 1,518,418,752 字节，curl 报 28；外层 Python 随后触发 `TimeoutExpired`。当前安装器的 curl 单次上限为 900 秒，外层总上限为 940 秒，不能容纳第二次完整尝试。未产生安装成功回执，未触发后续签名构建；这是安装任务自身的失败原因，不是 #20 的异常详情。
+
 ### v0.9.5 · 品牌 B build 51：Windows AMD64 准备 Flutter 失败
 
 [Actions 48508221431](https://github.com/wvjh3z/XFlClash/actions/runs/48508221431) 第一次运行使用 `main` 的 `fea14b87`。Windows AMD64 在 `Setup Flutter (pinned)` 下载完 SDK 后，`subosito/flutter-action@v2/setup.sh: line 54: unzip: command not found`，退出码 127，尚未开始应用打包。只能确认该步骤调用不到 `unzip`，未核实是 runner 未安装还是 PATH 不可见。其余六个目标成功，构建号回写跳过。旧 run 的 Re-run 使用原工作流，不包含下面的修复。

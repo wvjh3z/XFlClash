@@ -3,6 +3,7 @@ import 'package:html/parser.dart' as html;
 import 'package:markdown/markdown.dart' as md;
 
 import 'html_text.dart';
+import 'html_link.dart' show resolveHtmlLink;
 
 /// Rich HTML wins over guessing Markdown. Editors may also wrap Markdown
 /// source in plain paragraphs and BRs. Never rewrite the stored notice.
@@ -16,7 +17,11 @@ String noticeRenderableHtml(String source) {
     final body = htmlRenderableBody(trimmed);
     final fragment = html.parseFragment(body);
     final elements = fragment.querySelectorAll('*');
-    if (elements.any((e) => !const {'p', 'div', 'br'}.contains(e.localName) || e.attributes.isNotEmpty)) return body;
+    if (elements.any(
+      (e) => !const {'p', 'div', 'br'}.contains(e.localName) || e.attributes.isNotEmpty,
+    )) {
+      return body;
+    }
     final text = StringBuffer();
     void flatten(dom.Node node) {
       if (node is dom.Text) {
@@ -24,13 +29,37 @@ String noticeRenderableHtml(String source) {
       } else if (node is dom.Element && node.localName == 'br') {
         text.writeln();
       } else {
-        for (final child in node.nodes) { flatten(child); }
+        for (final child in node.nodes) {
+          flatten(child);
+        }
         if (node is dom.Element) text.write('\n\n');
       }
     }
+
     flatten(fragment);
     markdown = text.toString().trim();
-    if (!RegExp(r'[*_`#>\[\]~]|^\s*(?:[-+]|\d+[.)])\s', multiLine: true).hasMatch(markdown)) return body;
+    if (!RegExp(r'[*_`#>\[\]~|]|^\s*(?:[-+]|\d+[.)])\s', multiLine: true).hasMatch(markdown)) {
+      return body;
+    }
   }
-  return md.markdownToHtml(markdown, extensionSet: md.ExtensionSet.commonMark);
+  return md.markdownToHtml(
+    markdown,
+    extensionSet: md.ExtensionSet.commonMark,
+    blockSyntaxes: const [md.TableSyntax()],
+  );
+}
+
+/// Resolve relative image sources against the same panel base as article links.
+String noticeDetailHtml(String source, String? base) {
+  final body = wrapEmojiForHtml(noticeRenderableHtml(source));
+  if (!body.toLowerCase().contains('<img')) return body;
+  final fragment = html.parseFragment(body);
+  for (final image in fragment.querySelectorAll('img[src]')) {
+    final src = image.attributes['src']!;
+    if (Uri.tryParse(src)?.hasScheme == false) {
+      final resolved = resolveHtmlLink(src, base: base);
+      if (resolved != null) image.attributes['src'] = resolved.toString();
+    }
+  }
+  return fragment.outerHtml;
 }

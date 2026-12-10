@@ -5,6 +5,26 @@ import '../../_fixtures/fake_xboard_sdk.dart';
 import 'order_http_fixture.dart';
 
 void main() {
+  for (final (name, payload, expected) in <(String, Map<String, dynamic>, int?)>[
+    ('zero', {'data': {'commission_balance': 0, 'balance': 99999}}, 0),
+    ('below threshold', {'data': {'commission_balance': 19999}}, 19999),
+    ('numeric string', {'data': {'commission_balance': '20000'}}, 20000),
+    ('missing', {'data': {'balance': 20000}}, null),
+    ('null', {'data': {'commission_balance': null}}, null),
+    ('negative', {'data': {'commission_balance': -1}}, null),
+    ('fractional cents', {'data': {'commission_balance': 1.5}}, null),
+    ('failed', {'success': false, 'data': {'commission_balance': 20000}}, null),
+  ]) {
+    test('withdrawal balance: $name', () async {
+      final sdk = FakeXBoardSDK()..setupFor(XbScenario.loggedIn);
+      final http = OrderFixtureHttp();
+      when(() => sdk.httpService).thenReturn(http);
+      when(() => http.getRequest('/api/v1/user/info')).thenAnswer((_) async => payload);
+      final result = await XboardServiceImpl(sdk: sdk).getWithdrawalBalanceCents();
+      expect(result.isSuccess, expected != null);
+      expect(result.dataOrNull, expected);
+    });
+  }
   const path = '/api/v1/user/invite/details?current=1&page_size=10';
   List<Map<String, int>> rows(int n) => List.generate(n, (i) => {'id': i+1, 'get_amount': 100});
   for (final (name, payload, expected) in <(String, Map<String,dynamic>, int?)>[

@@ -449,6 +449,7 @@ class XboardServiceImpl
       'getInviteInfo',
       'getCommissionRecords',
       'getWithdrawalRecordCount',
+      'getWithdrawalBalanceCents',
       'getWithdrawMethods',
       'getShareLink',
       'getTutorials',
@@ -999,6 +1000,21 @@ class XboardServiceImpl
           ),
         )
         .toList();
+  });
+
+  @override
+  Future<XbResult<int>> getWithdrawalBalanceCents() => _guard('getWithdrawalBalanceCents', () async {
+    final response = await _sdk.httpService.getRequest('/api/v1/user/info');
+    final data = response['data'];
+    final raw = data is Map ? data['commission_balance'] : null;
+    final cents = raw is num && raw.isFinite && raw == raw.truncateToDouble()
+        ? raw.toInt()
+        : raw is String && RegExp(r'^\d+$').hasMatch(raw) ? int.tryParse(raw) : null;
+    if ((response.containsKey('success') && response['success'] != true) ||
+        cents == null || cents < 0 || cents > 9007199254740991) {
+      throw const FormatException('可用佣金响应无效');
+    }
+    return cents;
   });
 
   @override

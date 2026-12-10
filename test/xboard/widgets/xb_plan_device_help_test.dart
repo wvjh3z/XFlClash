@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
+import 'package:fl_clash/xboard/providers/catalog_read_cache.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/models/xb_result.dart';
 import 'package:fl_clash/xboard/models/xb_domain_error.dart';
@@ -47,8 +48,40 @@ void main() {
     await t.tap(find.text('我知道了'));
     await t.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
+    await t.tap(find.text('查看节点'));
+    await t.pumpAndSettle();
+    expect(find.text('目标套餐 · 节点列表（包含 1 个节点）'), findsOneWidget);
     verify(() => service.getPlanNodes(91)).called(2);
     verifyNoMoreInteractions(service);
+  });
+  test('plan node cache merges pending reads and expires each plan ten minutes after success', () async {
+    var now = Duration.zero;
+    final service = _Service();
+    final first = Completer<XbResult<List<PlanNodeItem>>>();
+    var calls = 0;
+    when(() => service.getPlanNodes(1)).thenAnswer((_) async {
+      if (++calls == 1) return first.future;
+      return const XbSuccess([(name: '新节点', officialOnly: false)]);
+    });
+    when(() => service.getPlanNodes(2)).thenAnswer((_) async => const XbSuccess([]));
+    final container = ProviderContainer(overrides: [
+      xboardServiceProvider.overrideWithValue(service),
+      catalogReadCacheProvider.overrideWithValue(CatalogReadCache(() => now)),
+    ]);
+    addTearDown(container.dispose);
+    final load = container.read(planNodesReadProvider);
+    final request = load(1);
+    expect(identical(request, load(1)), isTrue);
+    await load(2);
+    first.complete(const XbSuccess([]));
+    await request;
+    now = const Duration(minutes: 9, seconds: 59);
+    expect((await load(1)).dataOrNull, isEmpty);
+    expect(calls, 1);
+    now = const Duration(minutes: 10);
+    expect((await load(1)).dataOrNull!.single.name, '新节点');
+    expect(calls, 2);
+    verify(() => service.getPlanNodes(2)).called(1);
   });
   testWidgets('unavailable list, late response after closing, and successful empty list are distinct', (t) async {
     final lateReply = Completer<XbResult<List<PlanNodeItem>>>();

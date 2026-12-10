@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/plan_item.dart';
+import '../models/xb_result.dart';
 import 'auth_state_provider.dart';
 import 'xboard_providers.dart';
 
@@ -45,6 +47,8 @@ class CatalogReadCache {
     return entry != null && _now() < entry.until;
   }
 
+  T? freshValue<T>(Object key) => fresh(key) ? _entries[key]!.value as T : null;
+
   T? lookup<T>(Ref ref, Object key) {
     if (!ref.isRefresh && fresh(key)) return _entries[key]!.value as T;
     _entries.remove(key);
@@ -60,3 +64,29 @@ class CatalogReadCache {
     return value;
   }
 }
+
+typedef PlanNodesRead = Future<XbResult<List<PlanNodeItem>>> Function(int planId);
+
+final planNodesReadProvider = Provider<PlanNodesRead>((ref) {
+  final cache = ref.watch(catalogReadCacheProvider);
+  final service = ref.watch(xboardServiceProvider);
+  final revision = ref.watch(authStateProvider.notifier).sessionRevision;
+  final pending = <int, Future<XbResult<List<PlanNodeItem>>>>{};
+
+  return (planId) {
+    final key = ('plan-nodes', revision, planId);
+    final cached = cache.freshValue<XbSuccess<List<PlanNodeItem>>>(key);
+    if (cached != null) return Future.value(cached);
+    return pending.putIfAbsent(planId, () async {
+      try {
+        final result = await Future.sync(() => service.getPlanNodes(planId));
+        if (result is XbSuccess<List<PlanNodeItem>>) {
+          cache.remember(ref, key, result, ttl: const Duration(minutes: 10));
+        }
+        return result;
+      } finally {
+        final _ = pending.remove(planId);
+      }
+    });
+  };
+});

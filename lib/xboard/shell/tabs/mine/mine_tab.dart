@@ -203,14 +203,31 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
                       ),
                       if (profile!.hasError && !profile.isLoading) ...[
                         const SizedBox(height: 12),
-                        _AccountSyncNotice(hasPrevious: true, onRetry: _retryAccount),
+                        _AccountSyncNotice(onRetry: _retryAccount),
                       ],
                     ])
               : skeleton
                   ? const _AccountSkeleton()
                   : profile!.when(
                       loading: () => const _AccountSkeleton(),
-                      error: (error, stack) => _AccountSyncNotice(hasPrevious: false, onRetry: _retryAccount),
+                      error: (error, stack) => Container(
+                        key: const ValueKey('mine-account-surface'),
+                        constraints: _accountCardSize(context, isDesktop),
+                        padding: const EdgeInsets.all(14),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: XbTokens.of(context).card,
+                          border: Border.all(color: XbTokens.of(context).line),
+                          borderRadius: BorderRadius.circular(XbTokens.rLg),
+                        ),
+                        child: Column(mainAxisSize: MainAxisSize.min, children: [
+                          const Icon(Icons.cloud_off_outlined),
+                          const SizedBox(height: 6),
+                          const Text('账号资料同步失败', style: TextStyle(fontWeight: FontWeight.w600)),
+                          const Text('暂未获取账号资料，请刷新重试。', textAlign: TextAlign.center),
+                          TextButton(onPressed: _retryAccount, child: const Text('刷新')),
+                        ]),
+                      ),
                       data: (sub) => _AccountCard(sub: sub, active: widget.active, now: widget.now, large: isDesktop),
                     );
 
@@ -393,7 +410,11 @@ class _RefreshButton extends StatelessWidget {
   }
 }
 
-/// 账号卡（原型 .plan：品牌渐变卡 + 白字 + 大号流量数字 + 到期/重置两行，R6.1/R6.2）。
+BoxConstraints _accountCardSize(BuildContext context, bool large) => BoxConstraints(
+  minHeight: (large ? 200.0 : 184.0) * MediaQuery.textScalerOf(context).scale(14) / 14,
+);
+
+/// 账号卡（原型 .plan：品牌渐变卡 + 白字 + 大号流量数字 + 到期/重置两行）。
 class _AccountCard extends StatefulWidget {
   const _AccountCard({
     required this.sub,
@@ -475,6 +496,8 @@ class _AccountCardState extends State<_AccountCard>
     final usedGb = sub.usedBytes / (1024 * 1024 * 1024);
 
     return Container(
+      key: const ValueKey('mine-account-surface'),
+      constraints: _accountCardSize(context, large),
       padding: large
           ? const EdgeInsets.fromLTRB(24, 22, 24, 22)
           : const EdgeInsets.fromLTRB(18, 16, 18, 16),
@@ -730,14 +753,13 @@ class _AccountSkeleton extends StatelessWidget {
 }
 
 class _AccountSyncNotice extends StatelessWidget {
-  const _AccountSyncNotice({required this.hasPrevious, required this.onRetry});
-  final bool hasPrevious;
+  const _AccountSyncNotice({required this.onRetry});
   final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) => XbPlanNoticeCard(
     title: '账号资料同步失败',
-    desc: hasPrevious ? '当前显示上次资料，请刷新重试。' : '暂未获取账号资料，请刷新重试。',
+    desc: '当前显示上次资料，请刷新重试。',
     icon: Icons.access_time,
     urgent: false,
     actionLabel: '刷新',

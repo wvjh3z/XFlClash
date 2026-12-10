@@ -23,6 +23,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_html/flutter_html.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import 'package:fl_clash/xboard/models/xb_notice.dart';
 import 'package:fl_clash/xboard/providers/notice_provider.dart';
@@ -87,6 +88,8 @@ void _checkNoticeSpans(WidgetTester tester, {required bool maintenance}) {
   expect(body.height, 1.65);
   expect(body.color, palette.on);
   expect(styles['7 月 5 日']!.fontWeight, FontWeight.w700);
+  expect(styles['7 月 5 日']!.color, styles['活动页面']!.color);
+  expect(styles['7 月 5 日']!.color, isNot(body.color));
   final link = styles['活动页面']!.color!.computeLuminance();
   final bg = palette.sf2.computeLuminance();
   expect(((link > bg ? link : bg) + .05) / ((link < bg ? link : bg) + .05),
@@ -168,6 +171,43 @@ void main() {
   }
 
   group('公告弹窗（showXbNoticeSheet，注入假数据）', () {
+    testWidgets('详情横滑宽表、合并单元格、警告框及图片放大', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 720);
+      addTearDown(t.view.reset);
+      final notice = XbNotice(id: 5, title: '维护安排', createdAt: DateTime(2026), updatedAt: 1,
+        content: '''
+<div class="notice-warning"><strong>维护提醒</strong></div>
+<table><colgroup><col width="190"><col width="190"><col width="190"></colgroup>
+<tr><th rowspan="2">地区</th><th colspan="2">安排</th></tr>
+<tr><td>开始时间</td><td>结束时间</td></tr></table>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><circle cx="16" cy="16" r="15" fill="red"/></svg>
+<img width="30" height="30" alt="示例图" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQqNgCAAIgAVWpMoadAAAAAElFTkSuQmCC">
+''');
+      await t.pumpWidget(app(brightness: Brightness.light, home: Builder(builder: (ctx) =>
+        Scaffold(body: TextButton(onPressed: () => showXbNoticeSheet(ctx, [notice]), child: const Text('open'))))));
+      await t.tap(find.text('open')); await t.pumpAndSettle();
+      await t.tap(find.text(notice.title, findRichText: true)); await t.pumpAndSettle();
+      expect(find.text('维护提醒', findRichText: true), findsWidgets);
+      expect(find.text('安排', findRichText: true), findsWidgets);
+      final scroll = find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.right);
+      expect(t.state<ScrollableState>(scroll).position.maxScrollExtent, greaterThan(0));
+      await t.drag(scroll, const Offset(-160, 0)); await t.pumpAndSettle();
+      expect(t.state<ScrollableState>(scroll).position.pixels, greaterThan(0));
+      expect(find.byType(SvgPicture), findsOneWidget);
+      final pictures = find.byWidgetPredicate((w) => w is Semantics && w.properties.label == '放大图片');
+      expect(pictures, findsNWidgets(2));
+      for (final index in [0, 1]) {
+        await t.ensureVisible(pictures.at(index)); await t.tap(pictures.at(index)); await t.pumpAndSettle();
+        final viewer = find.byType(InteractiveViewer);
+        expect(viewer, findsOneWidget);
+        final picture = find.descendant(of: viewer, matching: index == 0 ? find.byType(SvgPicture) : find.byType(Image));
+        expect(t.getRect(picture.first).width, greaterThan(100));
+        await t.tap(find.byTooltip('关闭图片')); await t.pumpAndSettle();
+        expect(find.text('公告详情'), findsOneWidget);
+      }
+      expect(t.takeException(), isNull);
+    });
     Future<void> pumpSheet(WidgetTester t, Brightness brightness) async {
       if (brightness == Brightness.light) {
         await pumpShell(t, core: CoreStatus.connected, mobile:true, size:const Size(390,844));
@@ -204,6 +244,9 @@ void main() {
       expect(find.text('6月20日发布'), findsOneWidget);
       expect(find.textContaining('活动详情'), findsNothing);
       await expectXbGolden(t, find.byType(MaterialApp), 'goldens/notice_sheet_light.png');
+      await t.tap(find.text(_fakeNotices.first.title, findRichText: true));
+      await t.pumpAndSettle();
+      _checkNoticeSpans(t, maintenance: false);
     });
 
     testWidgets('dark — 不崩 + golden', (t) async {
@@ -234,7 +277,10 @@ void main() {
       await t.pumpWidget(app(
         brightness: Brightness.dark,
         home: Builder(builder: (ctx) => Scaffold(body: TextButton(
-          onPressed: () => showXbNoticeSheet(ctx, [notice]),
+          onPressed: () => showXbNoticeSheet(ctx, [
+            notice,
+            XbNotice(id: 31, title: '短公告', content: '短正文', createdAt: DateTime(2026), updatedAt: 1),
+          ]),
           child: const Text('open'),
         ))),
       ));
@@ -248,11 +294,24 @@ void main() {
       expect(back.overlaps(heading), isFalse);
       expect(t.getSize(surface).height, greaterThan(listHeight));
       expect(t.getSize(surface).height, lessThanOrEqualTo(640 * .7 + 1));
+      bool rightThumbVisible() {
+        final paint = find.descendant(of: surface, matching: find.byWidgetPredicate(
+          (w) => w is CustomPaint && w.foregroundPainter is ScrollbarPainter,
+        )).first;
+        final painter = t.widget<CustomPaint>(paint).foregroundPainter! as ScrollbarPainter;
+        return painter.hitTest(Offset(t.getSize(paint).width - 2, 5)) == true;
+      }
+      expect(rightThumbVisible(), isTrue);
       final last = find.text('A-31', findRichText: true);
       expect(last.hitTestable(), findsNothing);
       final scroll = find.ancestor(of: last.first, matching: find.byType(Scrollable)).first;
       await t.scrollUntilVisible(last.first, 320, scrollable: scroll);
       expect(last.hitTestable(), findsWidgets);
+      await t.tap(find.text('返回列表'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('短公告', findRichText: true));
+      await t.pumpAndSettle();
+      expect(rightThumbVisible(), isFalse);
       await t.tap(find.text('我知道了'));
       await t.pumpAndSettle();
       expect(find.text('公告'), findsNothing);
