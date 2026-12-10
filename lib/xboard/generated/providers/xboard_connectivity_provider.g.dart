@@ -59,7 +59,7 @@ final class XboardConnectivityProvider
 }
 
 String _$xboardConnectivityHash() =>
-    r'd217420842ef0b4b100602580f4c62095373e989';
+    r'fd93676c3bb494c9e7756a6cde966c28a2375088';
 
 /// 是否离线（派生）—— `none` 在结果集中即视为离线（ζ9 跨平台一致）。
 ///
@@ -110,4 +110,4 @@ final class IsOfflineProvider extends $FunctionalProvider<bool, bool, bool>
   }
 }
 
-String _$isOfflineHash() => r'0007ad5c61baf67bbaf866990aeb957c981c250e';
+String _$isOfflineHash() => r'021bfe799cb5bdb71a30db335f9cd68b99f59ff0';

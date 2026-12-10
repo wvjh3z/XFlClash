@@ -127,7 +127,8 @@ Future<void> main(List<String> args) async {
     }
     if (options['align-package-name'] as bool) {
       final file = File('distribute_options.yaml');
-      final source = file.readAsStringSync();
+      // Emit the same package metadata from LF and Git autocrlf checkouts.
+      final source = file.readAsStringSync().replaceAll('\r\n', '\n');
       final pattern = RegExp(r'^app_name:[^\r\n]*', multiLine: true);
       if (pattern.allMatches(source).length != 1) {
         throw const FormatException('Package name entry missing or ambiguous');

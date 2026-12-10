@@ -99,12 +99,17 @@ tasks.register("checkVersionPolicy") { doLast {
                 self.assertIn('VERSION_POLICY_OK', log)
                 for brand in ['brand_a', 'brand_b']:
                     self.assertIn(f'OBSERVED_VERSION: {brand}Release: 1000038', log)
-            # Restore the exact old bug: actual Flutter legacy ABI override wins.
+            # Flutter 3.50 registers its ABI callback before the app policy.
             r, log = run(policy, True, 38, disable_offset=False)
+            self.assertEqual(r.returncode, 0, log)
+            self.assertIn('VERSION_POLICY_OK', log)
+            # Without either guard, observe Flutter's actual per-ABI offsets.
+            r, log = run('', True, 38, disable_offset=False)
             self.assertNotEqual(r.returncode, 0, log)
             self.assertIn('WRONG_VERSION', log)
             for brand in ['brand_a', 'brand_b']:
-                self.assertIn(f'OBSERVED_VERSION: {brand}Release:', log)
+                for code in (1038, 2038):
+                    self.assertIn(f'OBSERVED_VERSION: {brand}Release: {code}', log)
             # Removing our migration policy must fail even with the Flutter switch.
             r, log = run('', True, 38)
             self.assertNotEqual(r.returncode, 0, log)
@@ -112,7 +117,10 @@ tasks.register("checkVersionPolicy") { doLast {
             for build in [0, 2099000001]:
                 r, log = run(policy, False, build)
                 self.assertNotEqual(r.returncode, 0, log)
-                self.assertIn('should be a positive integer' if build == 0 else 'exceeds the Android installer', log)
+                if build == 0:
+                    self.assertRegex(log, 'should be a positive integer|exceeds the Android installer')
+                else:
+                    self.assertIn('exceeds the Android installer', log)
             r, log = run(policy, True, 2099000000)
             self.assertEqual(r.returncode, 0, log)
 

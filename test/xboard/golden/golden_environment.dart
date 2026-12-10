@@ -9,6 +9,17 @@ import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+
+void setGoldenPackageInfo() {
+  PackageInfo.setMockInitialValues(
+    appName: 'Fixture',
+    packageName: 'test.fixture',
+    version: '0.9.5',
+    buildNumber: '60',
+    buildSignature: '',
+  );
+}
 
 final _environment = jsonDecode(File('test/xboard/golden/environment.json').readAsStringSync()) as Map<String, dynamic>;
 final goldenRuntime = Map<String, String>.from(_environment['runtime'] as Map);

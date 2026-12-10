@@ -42,7 +42,7 @@ import 'home_latency_provider.dart';
 import 'xb_ip_card.dart';
 import 'xb_line_card.dart';
 import 'xb_mode_segment.dart';
-import 'mode_info_sheet.dart';
+import 'mode_info_dialog.dart';
 import 'takeover_info_sheet.dart';
 import 'xb_speed_card.dart';
 
@@ -368,7 +368,7 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                               _DesktopInfoCard(
                                 icon: Icons.tune,
                                 title: '代理模式',
-                                onInfo: () => showModeInfoSheet(context),
+                                onInfo: () => showModeInfoDialog(context),
                                 child: const XbModeSegment(showTitle: false),
                               ),
                               const SizedBox(height: 14),

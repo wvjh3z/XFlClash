@@ -134,13 +134,14 @@ class _XbGroupDelayActionState extends ConsumerState<XbGroupDelayAction> {
       );
     }
 
-    final label = cooling ? '冷却' : idle;
     final description = testing ? busy : cooling ? '测速冷却 $_seconds 秒' : idle;
     return XbNodeCapsuleAction(
       surfaceKey: const ValueKey('node-delay-press-surface'),
       glyph: AppGlyphs.bolt,
       iconSize: 15,
-      label: label,
+      label: testing && Theme.of(context).platform != TargetPlatform.android
+          ? busy
+          : idle,
       description: '${widget.group.name} · $description',
       onTap: widget.group.nodes.isEmpty ? null : _test,
       busy: testing,

@@ -35,6 +35,7 @@ AppUpdateModel _model({required bool force}) => AppUpdateModel(
 
 void main() {
   setUpAll(loadGoldenFonts);
+  setUp(setGoldenPackageInfo);
 
   Future<void> pumpDialog(WidgetTester tester, {required bool force}) async {
     await pumpShell(tester, core: CoreStatus.connected, mobile:true, size:const Size(390,844));
@@ -77,6 +78,7 @@ void main() {
       ));
       await t.pumpAndSettle();
       expect(find.byType(BackButton), findsOneWidget);
+      expect(find.text('内核 0.9.5'), findsOneWidget);
       expect(find.text('检查更新'), findsOneWidget);
       expect(find.text('🎉 有新版本啦', findRichText: true), hasUpdate ? findsOneWidget : findsNothing);
       await expectXbGolden(t, find.byType(XbAboutPage),

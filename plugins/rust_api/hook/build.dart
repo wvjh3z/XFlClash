@@ -4,6 +4,7 @@ import 'xboard_symbols.dart';
 
 import 'package:code_assets/code_assets.dart';
 import 'package:flutter_rust_bridge_hooks/flutter_rust_bridge_hooks.dart';
+import 'package:setup_hooks/setup_hooks.dart';
 
 void main(List<String> args) async {
   await build(args, (input, output) async {
@@ -12,15 +13,30 @@ void main(List<String> args) async {
       return;
     }
     await FlutterRustBridgeNativeAssetsBuilder(
-      cratePath: 'rust',
+      cratePath: _cratePath,
       extraCargoEnvironmentVariables: {
         ..._bindgenEnvironment(input),
         if (input.config.buildCodeAssets)
-          ...xboardRustSymbolEnvironment(input.config.code.targetOS),
+          ...xboardRustSymbolEnvironment(
+            input.config.code.targetOS,
+            remapped: _trimmedPathEnvironment(input),
+          ),
       },
     ).run(input: input, output: output);
     await captureXboardNativeSymbols(input, output);
   });
+}
+
+const _cratePath = 'rust';
+
+Map<String, String> _trimmedPathEnvironment(BuildInput input) {
+  if (!input.config.buildCodeAssets) return const {};
+  return trimmedPathEnvironment(
+    checkoutDir: Directory.fromUri(input.packageRoot.resolve('../..')).path,
+    toolchainDir: Directory.fromUri(input.packageRoot.resolve(_cratePath)).path,
+    targetTriple: rustTargetTriple(input.config.code),
+    usePinnedToolchain: true,
+  );
 }
 
 // rquickjs runs bindgen on Android, which must load the NDK's libclang; Linux

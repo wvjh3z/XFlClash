@@ -29,7 +29,7 @@ Widget host({
       ? prism.ThemeMode.dark
       : prism.ThemeMode.light,
   locale: locale,
-  supportedLocales: AppLocalizations.delegate.supportedLocales,
+  supportedLocales: AppLocalizations.supportedLocales,
   localizationsDelegates: const [
     AppLocalizations.delegate,
     AppUiLocalizations.delegate,

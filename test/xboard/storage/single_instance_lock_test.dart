@@ -107,7 +107,7 @@ void main() {
       for (final initialization in [
         'await XboardModule.initializeMonitoringEarly',
         'AtomicFilePreferencesStore(',
-        'await RustLib.init()',
+        'await rustReady;',
         'await bootstrap.init(version)',
       ]) {
         expect(main.indexOf(initialization), greaterThan(gate));

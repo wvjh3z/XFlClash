@@ -33,7 +33,7 @@ TOTAL_TIMEOUT = 840  # Leave the existing 15-minute workflow limit room for clea
 PERMANENT = {
     'signature': r'NO_PUBKEY|EXPKEYSIG|BADSIG|not signed|signatures? couldn.t be verified|invalid signature|signatures were invalid|clearsigned file isn.t valid|NOSPLIT',
     'integrity': r'hash sum mismatch|size mismatch|unexpected size|checksum mismatch',
-    'repository': r'does not have a Release file|no Release file|Release file.*(?:not valid yet|expired)|malformed|conflicting values|404\s+Not Found',
+    'repository': r'does not have a Release file|no Release file|Release file.*(?:not valid yet|expired)|malformed|conflicting values',
     'package': r'unable to locate package|no installation candidate|unmet dependencies|held broken packages',
     'local_state': r'could not get lock|unable to acquire.*lock|dpkg was interrupted|no space left|read.only file system',
     'certificate': r'certificate verification failed|certificate verify failed|certificate is not trusted|certificate has expired',
@@ -45,6 +45,8 @@ NETWORK = {
     'server': r'\b(?:429|500|502|503|504)\s+(?:Too Many Requests|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)',
 }
 INDEX_FAILURE = re.compile(r'failed to fetch|some index files failed to download', re.I)
+NOT_FOUND = re.compile(r'\b404\s+Not Found\b', re.I)
+ARCHIVE_404 = re.compile(r'Failed to fetch https://\S+/pool/\S+\.deb\s+404\s+Not Found\b', re.I)
 
 
 def write_report(path, data):
@@ -102,6 +104,8 @@ class AptOutput:
         self.permanent = set()
         self.network = set()
         self.index_failed = False
+        self.not_found = False
+        self.archive_missing = False
 
     def __call__(self, line):
         # execute() already bounds output, masks secrets and neutralizes Actions commands.
@@ -112,6 +116,12 @@ class AptOutput:
             if re.search(pattern, line, re.I):
                 self.network.add(name)
         self.index_failed |= bool(INDEX_FAILURE.search(line))
+        if NOT_FOUND.search(line):
+            self.not_found = True
+            if ARCHIVE_404.search(line):
+                self.archive_missing = True
+            elif 'failed to fetch' in line.lower():
+                self.permanent.add('repository')
         self.emit(line.replace('[pub-get output]', '[linux-apt output]').replace('[pub-get]', '[linux-apt]'))
 
 
@@ -163,11 +173,16 @@ def install(arch, report_path, *, runner=execute, environment=None, clock=time.m
                                        attempts=1, attempt_timeout=limit, total_timeout=limit,
                                        emit=output, cancelled=cancelled)
                 raw = details.get('attempts', [])
+                if output.not_found:
+                    if phase == 'download' and output.archive_missing:
+                        output.network.add('archive_missing')
+                    else:
+                        output.permanent.add('repository')
                 record = {'profile': mirror, 'phase': phase, 'exit_code': code,
                           'process': details, 'permanent': sorted(output.permanent),
                           'network': sorted(output.network), 'index_failed': output.index_failed}
                 report['attempts'].append(record)
-                if code == 0 and (output.permanent or phase == 'update' and output.index_failed):
+                if code == 0 and (output.permanent or output.not_found or phase == 'update' and output.index_failed):
                     # Ubuntu apt-get can historically return0 after partial index failure.
                     code = 100
                     record.update(exit_code=code, soft_index_failure=phase == 'update' and output.index_failed)
@@ -176,7 +191,12 @@ def install(arch, report_path, *, runner=execute, environment=None, clock=time.m
                     return finish('cancelled', code if code in (130, 143) else 128 + (cancelled() or signal.SIGINT))
                 if code == 0:
                     continue
-                permanent = output.permanent or any(item.get('permanent') for item in raw)
+                runner_permanent = {kind for item in raw for kind in item.get('permanent', [])}
+                if 'archive_missing' in output.network:
+                    # The pub-oriented subprocess runner calls a 404 "configuration".
+                    # A missing .deb after a successful signed update can be mirror skew.
+                    runner_permanent.discard('configuration')
+                permanent = output.permanent or runner_permanent
                 network = output.network or any(item.get('network') for item in raw)
                 timeout = any(item.get('reason') == 'attempt_timeout' for item in raw)
                 cleaned = all(item.get('cleanup_succeeded', False) for item in raw)

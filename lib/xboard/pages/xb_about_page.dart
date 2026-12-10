@@ -12,6 +12,7 @@ import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/services/xb_update_service.dart';
 import 'package:fl_clash/xboard/util/app_version.dart';
+import 'package:fl_clash/xboard/widgets/xb_base_version_label.dart';
 import 'package:fl_clash/xboard/widgets/xb_center_toast.dart';
 import 'package:fl_clash/xboard/widgets/xb_components.dart'
     show XbListCard, XbListRow;
@@ -145,12 +146,11 @@ class _AboutBodyState extends ConsumerState<_AboutBody> {
               const SizedBox(height: 4),
               // Version
               Text(
-                myClientVersionLabel(),
+                xbDisplayVersionLabel(),
                 style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
               ),
               const SizedBox(height: 2),
-              Text(
-                '内核 FlClash 0.9.3',
+              XbBaseVersionLabel(
                 style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
               ),
               const SizedBox(height: 24),

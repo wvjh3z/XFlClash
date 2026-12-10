@@ -1042,7 +1042,7 @@ class _AboutRow extends ConsumerWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            myClientVersionLabel(),
+            xbDisplayVersionLabel(),
             style: TextStyle(
               fontSize: 12.5,
               fontWeight: FontWeight.w600,

@@ -1,11 +1,11 @@
 #include "my_application.h"
 
+#include <cstring>
+
 #include <flutter_linux/flutter_linux.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
-
-#include <window/window_plugin.h>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -16,6 +16,23 @@ struct _MyApplication {
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+static void show_startup_window(FlMethodChannel*, FlMethodCall* call, gpointer data) {
+  if (strcmp(fl_method_call_get_name(call), "show") != 0) {
+    fl_method_call_respond_not_implemented(call, nullptr);
+    return;
+  }
+  g_autoptr(GObject) object = G_OBJECT(g_weak_ref_get(static_cast<GWeakRef*>(data)));
+  if (object != nullptr) {
+    gtk_widget_show(GTK_WIDGET(object));
+    FlValue* activate = fl_method_call_get_args(call);
+    if (fl_value_get_type(activate) == FL_VALUE_TYPE_BOOL && fl_value_get_bool(activate)) {
+      gtk_window_present(GTK_WINDOW(object));
+    }
+  }
+  g_autoptr(FlValue) visible = fl_value_new_bool(object != nullptr && gtk_widget_get_visible(GTK_WIDGET(object)));
+  fl_method_call_respond_success(call, visible, nullptr);
+}
 
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
@@ -86,19 +103,53 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  g_autoptr(FlMethodChannel) startup_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)), "xboard/startup-window", FL_METHOD_CODEC(codec));
+  auto* startup_window = new GWeakRef;
+  g_weak_ref_init(startup_window, G_OBJECT(window));
+  fl_method_channel_set_method_call_handler(startup_channel, show_startup_window, startup_window,
+      [](gpointer data) {
+        auto* ref = static_cast<GWeakRef*>(data);
+        g_weak_ref_clear(ref);
+        delete ref;
+      });
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
+}
+
+static void forward_links(MyApplication* self, gchar** arguments) {
+  GActionGroup* actions = G_ACTION_GROUP(self);
+  for (gchar** argument = arguments; *argument != nullptr; argument++) {
+    if (strstr(*argument, "://") == nullptr) {
+      continue;
+    }
+    if (g_action_group_has_action(actions, "open-link")) {
+      g_action_group_activate_action(actions, "open-link",
+                                     g_variant_new_string(*argument));
+      continue;
+    }
+    auto* pending = static_cast<GPtrArray*>(
+        g_object_get_data(G_OBJECT(self), "flclash-pending-links"));
+    if (pending == nullptr) {
+      pending = g_ptr_array_new_with_free_func(g_free);
+      g_object_set_data_full(G_OBJECT(self), "flclash-pending-links", pending,
+                             reinterpret_cast<GDestroyNotify>(g_ptr_array_unref));
+    }
+    g_ptr_array_add(pending, g_strdup(*argument));
+  }
 }
 
 // Implements GApplication::command_line.
 static gint my_application_command_line(GApplication* application, GApplicationCommandLine* command_line) {
   MyApplication* self = MY_APPLICATION(application);
+  gchar** arguments = g_application_command_line_get_arguments(command_line, nullptr);
   if (self->dart_entrypoint_arguments == nullptr) {
-    gchar** arguments = g_application_command_line_get_arguments(command_line, nullptr);
-    // Strip out the first argument as it is the binary name.
     self->dart_entrypoint_arguments = g_strdupv(arguments + 1);
-    g_strfreev(arguments);
+  } else {
+    forward_links(self, arguments + 1);
   }
+  g_strfreev(arguments);
   g_application_activate(application);
   return 0;
 }
@@ -117,8 +168,11 @@ static void my_application_before_emit(GApplication* application, GVariant* plat
 // current.
 static void my_application_after_emit(GApplication* application, GVariant* platform_data) {
   MyApplication* self = MY_APPLICATION(application);
-  if (self->had_window_before_emit) {
-    window_plugin_activate();
+  // rust_api's window module adds this action once Dart listens to the window.
+  if (self->had_window_before_emit &&
+      g_action_group_has_action(G_ACTION_GROUP(application), "activate-window")) {
+    g_action_group_activate_action(G_ACTION_GROUP(application), "activate-window",
+                                   nullptr);
   }
   G_APPLICATION_CLASS(my_application_parent_class)->after_emit(application, platform_data);
 }

@@ -21,7 +21,7 @@ const _deferredReason = 'Known upstream Prism semantics gap; user deferred. '
 
 Widget _host(Widget child) => prism.PrismApp(
   locale: const Locale('en'),
-  supportedLocales: AppLocalizations.delegate.supportedLocales,
+  supportedLocales: AppLocalizations.supportedLocales,
   localizationsDelegates: const [
     AppLocalizations.delegate, AppUiLocalizations.delegate,
     ...material.GlobalMaterialLocalizations.delegates,

@@ -135,9 +135,10 @@ void main() {
       File(
         '${temp.path}/pubspec.yaml',
       ).writeAsStringSync("name: fixture\nversion: '0.8.93+2026052901'\n");
-      File(
-        '${temp.path}/distribute_options.yaml',
-      ).writeAsStringSync('app_name: old\n');
+      final template = File('$root/distribute_options.yaml').readAsStringSync();
+      File('${temp.path}/distribute_options.yaml').writeAsStringSync(
+        template.replaceAll('\r\n', '\n').replaceAll('\n', '\r\n'),
+      );
       final counter = File('${temp.path}/scripts/build_number.brand_b.txt')
         ..parent.createSync(recursive: true)
         ..writeAsStringSync('50\n');
@@ -171,14 +172,14 @@ void main() {
         expect(
           options,
           target == 'linux'
-              ? 'app_name: "daishu"\nlinux_package_version: "1.2.3+31"\n'
-              : 'app_name: "ds"\n',
+              ? 'app_name: "daishu"\noutput: \'dist/\'\nlinux_package_version: "1.2.3+31"\n'
+              : 'app_name: "ds"\noutput: \'dist/\'\n',
         );
       }
       expect(counter.readAsStringSync(), '50\n');
       expect(
         File('${temp.path}/distribute_options.yaml').readAsStringSync(),
-        'app_name: "ds"\n',
+        'app_name: "ds"\noutput: \'dist/\'\n',
       );
       expect(
         '${result.stdout}${result.stderr}${jsonEncode(c)}',

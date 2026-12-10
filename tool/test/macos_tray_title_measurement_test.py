@@ -1,84 +1,98 @@
-"""Tray title redraw regression. On macOS also count real AppKit text measurements."""
-
+"""Check the v0.9.5 tray title cache; exercise the real NSView on macOS."""
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 
-SOURCE = (Path(__file__).resolve().parents[2] /
-          "plugins/tray/macos/tray/Sources/tray/TrayTitleView.swift")
+CRATE = Path(__file__).resolve().parents[2] / 'plugins/rust_api/rust'
+SOURCE = CRATE / 'src/tray/macos/status.rs'
+
+
+def write_probe(root):
+    source = SOURCE.read_text(encoding='utf-8')
+    # Scope instrumentation to the production title view. No metrics in the app.
+    title = source[source.index('#[derive(Clone)]\nstruct MeasuredLine'):]
+    title = title.replace('let width = text.size().width;',
+                          'MEASUREMENTS.fetch_add(1, SeqCst); let width = text.size().width;')
+    title = title.replace('self.setNeedsDisplay(true);',
+                          'INVALIDATIONS.fetch_add(1, SeqCst); self.setNeedsDisplay(true);')
+    imports = source[source.index('use objc2::rc::Retained;'):source.index('pub(super) fn image')]
+    probe = r'''
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+static MEASUREMENTS: AtomicUsize = AtomicUsize::new(0);
+static INVALIDATIONS: AtomicUsize = AtomicUsize::new(0);
+pub fn run() {
+    let mtm = MainThreadMarker::new().unwrap();
+    let _app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    let view = TitleView::new(mtm);
+    view.setFrameSize(NSSize::new(160.0, 22.0));
+    assert!(view.set_title("") && view.isHidden());
+    let second = "↓ 999999999999 MB/s";
+    let expected = unsafe { NSAttributedString::initWithString_attributes(
+        NSAttributedString::alloc(), &NSString::from_str(second), Some(&title_attributes())
+    ) }.size().width.ceil().max(TITLE_MIN_WIDTH);
+    let title = format!("↑ 1 KB/s\n{second}");
+    assert!(view.set_title(&title));
+    assert_eq!(view.intrinsicContentSize().width, expected);
+    assert_eq!(MEASUREMENTS.load(SeqCst), 2);
+    view.setNeedsDisplay(false);
+    assert!(!view.set_title(&title));
+    assert!(!view.needsDisplay());
+    let image = NSImage::initWithSize(NSImage::alloc(), view.bounds().size);
+    #[allow(deprecated)]
+    unsafe {
+        image.lockFocus();
+        for _ in 0..10 { view.drawRect(view.bounds()); }
+        image.unlockFocus();
+    }
+    assert_eq!(MEASUREMENTS.load(SeqCst), 2);
+    view.set_title(&format!("↑ 2 KB/s\n{second}"));
+    assert_eq!(MEASUREMENTS.load(SeqCst), 3);
+    view.setNeedsDisplay(false);
+    INVALIDATIONS.store(0, SeqCst);
+    view.setNeedsDisplayInRect(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0)));
+    view.set_title(&format!("↑ 3 KB/s\n{second}"));
+    view.set_title(&format!("↑ 4 KB/s\n{second}"));
+    assert_eq!(INVALIDATIONS.load(SeqCst), 1);
+    assert_eq!(MEASUREMENTS.load(SeqCst), 5);
+    assert!(view.set_title(""));
+    assert!(view.isHidden());
+    assert_eq!(view.intrinsicContentSize().width, TITLE_MIN_WIDTH);
+    assert!(view.set_title("↑ 1 KB/s"));
+    assert_eq!(MEASUREMENTS.load(SeqCst), 6);
+}
+'''
+    packages = tomllib.loads((CRATE / 'Cargo.lock').read_text())['package']
+    deps = '\n'.join(f'{p["name"]} = "={p["version"]}"' for p in packages
+                     if p['name'] in {'objc2', 'objc2-app-kit', 'objc2-foundation'})
+    (root / 'Cargo.toml').write_text('[package]\nname="tray_title_probe"\nversion="0.1.0"\nedition="2021"\n[dependencies]\n' + deps + '\n')
+    shutil.copyfile(CRATE / 'Cargo.lock', root / 'Cargo.lock')
+    (root / 'src').mkdir()
+    (root / 'src/main.rs').write_text('mod title {\n' + imports + title + probe + '}\nfn main() { title::run(); }\n', encoding='utf-8')
 
 
 class TrayTitleMeasurementTest(unittest.TestCase):
     def test_drawing_does_not_measure_text(self):
-        source = SOURCE.read_text()
-        draw = source.split("override func draw(", 1)[1]
-        self.assertNotIn(".size()", draw)
-        self.assertEqual(source.count(".size()"), 1)
-        self.assertIn("return lines[index]", source)
-        setter = source.split("func setTitle(", 1)[1]
-        self.assertLess(setter.index("guard title != appliedTitle"), setter.index("lines ="))
-        self.assertIn("if !titleRedrawPending || !needsDisplay", source)
-        self.assertIn("titleRedrawPending = false", draw)
+        source = SOURCE.read_text(encoding='utf-8')
+        draw = source.split('fn draw_rect(', 1)[1].split('impl TitleView {', 1)[0]
+        self.assertNotIn('.size()', draw)
+        self.assertIn('let width = line.width;', draw)
+        setter = source.split('fn set_title(&self, title: &str) -> bool', 1)[1]
+        self.assertLess(setter.index('== Some(title)'), setter.index('title_attributes()'))
+        self.assertIn('return measured.clone()', setter)
+        self.assertIn('!ivars.title_redraw_pending.get() || !self.needsDisplay()', setter)
 
-    @unittest.skipUnless(sys.platform == "darwin", "requires AppKit")
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires AppKit')
     def test_measurements_and_layout(self):
-        # Count NSAttributedString.size() calls without a hook in the product.
-        instrumented = SOURCE.read_text().replace(".size()", ".countedSize()").replace(
-            "needsDisplay = true", "invalidations += 1; needsDisplay = true"
-        )
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            source = root / "main.swift"
-            source.write_text(instrumented + r'''
-
-private var measurements = 0
-private var invalidations = 0
-extension NSAttributedString {
-    func countedSize() -> NSSize {
-        measurements += 1
-        return size()
-    }
-}
-let _ = NSApplication.shared
-let view = TrayTitleView(frame: NSRect(x: 0, y: 0, width: 160, height: 22))
-precondition(view.setTitle("") && view.isHidden)
-let first = "↑ 1 KB/s"
-let second = "↓ 999999999999 MB/s"
-let expected = ceil(NSAttributedString(string: second, attributes: [
-    .font: NSFont.systemFont(ofSize: 8.75)
-]).size().width)
-_ = view.setTitle(first + "\n" + second)
-precondition(view.intrinsicContentSize.width == max(42, expected))
-precondition(measurements == 2)
-view.needsDisplay = false
-precondition(!view.setTitle(first + "\n" + second))
-precondition(!view.needsDisplay && measurements == 2)
-let image = NSImage(size: view.bounds.size)
-image.lockFocus()
-for _ in 0..<10 { view.draw(view.bounds) }
-image.unlockFocus()
-precondition(measurements == 2)
-_ = view.setTitle("↑ 2 KB/s\n" + second)
-precondition(measurements == 3)
-view.needsDisplay = false
-invalidations = 0
-view.setNeedsDisplay(NSRect(x: 0, y: 0, width: 1, height: 1))
-precondition(view.needsDisplay)
-_ = view.setTitle("↑ 3 KB/s\n" + second)
-_ = view.setTitle("↑ 4 KB/s\n" + second)
-precondition(view.needsDisplay && invalidations == 1 && measurements == 5)
-precondition(view.setTitle(""))
-precondition(view.isHidden && view.intrinsicContentSize.width == 42)
-precondition(view.setTitle(first))
-precondition(!view.isHidden && measurements == 6)
-''')
-            binary = root / "tray-title-test"
-            subprocess.run(["xcrun", "swiftc", source, "-o", binary], check=True)
-            subprocess.run([binary], check=True)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_probe(root)
+            subprocess.run(['cargo', 'run', '--quiet'], cwd=root, check=True)
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     unittest.main()

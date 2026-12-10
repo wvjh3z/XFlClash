@@ -1,9 +1,9 @@
 {
   "platform": "linux",
   "runtime": {
-    "frameworkVersion": "3.47.6",
-    "engineRevision": "692136cb6582dbfc5af3fb33c2515a069f2f66d0",
-    "dartSdkVersion": "3.13.5"
+    "frameworkVersion": "3.50.1",
+    "engineRevision": "4d35714800b9266b6693a58e1225ecd7e9e45ed7",
+    "dartSdkVersion": "3.14.0"
   },
   "cjk": {
     "defaultPath": "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",

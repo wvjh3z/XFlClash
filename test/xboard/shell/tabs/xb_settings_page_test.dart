@@ -85,11 +85,11 @@ void main() {
               navigatorKey: globalState.navigatorKey,
               locale: const Locale('zh', 'CN'),
               localizationsDelegates: const [
-                AppLocalizations.delegate,
+                appLocalizationsDelegate,
                 AppUiLocalizations.delegate,
                 ...GlobalMaterialLocalizations.delegates,
               ],
-              supportedLocales: AppLocalizations.delegate.supportedLocales,
+              supportedLocales: AppLocalizations.supportedLocales,
               builder: (context, child) => XbUiCompatibilityHost(
                 child: wrapViewScopes(context, child!),
               ),
@@ -105,7 +105,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(GeneralView), findsOneWidget);
         expect(
-          find.text(AppLocalizations.current.startupAndBackground),
+          find.text(currentAppLocalizations.startupAndBackground),
           findsOneWidget,
         );
         expect(tester.takeException(), isNull);

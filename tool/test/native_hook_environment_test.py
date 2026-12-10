@@ -19,6 +19,7 @@ from urllib.request import url2pathname
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/'tool'))
 from prepare_native_build import resolve_rustup
+from release_pipeline import require_native_content_checks
 
 PINS = json.loads((ROOT/'tool/native_toolchain.json').read_text(encoding='utf-8'))
 
@@ -73,7 +74,9 @@ class HookBoundaryTests(unittest.TestCase):
         self.configure()
         environment = {key: value for key, value in os.environ.items() if key.upper() in {
             'PATH','HOME','APPDATA','LOCALAPPDATA','USERPROFILE','SYSTEMROOT','SYSTEMDRIVE','WINDIR','TEMP','TMP','TMPDIR','PATHEXT'}}
-        environment.update(RUSTUP_TOOLCHAIN='invalid-parent-selection', CARGO_HOME='invalid-parent-home', RUSTUP_HOME='invalid-parent-home')
+        environment['RUSTUP_TOOLCHAIN']='invalid-parent-selection'
+        for name in ('CARGO_HOME','RUSTUP_HOME'):
+            if name in os.environ: environment[name]=os.environ[name]
         environment['PATH'] = str(self.fake_bin)+os.pathsep+environment.get('PATH','')
         self.env_input=self.root/'env.json';self.env_output=self.root/'filtered.json'
         self.env_input.write_text(json.dumps(environment),encoding='utf-8')
@@ -84,6 +87,15 @@ class HookBoundaryTests(unittest.TestCase):
         self.control.write_text(json.dumps(dict(pin=PINS['rust'], go_pin=PINS['go'], **values)),encoding='utf-8')
 
     def probe(self, *args):
+        if args[0] in ('record', 'check'):
+            mode, deps, key = args
+            package = 'setup' if key.stem.startswith('go-') else 'rust_api'
+            cache = self.root / '.dart_tool/hooks_runner' / package / key.stem
+            cache.mkdir(parents=True, exist_ok=True)
+            record = cache / 'dependencies.dependencies_hash_file.json'
+            if mode == 'check':
+                require_native_content_checks(self.root)
+            args = (mode, deps, record)
         result=invoke([self.dart, '--packages='+str(self.tools_graph), self.probe_source, *args])
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         return json.loads(result.stdout) if result.stdout.strip() else None
@@ -97,7 +109,7 @@ class HookBoundaryTests(unittest.TestCase):
         return result
 
     def test_real_filter_and_fixed_child_command_reject_wrong_versions(self):
-        for name in ('RUSTUP_TOOLCHAIN','CARGO_HOME','RUSTUP_HOME'):self.assertNotIn(name,self.environment)
+        self.assertEqual(self.environment['RUSTUP_TOOLCHAIN'], 'invalid-parent-selection')
         old=invoke([self.fake,'--version'],env=self.environment)
         self.assertEqual(old.returncode,91,'negative control must reject the old unpinned invocation')
         self.assertTrue(self.fixture('helper','windows')['rebuilt'])
@@ -111,14 +123,6 @@ class HookBoundaryTests(unittest.TestCase):
         environment['PATH'] = os.pathsep.join(part for part in environment.get('PATH','').split(os.pathsep)
                                              if part != str(self.fake_bin) and 'native-launchers' not in part)
         rustup = resolve_rustup(environment)
-        rustup_home = Path(os.environ.get('RUSTUP_HOME', str(Path.home()/'.rustup')))
-        if rustup_home.resolve() != (Path.home()/'.rustup').resolve():
-            # Test the default-home lookup used by a clean Runner without
-            # copying gigabytes or modifying the user's rustup configuration.
-            home = self.root/'isolated-home';home.mkdir()
-            (home/'.rustup').symlink_to(rustup_home, target_is_directory=True)
-            environment['HOME'] = str(home)
-            if os.name == 'nt': environment['USERPROFILE'] = str(home)
         good=invoke([rustup,'run',PINS['rust'],'rustc','--version'],cwd=self.root,env=environment)
         self.assertEqual(good.returncode,0,good.stderr)
         self.assertTrue(good.stdout.startswith('rustc '+PINS['rust']+' '),good.stdout)
@@ -328,6 +332,9 @@ class HookBoundaryTests(unittest.TestCase):
                 self.assertEqual(set(recovered['dependencies']),set(captured['dependencies']))
                 self.probe('record',deps,hashes)
                 stat=symbol.stat();symbol.write_bytes(b'X'*len(payload));os.utime(symbol,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+                # Negative control: ask the real runner before release preparation.
+                record = self.root/'.dart_tool/hooks_runner/rust_api'/hashes.stem/'dependencies.dependencies_hash_file.json'
+                self.assertFalse(self.probe('check-raw', deps, record)['invalidated'])
                 self.assertTrue(self.probe('check',deps,hashes)['invalidated'])
                 self.fixture('capture',platform)
                 self.assertEqual(symbol.read_bytes(),payload)

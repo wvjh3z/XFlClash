@@ -1,37 +1,35 @@
 import Cocoa
 import FlutterMacOS
-import window
-import LaunchAtLogin
 
 class MainFlutterWindow: NSWindow {
+    private var hiddenAtLaunch = false
+
     override func awakeFromNib() {
         let flutterViewController = FlutterViewController()
         let windowFrame = self.frame
         self.contentViewController = flutterViewController
         self.setFrame(windowFrame, display: true)
         
-        FlutterMethodChannel(
-            name: "launch_at_startup", binaryMessenger: flutterViewController.engine.binaryMessenger
-        )
-        .setMethodCallHandler { (_ call: FlutterMethodCall, result: @escaping FlutterResult) in
-            switch call.method {
-            case "launchAtStartupIsEnabled":
-                result(LaunchAtLogin.isEnabled)
-            case "launchAtStartupSetEnabled":
-                if let arguments = call.arguments as? [String: Any] {
-                    LaunchAtLogin.isEnabled = arguments["setEnabledValue"] as! Bool
-                }
-                result(nil)
-            default:
-                result(FlutterMethodNotImplemented)
-            }
-        }
-        
         RegisterGeneratedPlugins(registry: flutterViewController)
+        let channel = FlutterMethodChannel(name: "xboard/startup-window",
+                                          binaryMessenger: flutterViewController.engine.binaryMessenger)
+        channel.setMethodCallHandler { [weak self] call, result in
+            guard call.method == "show" else { result(FlutterMethodNotImplemented); return }
+            guard let self else { result(false); return }
+            self.hiddenAtLaunch = true
+            if self.isMiniaturized { self.deminiaturize(nil) }
+            self.makeKeyAndOrderFront(nil)
+            if call.arguments as? Bool == true { NSApp.activate(ignoringOtherApps: true) }
+            result(self.isVisible)
+        }
         super.awakeFromNib()
     }
     override public func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
         super.order(place, relativeTo: otherWin)
-        hiddenWindowAtLaunch()
+        // Only the first order hides the window, which Dart shows once it is configured.
+        if !hiddenAtLaunch {
+            hiddenAtLaunch = true
+            setIsVisible(false)
+        }
     }
 }

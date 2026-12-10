@@ -200,7 +200,7 @@ void main() {
     );
 
     test(
-      'busy handler is installed on actual worker; schema and journal remain unchanged',
+      'actual worker uses the brand busy handler, rollback journal and v0.9.5 schema',
       () async {
         expect(
           (await client.customSelect('PRAGMA busy_timeout').getSingle())
@@ -221,7 +221,7 @@ void main() {
               .data
               .values
               .single,
-          23,
+          26,
         );
       },
     );

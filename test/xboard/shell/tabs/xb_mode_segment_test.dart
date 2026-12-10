@@ -1,6 +1,6 @@
-/// W3.4 + W3.5 — XbModeSegment + ModeInfoSheet 单测。
+/// W3.4 + W3.5 — XbModeSegment + ModeInfoDialog 单测。
 ///
-/// 覆盖：仅显示智能/全局（隐藏 direct）/ 当前选中映射 / ⓘ 弹说明 sheet / 游客态 dim。
+/// 覆盖：仅显示智能/全局（隐藏 direct）/ 当前选中映射 / ⓘ 打开居中说明弹窗 / 游客态 dim。
 library;
 
 import 'package:material_ui/material_ui.dart';
@@ -123,14 +123,25 @@ void main() {
     expect(find.textContaining('直连'), findsNothing);
   });
 
-  testWidgets('ⓘ → 弹出模式说明 sheet（含智能/全局解释）', (tester) async {
-    await pumpSegment(tester, mode: Mode.rule, auth: AuthState.authenticated);
-    await tester.tap(find.byIcon(Icons.help_outline));
-    await tester.pumpAndSettle();
-    expect(find.text('代理模式说明'), findsOneWidget);
-    expect(find.textContaining('国内网站与 App 直连'), findsOneWidget);
-    expect(find.textContaining('临时开启'), findsOneWidget);
-  });
+  for (final size in [const Size(390, 844), const Size(1280, 800)]) {
+    testWidgets('模式说明在 $size 居中，关闭后仍是智能模式', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.reset);
+      await pumpSegment(tester, mode: Mode.rule, auth: AuthState.authenticated);
+      await tester.tap(find.byIcon(Icons.help_outline));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(tester.getCenter(find.byType(SingleChildScrollView).last), size.center(Offset.zero));
+      expect(find.text('日常推荐'), findsOneWidget);
+      expect(find.text('客户端接管的流量全部走代理节点。访问国内网站和 App 也会绕路，速度变得很慢。'), findsOneWidget);
+      await tester.tap(find.text('知道了'));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+      final ref = ProviderScope.containerOf(tester.element(find.byType(XbModeSegment)));
+      expect(ref.read(patchClashConfigProvider).mode, Mode.rule);
+    });
+  }
 
   testWidgets('游客态 dim（Opacity 0.5）', (tester) async {
     await pumpSegment(tester, mode: Mode.rule, auth: AuthState.unauthenticated);

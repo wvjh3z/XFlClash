@@ -44,8 +44,17 @@ final noticeReadStoreProvider = Provider<NoticeReadStore>(
 /// is hidden must wait for a visible reader before it sends a request.
 class NoticeReadGate extends ChangeNotifier {
   final _readers = <Object>{};
+  bool _disposed = false;
   void setVisible(Object reader, bool visible) {
+    // The container may be torn down before its last reader unmounts.
+    if (_disposed) return;
     if (visible ? _readers.add(reader) : _readers.remove(reader)) notifyListeners();
+  }
+  @override
+  void dispose() {
+    _disposed = true;
+    _readers.clear();
+    super.dispose();
   }
   bool get visible => _readers.isNotEmpty;
   Future<void> wait(Ref ref) async {

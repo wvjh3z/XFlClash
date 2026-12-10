@@ -61,4 +61,4 @@ final class UserProfileProvider
   }
 }
 
-String _$userProfileHash() => r'62936b771a7657af8925d803b95063d17aa0a42d';
+String _$userProfileHash() => r'55ab747d4dc87f95fee076cfea457807969beaa3';

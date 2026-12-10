@@ -16,7 +16,7 @@ import tempfile
 import zipfile
 
 from sentry_elf import ElfError, inspect_elf
-from sentry_hook_inputs import rust_inputs
+from sentry_hook_inputs import helper_companion, rust_inputs
 from sentry_android_prefab import PrefabError, SENTRY_ANDROID_TARGETS, prefab_candidates
 from sentry_linux_inventory import LinuxInventoryError, collect_linux_inventory
 
@@ -243,7 +243,7 @@ class Preparer:
                 candidates = [self.repo / "libclash/linux/FlClashCore.unstripped"]
                 source = "go"
             elif name == "FlClashHelperService":
-                candidates = list((self.repo / "services/helper/target").glob("*/release/helper"))
+                candidates = [helper_companion(self.repo, 'linux', architecture)]
                 source = "rust_helper"
             elif name == "librust_api.so":
                 candidates = [record["binary"] for record in rust_inputs(self.root, "linux") if record["binary"].name == name]

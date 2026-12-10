@@ -17,6 +17,31 @@ class PipelineError(RuntimeError):
     pass
 
 
+def require_native_content_checks(root):
+    """Opt the two brand hooks out of hooks_runner's same-size/mtime fast path.
+
+    Missing optional stat hints make the pinned runner compare its stored
+    content hashes. Unchanged files still hit the cache; no outputs are removed.
+    """
+    # Runner temp/workspace prefixes can have aliases (e.g. /var on macOS).
+    # Canonicalize only the trusted root; links *inside* the cache cannot
+    # redirect a write to another file or hook slot.
+    cache = Path(root).resolve() / '.dart_tool' / 'hooks_runner'
+    for package in ('setup', 'rust_api'):
+        for record in (cache / package).glob('*/dependencies.dependencies_hash_file.json'):
+            if record.resolve() != record:
+                raise PipelineError('unexpected_native_cache_path')
+            data = json.loads(record.read_text(encoding='utf-8'))
+            changed = False
+            for entry in data['file_system']:
+                if 'size' in entry or 'last_modified' in entry:
+                    entry.pop('size', None)
+                    entry.pop('last_modified', None)
+                    changed = True
+            if changed:
+                write_json(record, data, private=True)
+
+
 def write_json(path, data, *, private=False):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -285,6 +310,7 @@ def main(argv=None):
             native = Path(os.environ.get('FLUTTER_ROOT',''))/'bin/cache/dart-sdk/bin/dart.exe'
             dart = str(native) if os.name == 'nt' and native.is_file() else shutil.which('dart')
             if not dart: raise PipelineError('dart_missing')
+            require_native_content_checks(Path.cwd())
             result = subprocess.run([dart,*package_arguments(c)], env=package_environment(c), check=False)
             if result.returncode == 0 and c['platform'] == 'macos':
                 record_final_macos_inventory(Path.cwd())

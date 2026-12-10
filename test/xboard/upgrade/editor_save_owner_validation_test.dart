@@ -47,13 +47,12 @@ class _HeldCompiles {
 }
 
 void main() {
-  late Directory home;
   setUpAll(() async {
     await initEditorNative();
-    home = Directory.systemTemp.createTempSync('editor-owner-validation-');
+    final home = Directory.systemTemp.createTempSync('editor-owner-validation-');
+    addTearDown(() => home.deleteSync(recursive: true));
     await useAppPaths(home);
   });
-  tearDownAll(() => home.deleteSync(recursive: true));
 
   for (final scenario in ['single-save', 'save-then-back-confirm', 'late-save-new-route']) {
     testWidgets('real rule-provider Editor $scenario', (tester) async {

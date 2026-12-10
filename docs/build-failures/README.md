@@ -7,6 +7,70 @@
 记录区分“失败已确认”“修复待实施”“受控验证通过”“正式构建复验通过”，不能由后续不相关改动或一次本机成功替代。每次修复更新原事件，记录实际提交/工作区状态、正负控、正式入口及未验证边界，不另建重复事件。
 
 
+### v0.9.5 候选 · 节点改版后的截图与编辑器测试
+
+`7b52971a` 的本地品牌套件有 14 张截图不匹配。桌面侧栏及关于页仍以旧底座文字为基线，测试也未注入安装版本，实际渲染为 `内核 —`。两组截图现注入 `PackageInfo` 并在截图前断言 `内核 0.9.5`。节点页按 `2930ac9c` 的横向分组、操作区、专线标记和空态布局逐图对照。仅替换这 14 张图；不带更新开关复跑三个测试文件，18 项通过。
+
+同次运行的编辑器 `setUpAll` 缺少 `librust_api.so`，随后清理未初始化目录又报错。现仅在临时目录创建成功后注册清理。缺库仍应报告初始化失败；保存行为的正控需要与当前 Rust/Dart 桥匹配的 Linux 库。正式入口为 `xboard-ci.yml` 的 `Prepare the Linux editor test library` 和 `Test (xboard + contract)`。
+
+本机复验：不传库时只报初始化失败；用 Rust 1.99.0、当前源码和锁文件编译 Linux 测试库后，`single-save` 通过，SQLite 实际写入 1 行。两个已知上游场景默认跳过。用户目录解包 GTK 开发依赖时，若 `libglib-2.0.so` 的目标只在系统运行库目录，链接器可能退回静态库，直到加载时才报 `undefined symbol: sysprof_clock`。在私有目录补齐对已安装同版共享库的链接并使用 `-Wl,-z,defs` 重新链接即可；不要跳过编辑器初始化。
+
+带该测试库复跑 `test/xboard/`、`test/sdk_contract_test.dart` 与 `test/_fixtures/`：3882 项通过，12 项跳过，0 项失败。
+
+### v0.9.5 候选 · 品牌 B build 46 的三个发行门禁
+
+[Release Package 48337780910](https://github.com/wvjh3z/XFlClash/actions/runs/48337780910) 基线为 `2930ac9c`。Linux ARM64 成功，macOS ARM64 取消；以下是其他五个目标的阻断，非同一编译错误。
+
+- Windows 双架构、macOS AMD64：`require_native_content_checks` 对比真实记录路径和未解析别名的包路径，抛 `unexpected_native_cache_path`。仅规范化受信任的工作根并校验记录的完整路径；根目录别名为正控，槽位或记录重定向至外部为负控。
+- Android：实测移除 `force-version-code-ignoring-abi` 后，应用的 `onVariants` 仍最后写入 `1000038`，旧负控误把成功判成失败。Flutter 3.50.1 的夹具保留该成功对照；同时移除应用策略和 offset 开关才应观察到 `1038`、`2038` 并拒绝。正式生产版本号策略未改。
+- Linux AMD64：已更新的 Jammy 索引引用了返回 404 的 dbus `.deb`。仅下载阶段明确命中 `pool/*.deb` 的 404，才在既有总预算内转到另一签名源重新取索引，最多一次；签名、完整性、Release 索引错误及安装失败仍停止。此修复不保证两个源一定有该包。
+
+本地复核为离线 Python 门禁；真实 Windows/macOS 路径、Android Gradle 输出及 Ubuntu 下载源需用修后提交执行正式 workflow 确认。不能将离线通过视为新版安装包已生成。
+
+[品牌 B build 49](https://github.com/wvjh3z/XFlClash/actions/runs/48385091600) 使用 `7b52971a`：Android 和 Linux 双架构成功，全平台结果仍为失败。Windows 双架构在 `Check brand resource checkout` 各有 91 项通过、1 项失败，期望 LF，实际 YAML 为 CRLF。macOS AMD64 在解析 Swift 包时遇到 Git 克隆 `early EOF` 和 `Could not resolve host: github.com`；macOS ARM64 取消。以上为该次日志结论，截图及编辑器测试修复不处理这些发行失败。
+
+**B49 漏检与修复范围**：Windows 旧夹具直接复制当前 checkout 的模板。在 LF 主机上它只测到了 LF 输入，没有复现 Windows 日志中的 CRLF。macOS 的首个失败步骤为 `Resolve macOS packages with bounded diagnostics`；旧脚本能记录 DNS 故障，却在 resolve 非零退出后立即结束，没有验证“一次断线后恢复”的路径。日志能确认克隆中断、域名解析失败，不能据此判定是 GitHub 还是 runner 的网络故障。修复随本节和回归测试一同提交；B49 运行的 SDK 实际 SHA、Docs 引用未核实。
+
+B49 后续修复：`prepare_release_context.dart` 在改写打包 YAML 前统一 CRLF 为 LF，避免追加 Linux 版本字段时混用换行。真实 CLI 夹具显式输入 CRLF，连续执行 Windows、Linux 两次和 Android，严格核对输出及旧字段清理。本机运行该 Windows 门禁的四份测试共 92 项通过。
+
+`resolve_macos_packages.py` 对 SwiftPM resolve 阶段明确的网络非零退出等待一秒，在原超时预算内沿用原缓存和参数最多重试一次。按每行脱敏诊断累计错误类别，即使完整性、权限或配置错误落在首尾摘要之外，后续网络错误也不会触发重试。等待后仍有预算才记录并发起第二次解析。离线解析器测试 37 项通过，覆盖瞬时恢复、持续失败、长日志混合错误和等待期间预算耗尽。网络持续不可用仍报错；Linux 夹具不替代 Windows 双架构和 macOS 的正式发行复验。 随后[品牌 B build 50](https://github.com/wvjh3z/XFlClash/actions/runs/48446398170) 在 `2d9e0f7e` 上七个目标全部成功，B49 的 Windows 和 macOS 失败步骤已通过正式复验。
+
+### v0.9.5 候选 · 节点原型落地的组件验收
+
+桌面改用固定分组工具栏后，旧模式用例仍要求桌面没有 `XbGroupTabs`。更新的是布局断言；两品牌对 GLOBAL 的可见性、切换和刷新后回退的断言保留。商店节点标签原有用例位于 `test/xboard/widgets/xb_plan_device_help_test.dart`，不要把弹窗源码文件名当作测试入口。桌面行高最初误传给 `Ink.constraints`，静态分析和组件测试编译都报该参数不存在；最小高度应设在外层 `Container`，保留内部墨水反馈。
+
+菜单展开时将窗口加宽到能容纳全部分组，箭头先退出布局，旧实现仍通过其 `BuildContext` 查找 RenderObject，触发 `Cannot get renderObject of inactive element`。修复在打开时取得锚点和浮层的 RenderBox，重排时检查是否仍附着；锚点退出后只关闭当前菜单。
+
+在指定 Linux 测试机使用 `tool/flutter_check.py --no-pub`，节点、分组、商店、版本与首页／我的相关套件最终 157 项通过。正负控覆盖含／不含「专线」的节点、能放下／需滚动的分组菜单、窗口缩放、菜单末项选择及双端固定操作。组件结果不替代发行包和真机验收。
+
+后续复核另复现两种「组正确、选中胶囊不在视口」：菜单重选当前组不触发控制器索引变化；桌面工具栏变窄也不触发选组通知。前者显式定位，后者仅在可用宽度变化后按新布局定位。不要对所有滚动度量通知无条件定位，否则手动横滚会被拉回。两条复现纳入 `xb_group_tabs_test.dart`，同时断言不重复发出选组回调；同批扩充至 159 项通过。
+
+### v0.9.5 候选 · 客服绑定与安装器守卫
+
+**晚绑定与品牌符号收集复验：**Windows 首次 Rust 绑定隐藏 HWND 是上游行为；品牌等待页先通过 runner 显窗后，需要等待原绑定完成，再检查是否仍在等待以及窗口是否可见。旧品牌适配在受控晚绑定后 40 秒内无 Rust show，修订后只恢复一次；不改上游 Win32 绑定。三个品牌启动入口用例 3/3（Flutter 替身，非 Win32 实窗）。Helper 符号收集从实际平台/架构的 setup_build_cache 成功记录定位私有输出，验证大小、SHA-256 及既有 PE/PDB 或 ELF 匹配；没有历史记录时才使用 Cargo 目标目录惯例。默认/自定义路径与篡改负控包含在 Linux 机符号套件 35 通过、1 跳过中。
+
+升级冒烟夹具改用无参生产 `main()` 和 Profile 显式 `tun.dns-mode: disabled`，自有 fake 补齐 SDK 服务接口；integration_test 目标分析无编译错误，未执行真实安装/连通冒烟。托盘品牌回调夹具改为发送新 TrayHost 的 itemSelected，模式测试显式隔离 Core 插件，两个文件合计 110/110。旧 macOS `autoSetSystemDns` 的移除与 `native` 默认合成已对照上游 v0.9.5，本项目不额外迁移或覆写用户 Profile；上游行为变化继续列为旧用户升级边界。
+
+**提交 `5b81d4e3` 的发行入口初次复核（以下是修前结果）：**品牌模块回归不执行发布工作流的全部准备步骤。指定 Linux 机、Flutter 3.50.1 上另查出三个阻断：
+
+- 工作流无条件以 `--align-package-name` 调 `tool/prepare_release_context.dart`。候选相对旧品牌删除了根 `distribute_options.yaml`；用临时合成品牌输入跑实际 Dart CLI 返回 1，仅补入旧品牌的两行模板后同一命令返回 0。已有 CLI 测试自行创建模板，不能证明干净 checkout 含它。
+- `plugins/setup/setup_hooks` 的锁校验通过，`dart test` 49 通过、1 失败。`cargo_target_test.dart` 的临时工程没有品牌 `RustBuilder` 必读的 `tool/native_toolchain.json`。这是必经测试夹具阻断，不是已证实的真实 Helper 编译失败。
+- `tool/test/native_hook_environment_test.py` 在正式仓库命令下运行了 10 个测试方法，含子场景共 17 次失败。至少两条独立链：目标 Flutter 的过滤结果仍含测试注入的 `RUSTUP_TOOLCHAIN`；路径映射探测直接运行 `rustc -vV`，在错误父工具链下失败。符号缓存的 invalidation 断言也失败，不能把每条都归为同一根因或仅删除旧断言。修复验收须原样重跑正式测试入口，覆盖错误工具链、符号变更、无变化二次执行三个方向。
+
+另在有目标 Flutter 和固定 distributor 源码/已准备依赖图的隔离环境复跑双品牌桌面注入与 Windows 运行库契约 19 项通过。以上只证明相应准备入口；未运行正式发行矩阵，未提交修复。
+
+品牌模块首次整跑：SDK 非集成测试 746/746；客户端 3845 通过、10 跳过、31 失败。失败并非全是像素变化。隔离目录缺 sibling Docs，补入候选机器资料；迁移旧启动顺序、SQLite schema 23 和 Windows 默认字体的过时预期。保留启动锁先于数据初始化、真实 worker 的 busy timeout/rollback journal、品牌雅黑字体及缩放断言。公告读取门控在容器先销毁、页面随后退出时仍会通知监听器；现结束门控生命周期并忽略迟到读者通知。复跑截图套件不再报此异常，但仍有 19 个像素差异与 2 个可读性断言失败。SQLite 并行复跑另出现一次临时 `libsqlite3.so` 解析失败，单独实跑 15/15；不能将单跑成功当作并发失败已关闭。初次排查未更新基准 PNG。随后在固定旧品牌环境做三方对照，修正遮罩及说明胶囊对比度；19 张图逐组获批后按摘要复制。完整品牌回归 3876 通过、10 跳过、0 失败，未构建成品。
+
+**工作区修订与原入口复验：**恢复 `distribute_options.yaml`，CLI 测试改为拷贝仓库模板再连续切换 Windows/Linux/Android，5/5。Helper 夹具补入实际工具链清单；Helper 和 rust_api 的路径映射探测用 `rustup run <固定版本> rustc`，不再听任父进程选择。setup_hooks 锁校验与 50/50 测试通过。Flutter 3.50.1 既转发 `CARGO_*` / `RUSTUP_*`，又按大小与 mtime 对缓存走快路径。两个正式打包入口在启动编译前，只对本项目 setup/rust_api 的外层缓存记录移除可选 stat 提示，保留原哈希和编译产物。原生 hook 测试 10/10：真实 runner 对同 stat 改写的原始记录负控漏检，应用正式准备逻辑后正确失效，恢复后再次执行不重建；错误父工具链及错误版本负控保留。全部为准备/回归测试，不等于正式包或符号上传成功。
+
+Flutter 3.50.1 的首次候选生成在 sibling SDK 的 `flutter pub get --enforce-lockfile` 返回 65，尚未进入客户端 codegen。原 SDK `2cb06d2` 的锁是旧工具链产物，新环境需要改变 6 个依赖；这与 #200/#201 引用缺 API 的旧 SDK 不是同一错误。SDK 的升级锁须在隔离分支用目标工具链生成，再按原命令强制复验；正式发行仍需能取到对应的固定 SDK 提交。不能以取消 CI 的 `--enforce-lockfile` 替代修复。
+
+隔离分支重生成 SDK 锁后，两仓强制锁校验和 codegen 均通过。生成成功并未发现 `_PatchClashConfig.value` 的重复定义或品牌请求页的旧构造参数；目标 Dart 分析另行发现并修订。客服会话夹具此前仍模拟旧 `window` 通道，真实驱动已改走 FRB，五个复用窗口用例因此报 bridge 未初始化。改在 RustLibApi 边界验证原窗口句柄及等待语义后，相关六文件 244 项通过、1 项按 define 跳过。未重新打包或实机验证全部平台。
+
+FRB 2.13.0 的 Linux `cargo expand` 展开 `std::pin::pin!` 后产生 `super let mut pinned`，生成器的 syn 解析在此报 `unexpected token, expected ';'`，不是客服 API 声明有语法错误。指定 Linux 机使用锁定生成器、Android NDK 28.2 的 clang/ar、NDK sysroot 及目标头文件运行 Android target 的展开，成功生成同一公开 API；不手改生成物。实际 Linux 桌面源码与新绑定组合 `cargo check --locked` 通过，Xvfb 下生产 GTK 聚焦实现覆盖有效、无效、已销毁句柄。Windows/macOS 原生仍待验。
+
+Windows 安装器源码夹具首次因仍查找 v0.9.3 C++ `ProxyPluginClearStaleProxy()` 失败。v0.9.5 runner 在创建窗口前调用 `flclash_clear_stale_proxy`，端口监听查询改在 Rust；夹具改检查 runner 错误退出及真实 Rust 逻辑的正负控。安装/用户数据两组源码检查在 Linux 7 项通过；Windows Rust 原生探针未执行，未正式打包。
+
 ### v0.9.3 · 启动页与跨会话清理验收
 
 接缝守卫夹具复核：旧锚点测试把 `lib/main.dart:33` 当正控，在当前源码实际命中 44/93/106，CLI 正确返回漂移；旧白名单负控会改写已登记的 `lib/common/constant.dart`，无法证明未登记路径被阻断。两组测试改为稳定的临时源码和已提交基线的临时 Git 库，不依赖调用者 checkout。指定 Linux 机构建环境运行两个测试文件 9/9 通过，覆盖 0/1/2 退出码；真实品牌树仍分别跑正式两项守卫。模块 CI 已增加同一夹具入口，未触发远端 Actions。

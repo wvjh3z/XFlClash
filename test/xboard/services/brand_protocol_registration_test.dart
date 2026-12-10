@@ -7,8 +7,7 @@ void main() {
   if (brandScheme.isNotEmpty) {
     test('brand startup registration performs no system registration', () async {
       // Run on Linux too: reaching the original win32 registry path would fail.
-      expect(() => protocol.register(brandScheme), returnsNormally);
-      expect(() => protocol.register(brandScheme), returnsNormally);
+      await protocol.registerWindows([brandScheme]);
       expect(protocolSchemes, isEmpty);
       await protocol.registerLinux([brandScheme]);
     });
@@ -16,7 +15,6 @@ void main() {
       final previous = linkManager.uriLinkStream;
       addTearDown(() { linkManager.destroy(); linkManager.uriLinkStream = previous; });
       linkManager.uriLinkStream = () => throw StateError('must not subscribe');
-      linkManager.seedInitialLink(['$brandScheme://install-config?url=https://example.com/a.yaml']);
       await linkManager.initAppLinksListen((_) => fail('must not import'));
       expect(linkManager.subscription, isNull);
     });

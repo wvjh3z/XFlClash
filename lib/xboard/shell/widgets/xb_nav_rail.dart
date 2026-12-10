@@ -21,6 +21,7 @@ import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/util/app_version.dart';
+import 'package:fl_clash/xboard/widgets/xb_base_version_label.dart';
 import 'package:fl_clash/xboard/util/format.dart';
 
 import 'xb_bottom_bar.dart' show XbBottomBar, XbBottomBarItem;
@@ -420,7 +421,7 @@ class _RailVersion extends StatelessWidget {
     return Column(
       children: [
         Text(
-          myClientVersionLabel(),
+          xbDisplayVersionLabel(),
           textAlign: TextAlign.center,
           style: TextStyle(
             fontSize: 11,
@@ -430,9 +431,7 @@ class _RailVersion extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 2),
-        Text(
-          '内核 FlClash 0.9.3',
-          textAlign: TextAlign.center,
+        XbBaseVersionLabel(
           style: TextStyle(fontSize: 10, color: scheme.onSurfaceVariant),
         ),
       ],

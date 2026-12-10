@@ -1,5 +1,6 @@
 import 'package:fl_clash/xboard/config/xb_mode_policy.dart';
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -90,6 +91,13 @@ class _PatchClashConfig extends _$PatchClashConfig
   // Brand policy applies before listeners/Core see direct, including update().
   @override
   set value(PatchClashConfig next) {
+    if (!isUsableMixedPort(next.mixedPort)) {
+      commonPrint.log(
+        'mixed-port ${next.mixedPort} refused, kept ${state.mixedPort}',
+        logLevel: LogLevel.warning,
+      );
+      next = next.copyWith(mixedPort: state.mixedPort);
+    }
     super.value = xbNormalizeModeConfig(next);
   }
 }

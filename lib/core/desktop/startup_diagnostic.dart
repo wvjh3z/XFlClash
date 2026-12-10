@@ -23,7 +23,6 @@ enum CoreStartupReason {
   sessionMismatch,
   exitedBeforeHandshake,
   handshakeTimeout,
-  connectionTimeoutDuringLaunch,
   ipcHandshakeFailed,
   peerPidMismatch,
   unexpected,
@@ -73,7 +72,6 @@ final class CoreStartupAttempt {
     _point?.call(ColdStartPoint.coreStart);
   }
   final void Function(ColdStartPoint)? _point;
-  bool connectionTimedOutDuringLaunch = false;
   final _clock = Stopwatch()..start();
   var stage = CoreStartupStage.bindIpc;
   CoreProcessOwner? _owner;
@@ -136,9 +134,7 @@ final class CoreStartupAttempt {
           when _exitCode != null && _peerSeenMs == null =>
         CoreStartupReason.exitedBeforeHandshake,
       (CoreStartupStage.handshake, TimeoutException()) =>
-        connectionTimedOutDuringLaunch
-            ? CoreStartupReason.connectionTimeoutDuringLaunch
-            : CoreStartupReason.handshakeTimeout,
+        CoreStartupReason.handshakeTimeout,
       (CoreStartupStage.handshake, _) => CoreStartupReason.ipcHandshakeFailed,
       _ => CoreStartupReason.unexpected,
     };

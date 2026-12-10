@@ -2,6 +2,7 @@
 """Offline ELF fixtures only: never compile the client, Go core or Rust plugin."""
 
 import json
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -233,6 +234,19 @@ class GenerationTests(unittest.TestCase):
         source.unlink()
         with self.assertRaisesRegex(PreparationError,'required_native_dwarf_unavailable'):
             Preparer(self.build,'linux','objcopy').linux(self.linux_arch,'release')
+        # The build can store its symbols outside the default target tree.
+        relocated = self.repo / 'custom-target' / source.relative_to(self.repo/'services/helper/target')
+        relocated.parent.mkdir(parents=True)
+        shutil.copyfile(self.elf, relocated)
+        goarch = 'amd64' if self.linux_arch == 'x64' else 'arm64'
+        record = self.repo / f'.dart_tool/setup_build_cache/v1/linux-{goarch}-helper-release.json'
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({'schema': 1, 'outputs': [{
+            'path': relocated.relative_to(self.repo).as_posix(),
+            'size': relocated.stat().st_size,
+            'sha256': hashlib.sha256(relocated.read_bytes()).hexdigest(),
+        }]}))
+        Preparer(self.build,'linux','objcopy').linux(self.linux_arch,'release')
 
     def linux_handler_fixture(self):
         native = self.linux_fixture()

@@ -1,7 +1,3 @@
-/// C-分支桌面节点 master-detail 布局几何测试。
-///
-/// 宽窗口（1280×800）下断言 NodesTab 走 master-detail：左侧出现「线路分组」分组栏，
-/// 右侧节点以双列网格并排（同一分组两节点 dy 相近、dx 不同，左节点在分组栏右侧）。
 library;
 
 import 'package:material_ui/material_ui.dart';
@@ -22,27 +18,26 @@ class _FakeAuth extends AuthStateNotifier {
 }
 
 ProxiesTabState _twoNodeTab() => const ProxiesTabState(
-      groups: [
-        Group(
-          type: GroupType.Selector,
-          name: '香港',
-          now: '港A',
-          all: [
-            Proxy(name: '港A', type: 'ss'),
-            Proxy(name: '港B', type: 'vmess'),
-          ],
-        ),
-        Group(
-          type: GroupType.Selector,
-          name: '日本',
-          now: '日A',
-          all: [Proxy(name: '日A', type: 'ss')],
-        ),
+  groups: [
+    Group(
+      type: GroupType.Selector,
+      name: '香港',
+      now: '港A',
+      all: [
+        Proxy(name: '港A', type: 'ss'),
+        Proxy(name: '港B', type: 'vmess'),
       ],
-      currentGroupName: '香港',
-      proxyCardType: ProxyCardType.standard,
-
-    );
+    ),
+    Group(
+      type: GroupType.Selector,
+      name: '日本',
+      now: '日A',
+      all: [Proxy(name: '日A', type: 'ss')],
+    ),
+  ],
+  currentGroupName: '香港',
+  proxyCardType: ProxyCardType.standard,
+);
 
 Future<void> pumpDesktopNodes(WidgetTester tester) async {
   await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -58,8 +53,10 @@ Future<void> pumpDesktopNodes(WidgetTester tester) async {
     overrides.add(proxyNameProvider(g.name).overrideWithValue(null));
     for (final p in g.all) {
       overrides.add(
-        delayProvider(proxyName: p.name, testUrl: g.testUrl)
-            .overrideWithValue(48),
+        delayProvider(
+          proxyName: p.name,
+          testUrl: g.testUrl,
+        ).overrideWithValue(48),
       );
     }
   }
@@ -73,29 +70,54 @@ Future<void> pumpDesktopNodes(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('桌面：master-detail 左分组栏 + 右双列节点网格', (tester) async {
-    await pumpDesktopNodes(tester);
+  testWidgets(
+    '桌面：固定标题分组与独立操作 + 双列节点网格',
+    (tester) async {
+      await pumpDesktopNodes(tester);
 
-    // 左侧分组栏标志「线路分组」（仅 master-detail 出现）。
-    expect(find.text('线路分组'), findsOneWidget);
-    final mobile = ThemeData().platform == TargetPlatform.android;
-    for (final count in ['2', '1']) {
-      expect(find.text(count), mobile ? findsOneWidget : findsNothing);
-    }
+      expect(find.text('节点列表'), findsOneWidget);
+      expect(find.text('线路分组'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('nodes-action-capsule')),
+        findsOneWidget,
+      );
+      expect(find.text('测延迟'), findsOneWidget);
+      expect(find.text('刷新节点'), findsOneWidget);
 
-    // 选中「香港」组的两节点都在，双列并排。
-    final aRect = tester.getRect(find.text('港A', findRichText: true));
-    final bRect = tester.getRect(find.text('港B', findRichText: true));
-    expect(find.text('12 ms'), findsNWidgets(2));
-    expect(find.text('48 ms'), findsNothing);
-    expect((aRect.top - bRect.top).abs(), lessThan(20),
-        reason: '两节点应在同一行（双列网格）');
-    expect(aRect.center.dx, lessThan(bRect.center.dx),
-        reason: '港A 应在港B 左侧（双列）');
+      // 选中「香港」组的两节点都在，双列并排。
+      final aRect = tester.getRect(find.text('港A', findRichText: true));
+      final bRect = tester.getRect(find.text('港B', findRichText: true));
+      expect(find.text('12 ms'), findsNWidgets(2));
+      expect(find.text('48 ms'), findsNothing);
+      expect(
+        (aRect.top - bRect.top).abs(),
+        lessThan(20),
+        reason: '两节点应在同一行（双列网格）',
+      );
+      expect(
+        aRect.center.dx,
+        lessThan(bRect.center.dx),
+        reason: '港A 应在港B 左侧（双列）',
+      );
 
-    // 节点网格在分组栏右侧。
-    final railRight = tester.getTopRight(find.text('线路分组')).dx;
-    expect(aRect.left, greaterThan(railRight), reason: '节点应在左侧分组栏右侧');
-  }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.macOS,
-      TargetPlatform.linux, TargetPlatform.android}));
+      final strip = tester.getRect(find.text('香港', findRichText: true).first);
+      final actions = tester.getRect(
+        find.byKey(const ValueKey('nodes-action-capsule')),
+      );
+      expect(strip.center.dy, closeTo(actions.center.dy, 2));
+      expect(strip.right, lessThan(actions.left));
+      expect(strip.bottom, lessThan(aRect.top));
+      await tester.binding.setSurfaceSize(const Size(620, 600));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getCenter(find.text('港A', findRichText: true)).dy,
+        closeTo(tester.getCenter(find.text('港B', findRichText: true)).dy, 2),
+      );
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+      TargetPlatform.linux,
+    }),
+  );
 }

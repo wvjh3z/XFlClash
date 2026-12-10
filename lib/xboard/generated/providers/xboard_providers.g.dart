@@ -694,7 +694,7 @@ final class SubscriptionServiceProvider
 }
 
 String _$subscriptionServiceHash() =>
-    r'098640aafbfc2d2394395ffff14368b208bcf7a3';
+    r'649cc08df525ae0f4f7e1e49b167a1bcc389b547';
 
 /// 可用更新信息（冷启动自动检查/手动检查后写入）。null = 无更新/未检查。
 ///
@@ -738,7 +738,7 @@ final class AvailableUpdateProvider
   }
 }
 
-String _$availableUpdateHash() => r'9c10d56a468f19582066e4ff4b26a082a4de7d19';
+String _$availableUpdateHash() => r'c613b6b34a3bb721f70824de043dbd7664fc2c5c';
 
 /// 可用更新信息（冷启动自动检查/手动检查后写入）。null = 无更新/未检查。
 ///

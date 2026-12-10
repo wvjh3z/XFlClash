@@ -112,12 +112,12 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          expect(find.byType(XbGroupTabs), desktop ? findsNothing : findsOneWidget);
-          expect(tester.widget<XbGroupDelayAction>(find.byType(XbGroupDelayAction)).compact, !desktop);
-          expect(tester.widget<XbNodeGroup>(find.byType(XbNodeGroup)).showDelayAction, desktop);
+          expect(find.byType(XbGroupTabs), findsOneWidget);
+          expect(tester.widget<XbGroupDelayAction>(find.byType(XbGroupDelayAction)).compact, isTrue);
+          expect(tester.widget<XbNodeGroup>(find.byType(XbNodeGroup)).showDelayAction, isFalse);
           final capsule = find.byKey(const ValueKey('nodes-action-capsule'));
-          expect(capsule, desktop ? findsNothing : findsOneWidget);
-          if (!desktop) {
+          expect(capsule, findsOneWidget);
+          {
             expect(tester.getSize(capsule), const Size(157, 44));
             expect(tester.getSize(find.byKey(const ValueKey('nodes-action-capsule-face'))), const Size(157, 36));
             final delaySurface = find.byKey(const ValueKey('node-delay-press-surface'));
@@ -208,8 +208,8 @@ void main() {
           if (desktop) {
             tester.view.physicalSize = const Size(440, 900);
             await tester.pumpAndSettle();
-            expect(find.byType(XbGroupTabs), findsNothing,
-              reason: 'Desktop narrow windows retain their existing group strip');
+            expect(find.byType(XbGroupTabs), findsOneWidget,
+              reason: 'Desktop narrow windows keep the shared group selector');
           }
           container.read(mode.notifier).state = Mode.direct;
           await tester.pumpAndSettle();

@@ -22,6 +22,7 @@ class XbGroupTabs extends StatelessWidget {
     this.targetNonce = 0,
     this.header,
     this.headerBuilder,
+    this.toolbarBuilder,
   });
 
   final List<XbGroupSummary> groups;
@@ -32,6 +33,7 @@ class XbGroupTabs extends StatelessWidget {
   final int targetNonce;
   final Widget? header;
   final Widget Function(BuildContext, XbGroupSummary)? headerBuilder;
+  final Widget Function(BuildContext, XbGroupSummary, Widget)? toolbarBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -74,6 +76,7 @@ class XbGroupTabs extends StatelessWidget {
         targetNonce: targetNonce,
         header: header,
         headerBuilder: headerBuilder,
+        toolbarBuilder: toolbarBuilder,
       ),
     );
   }
@@ -89,6 +92,7 @@ class _GroupPager extends StatefulWidget {
     required this.targetNonce,
     required this.header,
     required this.headerBuilder,
+    required this.toolbarBuilder,
   });
 
   final List<XbGroupSummary> groups;
@@ -98,6 +102,7 @@ class _GroupPager extends StatefulWidget {
   final int targetNonce;
   final Widget? header;
   final Widget Function(BuildContext, XbGroupSummary)? headerBuilder;
+  final Widget Function(BuildContext, XbGroupSummary, Widget)? toolbarBuilder;
 
   @override
   State<_GroupPager> createState() => _GroupPagerState();
@@ -191,6 +196,13 @@ class _GroupPagerState extends State<_GroupPager>
     super.dispose();
   }
 
+  Widget _strip({bool toolbar = false}) => _GroupStrip(
+    controller: _controller,
+    names: [for (final group in widget.groups) group.name],
+    toolbar: toolbar,
+    menuOpen: _menuOpen,
+  );
+
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
     valueListenable: _menuOpen,
@@ -213,21 +225,31 @@ class _GroupPagerState extends State<_GroupPager>
             key: const ValueKey('brand-group-pager'),
             child: Column(
               children: [
-                if (widget.headerBuilder != null)
+                if (widget.toolbarBuilder != null)
+                  AnimatedBuilder(
+                    animation: _controller,
+                    child: _strip(toolbar: true),
+                    builder: (context, strip) => widget.toolbarBuilder!(
+                      context,
+                      widget.groups[_controller.index],
+                      strip!,
+                    ),
+                  )
+                else if (widget.headerBuilder != null)
                   AnimatedBuilder(
                     animation: _controller,
                     builder: (context, _) => widget.headerBuilder!(
-                      context, widget.groups[_controller.index],
+                      context,
+                      widget.groups[_controller.index],
                     ),
                   )
-                else if (widget.header != null) widget.header!,
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: _GroupStrip(
-                    controller: _controller,
-                    names: [for (final group in widget.groups) group.name],
+                else if (widget.header != null)
+                  widget.header!,
+                if (widget.toolbarBuilder == null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: _strip(),
                   ),
-                ),
                 Expanded(
                   child: prism.TabBarView(
                     controller: _controller,
@@ -354,7 +376,14 @@ class _OwnedTabController extends prism.TabController {
 /// Label-only adaptation of the upstream GroupTabs strip. All menu rendering,
 /// opening/return springs, selection checkmarks and press tracking are Prism's.
 class _GroupStrip extends StatefulWidget {
-  const _GroupStrip({required this.controller, required this.names});
+  const _GroupStrip({
+    required this.controller,
+    required this.names,
+    required this.toolbar,
+    required this.menuOpen,
+  });
+  final bool toolbar;
+  final ValueNotifier<bool> menuOpen;
   final prism.TabController controller;
   final List<String> names;
 
@@ -368,6 +397,7 @@ class _GroupStripState extends State<_GroupStrip> {
   final _fade = ValueNotifier(0.0);
   late final _selected = ValueNotifier(widget.controller.index);
   _GroupExtents? _extents;
+  double? _toolbarWidth;
 
   @override
   void initState() {
@@ -427,7 +457,7 @@ class _GroupStripState extends State<_GroupStrip> {
   bool _metrics(ScrollMetrics metrics) {
     _fade.value = (metrics.extentAfter / 24).clamp(0.0, 1.0);
     final more = metrics.maxScrollExtent > 0;
-    if (_hasMore.value != more) {
+    if (!widget.toolbar && _hasMore.value != more) {
       _hasMore.value = more;
       WidgetsBinding.instance.addPostFrameCallback((_) => _reveal(jump: true));
     }
@@ -440,6 +470,92 @@ class _GroupStripState extends State<_GroupStrip> {
     if (!mounted || index < 0 || index >= widget.names.length) return;
     widget.controller.animateTo(index);
   }
+
+  Future<void> _openDesktopMenu(BuildContext anchor) async {
+    final navigator = Navigator.of(anchor);
+    final box = anchor.findRenderObject() as RenderBox;
+    final overlay = navigator.overlay!.context.findRenderObject() as RenderBox;
+    final index = await material.showGeneralDialog<int>(
+      context: anchor,
+      useRootNavigator: false,
+      barrierDismissible: true,
+      barrierLabel: '收起全部分组',
+      barrierColor: const Color(0x00000000),
+      transitionDuration: const Duration(milliseconds: 120),
+      pageBuilder: (context, _, _) => LayoutBuilder(
+        builder: (context, bounds) {
+          if (!box.attached || !overlay.attached) {
+            // A resize can retire the arrow while keeping the pager alive.
+            final route = ModalRoute.of(context);
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (navigator.mounted && route?.isCurrent == true) {
+                navigator.pop();
+              }
+            });
+            return const SizedBox.shrink();
+          }
+          final corner = box.localToGlobal(
+            box.size.bottomRight(Offset.zero),
+            ancestor: overlay,
+          );
+          final width = math.min(220.0, bounds.maxWidth);
+          final right = (bounds.maxWidth - corner.dx).clamp(
+            0.0,
+            bounds.maxWidth - width,
+          );
+          final available = math.max(0.0, bounds.maxHeight - corner.dy);
+          return Stack(
+            children: [
+              Positioned(
+                right: right,
+                top: corner.dy,
+                width: width,
+                child: _DesktopGroupMenu(
+                  names: widget.names,
+                  selected: widget.controller.index,
+                  availableHeight: available,
+                  onSelect: (i) => navigator.pop(i),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (!mounted || index == null) return;
+    if (index == widget.controller.index) {
+      // Re-selecting does not notify the tab controller.
+      _reveal();
+    } else {
+      _select(index);
+    }
+  }
+
+  Widget _desktopMoreButton() => Builder(
+    builder: (anchor) {
+      final colors = material.Theme.of(context).colorScheme;
+      return ValueListenableBuilder<bool>(
+        valueListenable: widget.menuOpen,
+        builder: (_, open, _) => material.Material(
+          color: colors.surfaceBright,
+          shape: material.CircleBorder(
+            side: material.BorderSide(color: colors.outlineVariant),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: material.IconButton(
+            constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+            padding: EdgeInsets.zero,
+            tooltip: open ? '收起全部分组' : '展开全部分组',
+            onPressed: () => _openDesktopMenu(anchor),
+            icon: RotatedBox(
+              quarterTurns: open ? 2 : 0,
+              child: const GlyphIcon(AppGlyphs.chevronDown, size: 15),
+            ),
+          ),
+        ),
+      );
+    },
+  );
 
   Widget _moreButton() => prism.TonalButtonTheme(
     size: prism.TonalButtonSize.section,
@@ -482,6 +598,46 @@ class _GroupStripState extends State<_GroupStrip> {
           builder: (context, selected, _) {
             final on = selected == index;
             final colors = prism.Theme.of(context).colorScheme;
+            if (widget.toolbar) {
+              return material.Material(
+                color: colors.surfaceBright,
+                shape: material.StadiumBorder(
+                  side: material.BorderSide(
+                    color: on ? colors.primary : colors.outlineVariant,
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: material.Ink(
+                  decoration: on
+                      ? BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: [
+                              Color.alphaBlend(
+                                const Color(0x24ffffff),
+                                colors.primary,
+                              ),
+                              colors.primary,
+                            ],
+                          ),
+                        )
+                      : null,
+                  child: material.InkWell(
+                    onTap: () => _select(index),
+                    child: Center(
+                      child: prism.EmojiText(
+                        widget.names[index],
+                        maxLines: 1,
+                        style: prism.AppTextStyle.subheadline
+                            .of(context, emphasized: true)
+                            .copyWith(
+                              color: on ? colors.onPrimary : colors.onSurface,
+                            ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
             return prism.Card(
               isSelected: on,
               fillsSelection: true,
@@ -513,6 +669,32 @@ class _GroupStripState extends State<_GroupStrip> {
       widget.names,
       _extents,
     );
+    if (widget.toolbar) {
+      return LayoutBuilder(
+        builder: (context, bounds) {
+          final more = extents.total + 32 > bounds.maxWidth;
+          if (_toolbarWidth != bounds.maxWidth) {
+            _toolbarWidth = bounds.maxWidth;
+            WidgetsBinding.instance.addPostFrameCallback((_) => _reveal(jump: true));
+          }
+          return SizedBox(
+            height: 36,
+            child: Row(
+              children: [
+                Expanded(
+                  child: ScrollConfiguration(
+                    behavior: ScrollConfiguration.of(context)
+                        .copyWith(scrollbars: false),
+                    child: _strip(extents, more),
+                  ),
+                ),
+                if (more) _desktopMoreButton(),
+              ],
+            ),
+          );
+        },
+      );
+    }
     return SizedBox(
       height: prism.TonalButtonSize.section.button,
       child: ValueListenableBuilder<bool>(
@@ -555,6 +737,85 @@ class _GroupStripState extends State<_GroupStrip> {
                 child: button,
               ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Desktop only: the list stops at its last row or the window bottom.
+class _DesktopGroupMenu extends StatefulWidget {
+  const _DesktopGroupMenu({
+    required this.names,
+    required this.selected,
+    required this.availableHeight,
+    required this.onSelect,
+  });
+  final List<String> names;
+  final int selected;
+  final double availableHeight;
+  final ValueChanged<int> onSelect;
+
+  @override
+  State<_DesktopGroupMenu> createState() => _DesktopGroupMenuState();
+}
+
+class _DesktopGroupMenuState extends State<_DesktopGroupMenu> {
+  late final _scroll = ScrollController(initialScrollOffset: _initialOffset());
+
+  double _initialOffset() {
+    final maximum = math.max(0.0, widget.names.length * _rowHeight + 8 - widget.availableHeight);
+    final center = 4 + (widget.selected + .5) * _rowHeight;
+    return (center - widget.availableHeight / 2).clamp(0.0, maximum);
+  }
+
+  double get _rowHeight =>
+      math.max(36.0, MediaQuery.textScalerOf(context).scale(20) + 12);
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = material.Theme.of(context).colorScheme;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: widget.availableHeight),
+      child: material.Material(
+        key: const ValueKey('desktop-group-menu'),
+        color: colors.surfaceBright,
+        borderRadius: prism.AppRadius.md,
+        clipBehavior: Clip.antiAlias,
+        elevation: 4,
+        child: ListView.builder(
+          controller: _scroll,
+          shrinkWrap: true,
+          itemExtent: _rowHeight,
+          padding: const EdgeInsets.all(4),
+          itemCount: widget.names.length,
+          itemBuilder: (_, i) {
+            final selected = i == widget.selected;
+            return material.ListTile(
+              minTileHeight: _rowHeight,
+              dense: true,
+              selected: selected,
+              selectedColor: colors.brightness == Brightness.dark
+                  ? colors.onSurface
+                  : null,
+              selectedTileColor: colors.primary.withValues(alpha: .07),
+              title: prism.EmojiText(
+                widget.names[i],
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: selected
+                  ? material.Icon(material.Icons.check, size: 16, color: colors.primary)
+                  : null,
+              onTap: () => widget.onSelect(i),
+            );
+          },
         ),
       ),
     );

@@ -52,7 +52,9 @@ void main(List<String> args) {
     stderr.writeln('unfixed toolchain rejected');
     exit(91);
   }
-  if (args[2] == 'rustc') {
+  if (args[2] == 'rustc' && args.contains('--print')) {
+    stdout.writeln(control.parent.path);
+  } else if (args[2] == 'rustc') {
     stdout.writeln(
       'rustc ${config['wrongVersion'] == true ? '0.0.0' : pin} (fixture)',
     );

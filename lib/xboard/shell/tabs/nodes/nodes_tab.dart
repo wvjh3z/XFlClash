@@ -11,7 +11,6 @@ import 'dart:async';
 import '../../../providers/subscription_sync_status.dart';
 import '../../../providers/xboard_connectivity_provider.dart';
 
-import 'package:fl_clash/xboard/widgets/xb_emoji_text.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -32,14 +31,11 @@ import '../../../../ui/icons/icons.dart'
     show AppGlyphs, Glyph, GlyphIcon, GlyphPolyline, GlyphRole, GlyphVertex;
 import '../../adapters/xb_nodes_adapter.dart';
 import '../../adapters/xb_group_tabs.dart';
-import '../../widgets/xb_content_header.dart';
 import '../../widgets/xb_responsive.dart';
 import '../../widgets/xb_tab_refresh_indicator.dart';
 import 'xb_node_group.dart';
 import 'xb_group_delay_action.dart';
 import 'xb_node_capsule_action.dart';
-
-/// 节点页 master-detail：可用宽 ≥ [XbBreakpoints.desktop] 才双栏（策略见 xb_responsive）。
 
 /// 节点 Tab。
 class NodesTab extends ConsumerStatefulWidget {
@@ -452,345 +448,97 @@ class _NodesTabState extends ConsumerState<NodesTab>
       orElse: () => preferred,
     );
 
-    // 顶部分组 tab：窄窗口横向；宽窗口 master-detail（左竖排分组栏 + 右双列节点网格，C-分支）。
+    // Preserve home-to-node navigation after switching groups.
     final scrollNode =
         (_pendingScrollNode != null &&
             current.nodes.any((n) => n.name == _pendingScrollNode))
         ? _pendingScrollNode
         : null;
-    final header = _NodesHeader(
-      onRefresh: _refreshNodes,
-      refreshing: _refreshing,
-      cooldownSec: cooldownSeconds,
-    );
     final revision = ref.read(authStateProvider.notifier).sessionRevision;
-
-    final nativeMobileGroups = Theme.of(context).platform == TargetPlatform.android;
+    final android = Theme.of(context).platform == TargetPlatform.android;
     return LayoutBuilder(
-      builder: (context, constraints) {
-        final masterDetail = xbIsDesktopWidth(constraints.maxWidth);
-        if (masterDetail) {
-          // 标题栏与下方内容区用同一 maxW（同居中限宽）→ 顶部「刷新节点」与分组头「测延迟」
-          // 右缘严格对齐（修宽窗口下 md 限 1000 居中、而标题栏全宽导致的错位）。
-          final maxW = xbContentMaxWidth(constraints.maxWidth);
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // 桌面固定标题栏（原型 .chd）：标题「选择线路」+ 右侧刷新，带底部分隔线。
-              XbContentHeader(
-                title: '选择线路',
-                maxContentWidth: maxW,
-                trailing: _NodesRefreshAction(
-                  onRefresh: _refreshNodes,
-                  refreshing: _refreshing,
-                  cooldownSec: cooldownSeconds,
-                ),
-              ),
-              Expanded(
-                // 原型 .md：max-width 1000 居中，rail 与节点网格之间 20px 留白（无分隔线）。
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: maxW),
-                    child: Padding(
-                      // 横向 28 与固定标题栏 XbContentHeader（padding 28）对齐 → 顶部「刷新节点」
-                      // 与分组头「测延迟」右缘对齐、rail 左缘与标题对齐（原型屏2）。
-                      padding: const EdgeInsets.symmetric(horizontal: 28),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _GroupRail(
-                            groups: groups,
-                            selected: current.name,
-                            onSelect: (name) =>
-                                setState(() => _selectedGroup = name),
-                          ),
-                          const SizedBox(width: 20),
-                          Expanded(
-                            child: XbTabRefreshIndicator(
-                              onRefresh: _refreshNodes,
-                              child: XbNodeGroup(
-                                key: ValueKey(current.name),
-                                group: current,
-                                columns: 2,
-                                scrollToNode: scrollNode,
-                                scrollNonce: _handledNonce,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          );
-        }
-        // Android采用原版分组交互；桌面窄窗口仍保留现有横向品牌标签。
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (!nativeMobileGroups) header,
-            if (!nativeMobileGroups)
-              _GroupTabBar(
-                groups: groups,
-                selected: current.name,
-                onSelect: (name) => setState(() => _selectedGroup = name),
-              ),
-            Expanded(
-              child: nativeMobileGroups ? XbGroupTabs(
-                key: ValueKey((revision, view.isGlobal)),
-                groups: groups,
-                selected: current.name,
-                targetNonce: _handledNonce,
-                headerBuilder: (context, group) => _NodesHeader(
+      builder: (context, bounds) {
+        final desktop = !android;
+        // With the rail removed, two 240px cards also fit beside a desktop sidebar.
+        const twoCardsWidth = 20 * 2 + 240 * 2 + 9;
+        final gridFits = desktop
+            ? bounds.maxWidth >= twoCardsWidth
+            : xbIsDesktopWidth(bounds.maxWidth);
+        final columns = gridFits ? 2 : 1;
+        final singleToolbar = desktop && bounds.maxWidth >= 380;
+        final pager = XbGroupTabs(
+          key: ValueKey((revision, view.isGlobal)),
+          groups: groups,
+          selected: current.name,
+          targetNonce: _handledNonce,
+          toolbarBuilder: singleToolbar
+              ? (context, group, strip) => _NodesHeader(
                   onRefresh: _refreshNodes,
                   refreshing: _refreshing,
                   cooldownSec: cooldownSeconds,
                   group: group,
-                ),
-                onSelected: (name) {
-                  if (!mounted ||
-                      ref.read(authStateProvider) != AuthState.authenticated ||
-                      ref.read(authStateProvider.notifier).sessionRevision != revision) {
-                    return;
-                  }
-                  setState(() => _selectedGroup = name);
-                },
-                groupBuilder: (context, group) => PageStorage(
-                  bucket: _groupScrollStorage,
-                  child: KeyedSubtree(
-                    key: PageStorageKey((revision, group.name)),
+                  strip: strip,
+                )
+              : null,
+          headerBuilder: (context, group) => _NodesHeader(
+            onRefresh: _refreshNodes,
+            refreshing: _refreshing,
+            cooldownSec: cooldownSeconds,
+            group: group,
+          ),
+          onSelected: (name) {
+            if (!mounted ||
+                ref.read(authStateProvider) != AuthState.authenticated ||
+                ref.read(authStateProvider.notifier).sessionRevision !=
+                    revision) {
+              return;
+            }
+            setState(() => _selectedGroup = name);
+          },
+          groupBuilder: (context, group) => PageStorage(
+            bucket: _groupScrollStorage,
+            child: KeyedSubtree(
+              key: PageStorageKey((revision, group.name)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (desktop)
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(20, 10, 20, 6),
+                      child: Text(
+                        '节点列表',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  Expanded(
                     child: XbTabRefreshIndicator(
                       onRefresh: _refreshNodes,
                       child: XbNodeGroup(
                         key: ValueKey(group.name),
                         group: group,
+                        columns: group.kind == XbGroupKind.relay ? 1 : columns,
                         showDelayAction: false,
-                        scrollToNode: group.name == current.name ? scrollNode : null,
+                        scrollToNode: group.name == current.name
+                            ? scrollNode
+                            : null,
                         scrollNonce: _handledNonce,
                       ),
                     ),
                   ),
-                ),
-              ) : XbTabRefreshIndicator(
-                onRefresh: _refreshNodes,
-                child: XbNodeGroup(
-                  key: ValueKey(current.name),
-                  group: current,
-                  scrollToNode: scrollNode,
-                  scrollNonce: _handledNonce,
-                ),
+                ],
               ),
             ),
-          ],
+          ),
+        );
+        return Center(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: xbContentMaxWidth(bounds.maxWidth),
+            ),
+            child: pager,
+          ),
         );
       },
-    );
-  }
-}
-
-/// 桌面 master-detail 左侧分组栏（原型屏2 `.md-rail`）：「线路分组」小标题 + 竖排分组 pill。
-class _GroupRail extends StatelessWidget {
-  const _GroupRail({
-    required this.groups,
-    required this.selected,
-    required this.onSelect,
-  });
-
-  final List<XbGroupSummary> groups;
-  final String selected;
-  final ValueChanged<String> onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return SizedBox(
-      width: 160,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(0, 2, 0, 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
-              child: Text(
-                '线路分组',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 1,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-            _GroupTabBar(
-              groups: groups,
-              selected: selected,
-              onSelect: onSelect,
-              axis: Axis.vertical,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// 桌面原有分组样式：宽窗口竖排，窄窗口横向chips。Android另用原版交互适配器。
-class _GroupTabBar extends StatelessWidget {
-  const _GroupTabBar({
-    required this.groups,
-    required this.selected,
-    required this.onSelect,
-    this.axis = Axis.horizontal,
-  });
-
-  final List<XbGroupSummary> groups;
-  final String selected;
-  final ValueChanged<String> onSelect;
-
-  /// 桌面窄窗口横向chips（默认），master-detail左栏竖向列表。
-  final Axis axis;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = XbTokens.of(context);
-    final scheme = Theme.of(context).colorScheme;
-    if (axis == Axis.vertical) {
-      // 桌面左栏：竖向全宽 pill 列表。
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final g in groups) ...[
-            _chip(context, t, scheme, g, g.name == selected),
-            const SizedBox(height: 6),
-          ],
-        ],
-      );
-    }
-    // 桌面窄窗口保留原横向标签，不接入移动端的新菜单。
-    return SizedBox(
-      height: 42,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
-        itemCount: groups.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (context, i) {
-          final g = groups[i];
-          return _chip(context, t, scheme, g, g.name == selected);
-        },
-      ),
-    );
-  }
-
-  /// 单个分组 chip（横/竖通用；竖向左对齐全宽，横向居中自适应）。
-  Widget _chip(
-    BuildContext context,
-    XbTokens t,
-    ColorScheme scheme,
-    XbGroupSummary g,
-    bool on,
-  ) {
-    final vertical = axis == Axis.vertical;
-    return GestureDetector(
-      onTap: () => onSelect(g.name),
-      child: Container(
-        alignment: vertical ? Alignment.centerLeft : Alignment.center,
-        padding: vertical
-            ? const EdgeInsets.symmetric(horizontal: 14, vertical: 12)
-            : const EdgeInsets.symmetric(horizontal: 15),
-        decoration: BoxDecoration(
-          gradient: on
-              ? LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    Color.alphaBlend(
-                      Colors.white.withValues(alpha: 0.12),
-                      scheme.primary,
-                    ),
-                    scheme.primary,
-                  ],
-                )
-              : null,
-          // 未选：白卡底 + 细描边（清晰是可点 chip，深色下也跳出来）；选中：品牌渐变。
-          color: on ? null : t.card,
-          border: on ? null : Border.all(color: t.line, width: 1.4),
-          borderRadius: BorderRadius.circular(vertical ? 16 : 30),
-          boxShadow: on
-              ? [
-                  BoxShadow(
-                    color: scheme.primary.withValues(alpha: 0.45),
-                    blurRadius: 16,
-                    offset: const Offset(0, 6),
-                    spreadRadius: -6,
-                  ),
-                ]
-              : null,
-        ),
-        // 桌面分组名独占可用宽度；Android 宽布局沿用已有数量徽标。
-        child: vertical
-            ? Row(
-                children: [
-                  Expanded(
-                    child: XbEmojiText(
-                      g.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: on ? Colors.white : t.on,
-                      ),
-                    ),
-                  ),
-                  if (Theme.of(context).platform == TargetPlatform.android) ...[
-                    const SizedBox(width: 8),
-                    _CountBadge(count: g.nodes.length, selected: on),
-                  ],
-                ],
-              )
-            : XbEmojiText(
-                g.name,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
-                  color: on ? Colors.white : t.on,
-                ),
-              ),
-      ),
-    );
-  }
-}
-
-/// 分组栏节点数徽标（原型 `.vtab .cnt`）：选中态白色半透明底，未选 sfc 底。
-class _CountBadge extends StatelessWidget {
-  const _CountBadge({required this.count, required this.selected});
-
-  final int count;
-  final bool selected;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = XbTokens.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
-      decoration: BoxDecoration(
-        color: selected ? Colors.white.withValues(alpha: 0.22) : t.sfc,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Text(
-        '$count',
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-          color: selected ? Colors.white : t.onv,
-          fontFeatures: const [FontFeature.tabularFigures()],
-        ),
-      ),
     );
   }
 }
@@ -802,19 +550,20 @@ class _NodesHeader extends StatelessWidget {
     this.refreshing = false,
     this.cooldownSec = 0,
     this.group,
+    this.strip,
   });
 
   final VoidCallback? onRefresh;
   final bool refreshing;
   final int cooldownSec;
   final XbGroupSummary? group;
+  final Widget? strip;
 
   @override
   Widget build(BuildContext context) {
     final t = XbTokens.of(context);
     final group = this.group;
     final onRefresh = this.onRefresh;
-    final mobileHeader = group != null || onRefresh == null;
     final title = Text(
       '选择线路',
       style: TextStyle(
@@ -825,49 +574,67 @@ class _NodesHeader extends StatelessWidget {
       ),
     );
 
-    return ConstrainedBox(
-      constraints: BoxConstraints(minHeight: mobileHeader ? 58 : 0),
+    return Container(
+      constraints: const BoxConstraints(minHeight: 58),
+      decoration: strip == null
+          ? null
+          : BoxDecoration(
+              color: t.card,
+              border: Border(bottom: BorderSide(color: t.hair)),
+            ),
       child: Padding(
-        padding: mobileHeader
-            ? const EdgeInsets.symmetric(horizontal: 20)
-            : const EdgeInsets.fromLTRB(16, 8, 8, 2),
+        padding: const EdgeInsets.symmetric(horizontal: 20),
         child: Row(
           children: [
-            if (mobileHeader)
-              Expanded(child: title)
-            else ...[
+            if (strip != null) ...[
               title,
-              const Spacer(),
-            ],
-            if (group != null && onRefresh != null) ...[
+              const SizedBox(width: 8),
+              Expanded(child: strip!),
+            ] else
+              Expanded(child: title),
+            if (group != null &&
+                group.nodes.isNotEmpty &&
+                onRefresh != null) ...[
               const SizedBox(width: 8),
               Stack(
                 key: const ValueKey('nodes-action-capsule'),
                 alignment: Alignment.center,
                 children: [
-                  Positioned(left: 0, right: 0, child: Container(
-                    key: const ValueKey('nodes-action-capsule-face'),
-                    height: 36,
-                    decoration: BoxDecoration(color: t.card, borderRadius: AppRadius.xl),
-                  )),
-                  Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      XbGroupDelayAction(group: group, compact: true),
-                      SizedBox(
-                        key: const ValueKey('nodes-action-divider'),
-                        width: 1,
-                        height: 16,
-                        child: ColoredBox(color: t.line),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    child: Container(
+                      key: const ValueKey('nodes-action-capsule-face'),
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: t.card,
+                        borderRadius: AppRadius.xl,
+                        border: strip == null
+                            ? null
+                            : Border.all(color: t.line),
                       ),
-                      _NodesRefreshAction(
-                        onRefresh: onRefresh,
-                        refreshing: refreshing,
-                        cooldownSec: cooldownSec,
-                        compact: true,
-                      ),
-                    ],
-                  )),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        XbGroupDelayAction(group: group, compact: true),
+                        SizedBox(
+                          key: const ValueKey('nodes-action-divider'),
+                          width: 1,
+                          height: 16,
+                          child: ColoredBox(color: t.line),
+                        ),
+                        _NodesRefreshAction(
+                          onRefresh: onRefresh,
+                          refreshing: refreshing,
+                          cooldownSec: cooldownSec,
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ] else if (onRefresh != null)
@@ -884,69 +651,36 @@ class _NodesHeader extends StatelessWidget {
 }
 
 /// 「刷新节点」操作按钮（移动端标题行 / 桌面 .chd 标题栏共用）。
-/// 刷新中独立转圈禁用，冷却仍可点；移动胶囊仅在读屏和提示中提供冷却秒数。
+/// 刷新中独立转圈禁用，冷却仍可点；倒计时替换图标并保留操作名。
 class _NodesRefreshAction extends StatelessWidget {
   const _NodesRefreshAction({
     required this.onRefresh,
     this.refreshing = false,
     this.cooldownSec = 0,
-    this.compact = false,
   });
 
   final VoidCallback onRefresh;
   final bool refreshing;
   final int cooldownSec;
-  final bool compact;
-
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final coolingDown = cooldownSec > 0;
-    const idle = '刷新节点';
-    const busy = '刷新中…';
-    final String label;
-    if (refreshing) {
-      label = busy;
-    } else if (coolingDown) {
-      label = '$idle ${cooldownSec}s';
-    } else {
-      label = idle;
-    }
-    if (compact) {
-      return XbNodeCapsuleAction(
-        surfaceKey: const ValueKey('node-refresh-press-surface'),
-        glyph: AppGlyphs.refresh,
-        iconSize: 19,
-        label: idle,
-        description: label,
-        onTap: refreshing ? null : onRefresh,
-        busy: refreshing,
-        cooling: !refreshing && coolingDown,
-        countdownSeconds: !refreshing && coolingDown ? cooldownSec : null,
-      );
-    }
-    return TextButton.icon(
-      // 真正刷新中才禁用（null）；冷却中保持可点 → 触发 _refreshNodes 内的冷却 toast。
-      onPressed: refreshing ? null : onRefresh,
-      icon: refreshing
-          ? const XbSpinner(color: XbTokens.warn, size: 16, stroke: 2)
-          : Icon(
-              Icons.refresh,
-              size: 16,
-              color: coolingDown
-                  ? scheme.onSurfaceVariant.withValues(alpha: 0.5)
-                  : scheme.primary,
-            ),
-      label: Text(refreshing ? idle : label, semanticsLabel: label),
-      style: TextButton.styleFrom(
-        foregroundColor: coolingDown
-            ? scheme.onSurfaceVariant.withValues(alpha: 0.5)
-            : scheme.primary,
-        // 与分组头「测延迟」按钮同款紧凑内距 → 两者文字右缘严格对齐。
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        minimumSize: Size.zero,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
+    final cooling = !refreshing && cooldownSec > 0;
+    return XbNodeCapsuleAction(
+      surfaceKey: const ValueKey('node-refresh-press-surface'),
+      glyph: AppGlyphs.refresh,
+      iconSize: 19,
+      label: refreshing && Theme.of(context).platform != TargetPlatform.android
+          ? '刷新中'
+          : '刷新节点',
+      description: refreshing
+          ? '刷新中…'
+          : cooling
+          ? '刷新节点 ${cooldownSec}s'
+          : '刷新节点',
+      onTap: refreshing ? null : onRefresh,
+      busy: refreshing,
+      cooling: cooling,
+      countdownSeconds: cooling ? cooldownSec : null,
     );
   }
 }
