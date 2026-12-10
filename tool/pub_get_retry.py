@@ -23,6 +23,7 @@ import time
 from owned_process_cleanup import CleanupError, cleanup_owned_group, safe_cleanup
 
 PERMANENT = {
+    'artifact_integrity': r'checksum failed|checksum verification failed|signature verification failed|\bEINTEGRITY\b',
     'go_integrity': r'checksum mismatch|SECURITY ERROR|verifying module.*sum mismatch',
     'go_configuration': r'unknown revision|invalid version|requires go >=|updates to go\.mod needed|module declares its path as',
     'dependency_resolution': r'version solving failed|version solver failed|could not resolve packages|requires (?:the )?(?:dart |flutter )?sdk version|sdk version constraint|doesn.t support null safety',
@@ -32,6 +33,7 @@ PERMANENT = {
     'local_storage': r'no space left on device|disk full|read.only file system|access is denied',
 }
 NETWORK = {
+    'rate_limit': r'\b429\s+Too Many Requests\b|HTTP response code:\s*429\b',
     'go_http_unavailable': r'(?:reading|read) [^\r\n]+: (?:429|500|502|503|504) (?:Too Many Requests|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)',
     'http2_stream': r'stream error: stream ID \d+; (?:INTERNAL_ERROR|REFUSED_STREAM); received from peer',
     'dns': r'could not resolve host|failed host lookup|temporary failure in name resolution|\benotfound\b|\beai_again\b',
@@ -359,6 +361,23 @@ def execute(command, cwd, environment, *, attempts=3, attempt_timeout=300,
         'schema_version': 1, 'outcome': outcome, 'exit_code': max(1, min(255, exit_code)) if exit_code else 0, 'attempt_limit': attempts,
         'attempt_timeout_seconds': attempt_timeout, 'total_timeout_seconds': total_timeout,
         'elapsed_seconds': round(time.monotonic() - start, 3), 'attempts': records}
+
+
+def execute_cancellable(command, cwd, environment, **options):
+    """CLI-owned fetch: forward cancellation to the process group and stop retries."""
+    received = 0
+    def cancel(signum, _frame):
+        nonlocal received
+        received = signum
+    previous = {sig: signal.signal(sig, cancel) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        result = execute(command, cwd, environment, cancelled=lambda: received, **options)
+        if received:
+            raise SystemExit(128 + received)
+        return result
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def write_report(path, report):

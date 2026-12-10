@@ -283,9 +283,12 @@ class _HomeTabState extends ConsumerState<HomeTab> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // 固定标题栏（原型 .chd）：标题「首页」+ 右侧更新胶囊，底部分隔线。
-        const XbContentHeader(
+        XbContentHeader(
           title: '首页',
-          trailing: _HomeUpdatePill(large: true),
+          trailing: _HomeUpdatePill(
+            large: true,
+            noticeInset: ((availWidth - 56 - xbContentMaxWidth(availWidth)) / 2).clamp(0.0, double.infinity),
+          ),
         ),
         Expanded(
           child: SingleChildScrollView(
@@ -436,7 +439,7 @@ class _HomeHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       constraints: const BoxConstraints(minHeight: 58),
-      padding: const EdgeInsets.symmetric(horizontal: 2),
+      padding: const EdgeInsetsDirectional.only(start: 2),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
@@ -474,19 +477,23 @@ class _HomeHeader extends StatelessWidget {
 /// 「有新版本」绿色胶囊（点击弹更新弹窗）。无更新时不占位。
 /// 桌面 [large]=true：字号 13 + 更大内距（PC 空间充裕，提示更醒目，原型 .update-pill）。
 class _HomeUpdatePill extends StatelessWidget {
-  const _HomeUpdatePill({this.large = false});
+  const _HomeUpdatePill({this.large = false, this.noticeInset = 0});
 
   final bool large;
+  final double noticeInset;
 
   @override
   Widget build(BuildContext context) {
     return Consumer(
       builder: (ctx, r, _) {
         final update = r.watch(availableUpdateProvider);
-        if (update == null) return XbNoticePill(large: large);
+        if (update == null) {
+          return Padding(padding: EdgeInsetsDirectional.only(end: noticeInset), child: XbNoticePill(large: large));
+        }
         return GestureDetector(
           onTap: () => showXbUpdateDialog(ctx, update),
           child: Container(
+            margin: EdgeInsetsDirectional.only(end: large ? 0 : 2),
             padding: large
                 ? const EdgeInsets.symmetric(horizontal: 16, vertical: 7)
                 : const EdgeInsets.symmetric(horizontal: 10, vertical: 4),

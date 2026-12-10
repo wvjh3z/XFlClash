@@ -178,6 +178,10 @@ jobs:
       contents: write # 既有草稿 Release 上传。
     env:
       BUILD_NUMBER: ${{ needs.setup.outputs.build_number }}
+      # Retry registry fetches, not npm lifecycle scripts or packaging jobs.
+      npm_config_fetch_retries: '3'
+      npm_config_fetch_retry_mintimeout: '3000'
+      npm_config_fetch_retry_maxtimeout: '15000'
       FLAVOR: ${{ needs.setup.outputs.flavor }}
       BUILD_SOURCE_SHA: ${{ needs.setup.outputs.source_sha }}
       SENTRY_MACOS_DIAGNOSTICS_DIR: ${{ matrix.platform == 'macos' && 'build/sentry-diagnostics/macos' || '' }}
@@ -352,8 +356,11 @@ jobs:
         if: matrix.platform == 'windows' && matrix.arch == 'arm64'
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri https://win.rustup.rs/aarch64 -OutFile "$env:RUNNER_TEMP/rustup-init.exe"
-          & "$env:RUNNER_TEMP/rustup-init.exe" -y --default-toolchain 1.99.0 --profile minimal
+          curl.exe --fail --location --proto '=https' --proto-redir '=https' --retry 2 --retry-max-time 120 --max-time 60 --output "$env:RUNNER_TEMP/rustup-init.exe" https://win.rustup.rs/aarch64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Install native rustup, then let the shared bounded fetch install
+          # the pinned toolchain/targets once under the verified ARM64 host.
+          & "$env:RUNNER_TEMP/rustup-init.exe" -y --no-modify-path --default-host aarch64-pc-windows-msvc --default-toolchain none --profile minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Content $env:GITHUB_PATH "$env:USERPROFILE/.cargo/bin"
 
@@ -369,7 +376,9 @@ jobs:
         if: matrix.platform == 'android'
         env:
           SELECTED_NDK: ${{ steps.android_ndk.outputs.ndk-path }}
-        run: python tool/android_ndk_environment.py --path "$SELECTED_NDK" --github-env
+        run: |
+          python tool/android_ndk_environment.py --path "$SELECTED_NDK" --github-env
+          echo "GRADLE_USER_HOME=$RUNNER_TEMP/xflclash-android-gradle" >> "$GITHUB_ENV"
 
       # gomobile uses clang --target; Go's ARM32 flag probe can miss Build ID.
       - name: Check Android Go symbol link contract
@@ -388,12 +397,17 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          if ! command -v unzip >/dev/null; then
-            choco install unzip --version=6.0.0.20250209 --yes --no-progress --source=https://community.chocolatey.org/api/v2/
-          fi
-          command -v unzip
           probe=$(mktemp -d)
           trap 'rm -rf "$probe"' EXIT
+          if ! command -v unzip >/dev/null; then
+            package="$probe/unzip.6.0.0.20250209.nupkg"
+            curl --fail --location --proto '=https' --proto-redir '=https' --retry 2 --retry-max-time 120 --max-time 60 \
+              --output "$package" https://community.chocolatey.org/api/v2/package/unzip/6.0.0.20250209
+            echo "80ac4cc5534f1cc1f6c3b4831acfb91dea8594b30c55085185f969066e97631b  $package" | sha256sum --check
+            package_dir=$(cygpath -aw "$probe")
+            choco install unzip --version=6.0.0.20250209 --yes --no-progress --source="$package_dir"
+          fi
+          command -v unzip
           (
             cd "$probe"
             mkdir -p flutter/bin
@@ -568,7 +582,7 @@ jobs:
         if: matrix.platform == 'macos'
         run: |
           set -euo pipefail
-          flutter precache --macos
+          python tool/sdk_download.py --precache-macos
           python tool/test/macos_package_resolution_test.py
           python tool/resolve_macos_packages.py --project-root . --report build/sentry-package-resolution.json --cleanup-stale-prefetch --resolve-timeout 600 --scm-provider system --sample-on-timeout
 

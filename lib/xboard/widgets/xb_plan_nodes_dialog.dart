@@ -104,6 +104,9 @@ class _LoadingRow extends StatelessWidget {
   );
 }
 
+const _rowGap = 8.0;
+const _badgeOverhang = _rowGap - 1;
+
 class _NodeList extends StatelessWidget {
   const _NodeList({required this.nodes});
   final List<PlanNodeItem> nodes;
@@ -126,21 +129,13 @@ class _NodeList extends StatelessWidget {
             locale: Localizations.maybeLocaleOf(context),
           );
           var rowHeight = 47.0;
-          var topPadding = 4.0;
-          var gap = 14.0;
           var textInset = 13.0;
           try {
             if (nodes.any((node) => node.officialOnly)) {
-              final overhang =
-                  (XbOfficialBadge.measureHeight(painter, context) / 2)
-                      .ceilToDouble();
-              // The badge straddles the border. Keep clear of both the
-              // preceding card and the centered name inside this card.
-              gap = math.max(gap, overhang + 2);
-              textInset = math.max(textInset, overhang + 2);
-              if (nodes.first.officialOnly) {
-                topPadding = math.max(topPadding, overhang - gap / 2);
-              }
+              // Keep the gap fixed; at large font sizes the extra badge
+              // height belongs inside the card, above the centered name.
+              final badgeHeight = XbOfficialBadge.measureHeight(painter, context);
+              textInset = math.max(textInset, (badgeHeight - _badgeOverhang).ceilToDouble());
             }
             for (final node in nodes) {
               painter.text = XbEmojiText.span(node.name, style);
@@ -158,10 +153,10 @@ class _NodeList extends StatelessWidget {
             primary: false,
             shrinkWrap: true,
             itemCount: nodes.length,
-            itemExtent: rowHeight + gap,
-            padding: EdgeInsets.only(top: topPadding, bottom: 4),
+            itemExtent: rowHeight + _rowGap,
+            padding: const EdgeInsets.symmetric(vertical: _rowGap / 2),
             itemBuilder: (_, index) =>
-                _NodeRow(node: nodes[index], style: style, gap: gap),
+                _NodeRow(node: nodes[index], style: style),
           );
         },
       ),
@@ -170,8 +165,7 @@ class _NodeList extends StatelessWidget {
 }
 
 class _NodeRow extends StatelessWidget {
-  const _NodeRow({required this.node, required this.style, required this.gap});
-  final double gap;
+  const _NodeRow({required this.node, required this.style});
   final TextStyle style;
   final PlanNodeItem node;
 
@@ -179,7 +173,7 @@ class _NodeRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = XbTokens.of(context);
     return Padding(
-      padding: EdgeInsets.symmetric(vertical: gap / 2),
+      padding: const EdgeInsets.symmetric(vertical: _rowGap / 2),
       child: Stack(
         fit: StackFit.expand,
         clipBehavior: Clip.none,
@@ -198,15 +192,12 @@ class _NodeRow extends StatelessWidget {
             const Positioned(
               left: 0,
               right: 9,
-              top: 0,
-              child: FractionalTranslation(
-                translation: Offset(0, -.5),
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: XbOfficialBadge(),
-                  ),
+              top: -_badgeOverhang,
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: XbOfficialBadge(),
                 ),
               ),
             ),

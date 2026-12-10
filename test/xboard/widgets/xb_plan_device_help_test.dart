@@ -106,7 +106,7 @@ void main() {
     final long = t.getRect(row(longName));
     expect(long.height, greaterThan(47));
     expect(short.height, long.height);
-    expect(long.top - short.bottom, closeTo(14, .01));
+    expect(long.top - short.bottom, closeTo(8, .01));
     final title = find.text('示例 · 节点列表（包含 32 个节点）');
     final action = find.text('我知道了');
     final headerRect = t.getRect(title);
@@ -127,7 +127,7 @@ void main() {
     addTearDown(t.view.reset);
     final nodes = <PlanNodeItem>[
       (name: '香港', officialOnly: true),
-      for (var i = 0; i < 24; i++) (name: '节点 $i', officialOnly: false),
+      for (var i = 0; i < 24; i++) (name: '节点 $i', officialOnly: i == 0),
     ];
     await t.pumpWidget(MaterialApp(
       builder: (context, child) => MediaQuery(
@@ -141,11 +141,17 @@ void main() {
     ));
     await t.pumpAndSettle();
     final viewport = t.getRect(find.byType(ListView));
-    final badge = t.getRect(find.ancestor(of: find.text('VIP'), matching: find.byType(Container)).first);
+    final badge = t.getRect(find.ancestor(of: find.text('VIP').first, matching: find.byType(Container)).first);
     final firstName = find.byWidgetPredicate((w) => w is XbEmojiText && w.text == '香港');
     final card = t.getRect(find.ancestor(of: firstName, matching: find.byType(Container)).first);
     expect(badge.top, greaterThanOrEqualTo(viewport.top - .01));
-    expect(badge.center.dy, closeTo(card.top, .01));
+    expect(badge.top, closeTo(card.top - 7, .01));
+    final nextName = find.byWidgetPredicate((w) => w is XbEmojiText && w.text == '节点 0');
+    final nextCard = t.getRect(find.ancestor(of: nextName, matching: find.byType(Container)).first);
+    final nextBadge = t.getRect(find.ancestor(of: find.text('VIP').at(1), matching: find.byType(Container)).first);
+    expect(nextCard.top - card.bottom, closeTo(8, .01));
+    expect(nextBadge.top - card.bottom, closeTo(1, .01));
+    expect(nextBadge.bottom, lessThanOrEqualTo(t.getRect(nextName).top));
     expect(badge.left, greaterThanOrEqualTo(card.left - .01));
     expect(badge.right, closeTo(card.right - 9, .01));
     expect(badge.bottom, lessThanOrEqualTo(t.getRect(firstName).top));

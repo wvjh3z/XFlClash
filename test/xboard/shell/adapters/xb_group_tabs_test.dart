@@ -42,13 +42,13 @@ Future<Fixture> pumpGroups(
   bool outsideAction = false,
   bool trailing = false,
   bool desktop = false,
-  XbGroupPolicy policy = XbGroupPolicy.normal,
+  XbGroupPolicy? policy,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = Size(width, 800);
   addTearDown(tester.view.reset);
   final fixture = Fixture(count);
-  if (policy != XbGroupPolicy.normal) {
+  if (policy != null) {
     fixture.groups.insert(0, group('🖐️ 手动选择'));
     if (policy == XbGroupPolicy.global) fixture.groups.insert(0, group('GLOBAL'));
   }
@@ -72,7 +72,7 @@ Future<Fixture> pumpGroups(
             if (!fixture.visible) return const Text('owner removed');
             final content = XbGroupTabs(
               groups: fixture.groups,
-              policy: policy,
+              policy: policy ?? XbGroupPolicy.rule,
               selected: fixture.selection ?? fixture.groups.first.name,
               targetNonce: fixture.targetNonce,
               headerBuilder: trailing

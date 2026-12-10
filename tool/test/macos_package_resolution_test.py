@@ -237,6 +237,11 @@ class PackageResolutionTests(unittest.TestCase):
         for messages, recovered, budget, expected in (
             (["fatal: early EOF", "Could not resolve host: github.com"], True, 60, ["resolve", "resolve", "list"]),
             (["fatal: early EOF"], False, 60, ["resolve", "resolve"]),
+            (["fatal: unable to access '[url]': The requested URL returned error: 429"], True, 60,
+             ["resolve", "resolve", "list"]),
+            (["error: badResponseStatusCode(429)"], False, 60, ["resolve", "resolve"]),
+            (["HTTP 429", "fatal: unable to access '[url]': The requested URL returned error: 403"],
+             True, 60, ["resolve"]),
             (["fatal: early EOF"], True, 1, ["resolve"]),
             (["fatal: early EOF"], True, 2, ["resolve"]),
             (["connection reset", "checksum mismatch"], True, 60, ["resolve"]),

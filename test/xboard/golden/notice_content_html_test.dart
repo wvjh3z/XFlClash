@@ -15,6 +15,7 @@ import 'dart:async';
 import 'golden_environment.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'shell_fixture.dart';
+import 'package:fl_clash/xboard/shell/tabs/home/xb_line_card.dart';
 import 'package:fl_clash/enum/enum.dart' show CoreStatus;
 import 'package:fl_clash/xboard/shell/tabs/home/home_tab.dart';
 
@@ -154,6 +155,18 @@ void main() {
     });
   });
 
+  for (final width in [390.0, 1920.0]) {
+    testWidgets('查看公告贴齐首页卡片右缘 $width', (t) async {
+      final mobile = width < 600;
+      await pumpShell(t, core: CoreStatus.connected, mobile: mobile, size: Size(width, 844),
+          noticeFeed: _state(hasUnread: false));
+      final line = find.byType(XbLineCard);
+      final card = mobile ? line : find.ancestor(of: line, matching: find.byWidgetPredicate(
+        (w) => w is Container && w.decoration is BoxDecoration)).first;
+      expect(t.getTopRight(find.text('查看公告')).dx, closeTo(t.getTopRight(card).dx, 1));
+    });
+  }
+
   group('公告弹窗（showXbNoticeSheet，注入假数据）', () {
     Future<void> pumpSheet(WidgetTester t, Brightness brightness) async {
       if (brightness == Brightness.light) {
@@ -187,6 +200,9 @@ void main() {
       expect(t.takeException(), isNull);
       // 标题 + 富文本被解析渲染（关键文本作为可见文字出现）。
       expect(find.text('公告列表'), findsOneWidget);
+      expect(find.text('6月28日发布'), findsOneWidget);
+      expect(find.text('6月20日发布'), findsOneWidget);
+      expect(find.textContaining('活动详情'), findsNothing);
       await expectXbGolden(t, find.byType(MaterialApp), 'goldens/notice_sheet_light.png');
     });
 

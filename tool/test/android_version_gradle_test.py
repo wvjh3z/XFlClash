@@ -3,13 +3,14 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import tempfile
 import unittest
 import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tool'))
 from prepare_test_gradle import prepare
+sys.path.insert(0, str(Path(__file__).parent))
+from agp_fixture_runner import run_agp_fixture
 
 
 class GradlePolicyTest(unittest.TestCase):
@@ -86,43 +87,42 @@ tasks.register("checkVersionPolicy") { doLast {
                            f'-Psplit-per-abi={str(split).lower()}',
                            '-Ptarget-platform=' + ('android-arm,android-arm64' if split else 'android-arm64'),
                            ':app:checkVersionPolicy']
-                r = subprocess.run(command, capture_output=True, text=True, timeout=300)
-                log = r.stdout + r.stderr
-                print(f'Flutter policy split={split} build={build} disable_offset={disable_offset} exit={r.returncode}', flush=True)
+                code, log = run_agp_fixture(command, project, timeout=300)
+                print(f'Flutter policy split={split} build={build} disable_offset={disable_offset} exit={code}', flush=True)
                 for line in log.splitlines():
                     if 'OBSERVED_VERSION:' in line or 'WRONG_VERSION:' in line:
                         print(line, flush=True)
-                return r, log
+                return code, log
             for split in [False, True]:
-                r, log = run(policy, split, 38)
-                self.assertEqual(r.returncode, 0, log)
+                exit_code, log = run(policy, split, 38)
+                self.assertEqual(exit_code, 0, log)
                 self.assertIn('VERSION_POLICY_OK', log)
                 for brand in ['brand_a', 'brand_b']:
                     self.assertIn(f'OBSERVED_VERSION: {brand}Release: 1000038', log)
             # Flutter 3.50 registers its ABI callback before the app policy.
-            r, log = run(policy, True, 38, disable_offset=False)
-            self.assertEqual(r.returncode, 0, log)
+            exit_code, log = run(policy, True, 38, disable_offset=False)
+            self.assertEqual(exit_code, 0, log)
             self.assertIn('VERSION_POLICY_OK', log)
             # Without either guard, observe Flutter's actual per-ABI offsets.
-            r, log = run('', True, 38, disable_offset=False)
-            self.assertNotEqual(r.returncode, 0, log)
+            exit_code, log = run('', True, 38, disable_offset=False)
+            self.assertNotEqual(exit_code, 0, log)
             self.assertIn('WRONG_VERSION', log)
             for brand in ['brand_a', 'brand_b']:
                 for code in (1038, 2038):
                     self.assertIn(f'OBSERVED_VERSION: {brand}Release: {code}', log)
             # Removing our migration policy must fail even with the Flutter switch.
-            r, log = run('', True, 38)
-            self.assertNotEqual(r.returncode, 0, log)
+            exit_code, log = run('', True, 38)
+            self.assertNotEqual(exit_code, 0, log)
             self.assertIn('WRONG_VERSION', log)
             for build in [0, 2099000001]:
-                r, log = run(policy, False, build)
-                self.assertNotEqual(r.returncode, 0, log)
+                exit_code, log = run(policy, False, build)
+                self.assertNotEqual(exit_code, 0, log)
                 if build == 0:
                     self.assertRegex(log, 'should be a positive integer|exceeds the Android installer')
                 else:
                     self.assertIn('exceeds the Android installer', log)
-            r, log = run(policy, True, 2099000000)
-            self.assertEqual(r.returncode, 0, log)
+            exit_code, log = run(policy, True, 2099000000)
+            self.assertEqual(exit_code, 0, log)
 
 
 if __name__ == '__main__':

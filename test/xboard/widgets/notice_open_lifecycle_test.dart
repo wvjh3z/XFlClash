@@ -75,7 +75,7 @@ void main() {
       expect(store.batches, isEmpty, reason: '关闭列表不标已读');
       await t.tap(find.text('查看公告'));
       await t.pumpAndSettle();
-      expect(t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '全部')).selected, isTrue);
+      expect(t.getSemantics(find.text('全部')).getSemanticsData().flagsCollection.isSelected.name, 'isTrue');
       await t.tap(find.text('版本 1', findRichText: true)); await t.pumpAndSettle();
       expect(store.batches, [[1]]);
       store.requests.single.complete();

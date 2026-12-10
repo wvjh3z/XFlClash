@@ -1,0 +1,17 @@
+// Gradle fixture recovery, retained only in a recovered release job's private home.
+// Preserve repository order, filters, Google Maven, plugin portal and verification.
+def useCentralMirror = { repositories ->
+    repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).all { repo ->
+        if (repo.url?.toString()?.replaceAll('/+$', '') == 'https://repo.maven.apache.org/maven2') {
+            repo.url = URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+        }
+    }
+}
+gradle.beforeSettings { settings ->
+    useCentralMirror(settings.pluginManagement.repositories)
+    useCentralMirror(settings.dependencyResolutionManagement.repositories)
+}
+gradle.beforeProject { project ->
+    useCentralMirror(project.buildscript.repositories)
+    useCentralMirror(project.repositories)
+}

@@ -16,7 +16,7 @@ import '../providers/xboard_providers.dart';
 import '../config/xboard_config.dart';
 import '../util/format.dart' show xbDateMinute;
 import '../util/html_link.dart';
-import '../util/html_text.dart' show wrapEmojiForHtml, kXbEmojiClass, htmlToPlainText;
+import '../util/html_text.dart' show wrapEmojiForHtml, kXbEmojiClass;
 import '../util/notice_html.dart';
 import 'xb_ui_kit.dart' show XbGradientAction, XbBrandTheme;
 import 'xb_network_read_recovery.dart';
@@ -303,6 +303,10 @@ class _XbNoticePillState extends ConsumerState<XbNoticePill> {
     }
     return TextButton.icon(
       onPressed: () => _open(s),
+      style: TextButton.styleFrom(
+        padding: const EdgeInsetsDirectional.fromSTEB(12, 8, 0, 8),
+        alignment: AlignmentDirectional.centerEnd,
+      ),
       icon: const Icon(Icons.campaign_outlined, size: 16),
       label: Row(
         mainAxisSize: MainAxisSize.min,
@@ -416,17 +420,42 @@ class _NoticeDialogState extends State<_NoticeDialog> {
                     children: [
                       _NoticeHeader(onBack: n == null ? null : () => setState(() => detail = null)),
                       if (n == null)
-                        Wrap(
-                          spacing: 8,
-                          children: [
-                            for (final filter in [false, true])
-                              ChoiceChip(
-                                label: Text(filter ? '未读 ${unread.length}' : '全部'),
-                                selected: onlyUnread == filter,
-                                showCheckmark: false,
-                                onSelected: (_) => setState(() => onlyUnread = filter),
-                              ),
-                          ],
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            border: Border(bottom: BorderSide(color: t.hair)),
+                          ),
+                          child: Row(
+                            children: [
+                              for (final filter in [false, true])
+                                MergeSemantics(
+                                  child: Semantics(
+                                    selected: onlyUnread == filter,
+                                    child: TextButton(
+                                      style: TextButton.styleFrom(
+                                        foregroundColor: onlyUnread == filter ? brand : t.onv,
+                                      ),
+                                      onPressed: () => setState(() => onlyUnread = filter),
+                                      child: DecoratedBox(
+                                        decoration: BoxDecoration(
+                                          border: Border(
+                                            bottom: BorderSide(
+                                              width: 2,
+                                              color: onlyUnread == filter
+                                                  ? brand
+                                                  : Colors.transparent,
+                                            ),
+                                          ),
+                                        ),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(vertical: 4),
+                                          child: Text(filter ? '未读 ${unread.length}' : '全部'),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                       Flexible(
                         child: SingleChildScrollView(
@@ -449,12 +478,15 @@ class _NoticeDialogState extends State<_NoticeDialog> {
                                 )
                               : Column(
                                   children: [
-                                    for (final row in rows)
-                                      _NoticeCard(
+                                    for (final row in rows) ...[
+                                      if (row != rows.first)
+                                        Divider(height: 1, thickness: 1, color: t.hair),
+                                      _NoticeRow(
                                         notice: row,
                                         unread: unread.contains(row),
                                         onTap: () => select(row),
                                       ),
+                                    ],
                                   ],
                                 ),
                         ),
@@ -484,29 +516,46 @@ class _NoticeHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final title = ConstrainedBox(
       constraints: const BoxConstraints(minHeight: 40),
-      child: Center(child: Text(onBack == null ? '公告列表' : '公告详情',
-        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700))),
+      child: Center(
+        child: Text(
+          onBack == null ? '公告列表' : '公告详情',
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+        ),
+      ),
     );
     if (onBack == null) return title;
-    final back = Align(alignment: AlignmentDirectional.centerStart, child: TextButton.icon(
-      icon: const Icon(Icons.chevron_left, size: 16), label: const Text('返回列表'),
-      style: TextButton.styleFrom(padding: EdgeInsets.zero), onPressed: onBack,
-    ));
+    final back = Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: TextButton.icon(
+        icon: const Icon(Icons.chevron_left, size: 16),
+        label: const Text('返回列表'),
+        style: TextButton.styleFrom(padding: EdgeInsets.zero),
+        onPressed: onBack,
+      ),
+    );
     // Equal side columns keep the title centered. If the leading control
     // doesn't fit, put it on its own line instead of shrinking the type.
-    return LayoutBuilder(builder: (context, bounds) {
-      final scale = MediaQuery.textScalerOf(context);
-      final backWidth = 4 * scale.scale(14) + 32;
-      if (bounds.maxWidth < 2 * backWidth + 4 * scale.scale(18)) {
-        return Column(mainAxisSize: MainAxisSize.min, children: [back, title]);
-      }
-      return Row(children: [Expanded(child: back), title, const Spacer()]);
-    });
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        final scale = MediaQuery.textScalerOf(context);
+        final backWidth = 4 * scale.scale(14) + 32;
+        if (bounds.maxWidth < 2 * backWidth + 4 * scale.scale(18)) {
+          return Column(mainAxisSize: MainAxisSize.min, children: [back, title]);
+        }
+        return Row(
+          children: [
+            Expanded(child: back),
+            title,
+            const Spacer(),
+          ],
+        );
+      },
+    );
   }
 }
 
-class _NoticeCard extends StatelessWidget {
-  const _NoticeCard({required this.notice, required this.unread, required this.onTap});
+class _NoticeRow extends StatelessWidget {
+  const _NoticeRow({required this.notice, required this.unread, required this.onTap});
   final XbNotice notice;
   final bool unread;
   final VoidCallback onTap;
@@ -514,31 +563,63 @@ class _NoticeCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = XbTokens.of(context);
-    final summary = htmlToPlainText(
-      noticeRenderableHtml(notice.content),
-    ).replaceAll(RegExp(r'\s+'), ' ').trim();
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        side: BorderSide(color: t.hair),
-        borderRadius: BorderRadius.circular(11),
+    final published = notice.createdAt.toLocal();
+    final scale = MediaQuery.textScalerOf(context);
+    final title = XbEmojiText(
+      notice.title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 14,
+        fontWeight: unread ? FontWeight.w700 : FontWeight.w500,
+        color: t.on,
       ),
-      child: ListTile(
-        onTap: onTap,
-        title: XbEmojiText(notice.title),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(summary, maxLines: 1, overflow: TextOverflow.ellipsis),
-            Text(
-              '${xbDateMinute(notice.createdAt.toLocal())} 发布',
-              style: TextStyle(fontSize: 11, color: t.onv),
-            ),
-          ],
-        ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [if (unread) _UnreadDot(), const Icon(Icons.chevron_right, size: 18)],
+    );
+    final date = Text(
+      '${published.month}月${published.day}日发布',
+      textAlign: TextAlign.end,
+      style: TextStyle(
+        fontSize: 12,
+        color: t.onv,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
+    );
+    final trailing = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(width: 7, child: unread ? _UnreadDot() : null),
+        const SizedBox(width: 8),
+        SizedBox(width: scale.scale(12) * 7, child: date),
+        const SizedBox(width: 6),
+        Icon(Icons.chevron_right, size: 15, color: t.onv),
+      ],
+    );
+    return InkWell(
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 44),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: LayoutBuilder(
+            builder: (_, bounds) {
+              if (bounds.maxWidth < scale.scale(14) * 4 + scale.scale(12) * 7 + 44) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    title,
+                    Align(alignment: AlignmentDirectional.centerEnd, child: trailing),
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: title),
+                  const SizedBox(width: 8),
+                  trailing,
+                ],
+              );
+            },
+          ),
         ),
       ),
     );

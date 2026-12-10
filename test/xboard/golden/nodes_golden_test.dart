@@ -18,6 +18,10 @@ import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/nodes_tab.dart';
+import 'package:fl_clash/xboard/shell/adapters/xb_nodes_adapter.dart';
+import 'package:fl_clash/xboard/shell/tabs/nodes/xb_node_group.dart';
+import 'package:fl_clash/xboard/widgets/xb_official_badge.dart';
+import 'package:fl_clash/xboard/widgets/xb_theme.dart' show buildXbTheme;
 import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbBrandTheme;
 
 class _FakeAuth extends AuthStateNotifier {
@@ -108,6 +112,47 @@ Future<void> pumpNodes(
 
 void main() {
   setUpAll(loadGoldenFonts);
+
+  for (final columns in [1, 2]) {
+    testWidgets('专属角标不改变节点卡片间距，$columns 列', (t) async {
+      final names = ['🇯🇵日本04|直连|0.5x', '🇰🇷韩国|直连|0.5x', '🇺🇸美国11|直连|0.5x',
+        '🇭🇰香港01专线|1x', '🇭🇰香港02专线|1x'];
+      const delays = [26, 47, 70, 28, 133];
+      final group = XbGroupSummary(name: '手动选择', kind: XbGroupKind.selector,
+        nodeCount: names.length, currentSelected: names[1], isUrlTest: false,
+        nodes: [for (final name in names) XbNodeItem(name: name, type: 'ss')]);
+      t.view.devicePixelRatio = 2;
+      t.view.physicalSize = Size(columns == 1 ? 720 : 1440, 568);
+      addTearDown(t.view.reset);
+      await t.pumpWidget(ProviderScope(overrides: [
+        selectedProxyNameProvider(group.name).overrideWithValue(names[1]),
+        proxyNameProvider(group.name).overrideWithValue(null),
+        for (final (i,name) in names.indexed)
+          delayProvider(proxyName:name,testUrl:null).overrideWithValue(delays[i] * 4),
+      ], child: RepaintBoundary(key: const ValueKey('node-spacing'), child: MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildXbTheme(brandColor: const Color(0xffd92e1a), brightness: Brightness.light)
+            .copyWith(platform: columns == 1 ? TargetPlatform.android : TargetPlatform.windows),
+        home: Scaffold(body: XbNodeGroup(group:group, columns:columns, showDelayAction:false)),
+      ))));
+      await t.pumpAndSettle();
+      await prepareGoldenFrame(t);
+      final rects = [for (final name in names) t.getRect(find.ancestor(
+        of: find.text(name,findRichText:true), matching: find.byType(InkWell)).first)];
+      for (var i = columns; i < rects.length; i += columns) {
+        final previousBottom = rects.sublist(i-columns,i).map((r)=>r.bottom).reduce((a,b)=>a>b?a:b);
+        expect(rects[i].top - previousBottom, closeTo(8, .01));
+      }
+      for (final (i,name) in names.indexed.skip(3)) {
+        final badge = t.getRect(find.byType(XbOfficialBadge).at(i-3));
+        expect(badge.top, closeTo(rects[i].top-7, .01));
+        expect(badge.bottom, lessThanOrEqualTo(t.getTopLeft(find.text(name,findRichText:true)).dy));
+      }
+      if (columns == 1) {
+        await expectXbGolden(t, find.byKey(const ValueKey('node-spacing')), 'goldens/nodes_badge_spacing.png');
+      }
+    });
+  }
 
   testWidgets('节点 · 优选分组(url-test) golden + 结构对照原型', (t) async {
     await pumpShell(t, core: CoreStatus.connected, mobile:true, size:const Size(390,844));

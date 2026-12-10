@@ -4,6 +4,7 @@ import io
 import http.client
 import json
 import os
+import ssl
 from pathlib import Path
 import tempfile
 import unittest
@@ -64,6 +65,10 @@ class DownloadTests(unittest.TestCase):
                 self.assertEqual([r.get_method() for r in requests], ['GET', 'GET'])
                 self.assertEqual(self.path.read_bytes(), b'ok')
                 sleep.assert_not_called()
+
+    def test_tls_verification_failure_never_retries(self):
+        reason = ssl.SSLCertVerificationError('certificate verify failed')
+        self.assertIsNone(fetch.retry_delay(urllib.error.URLError(reason), 1))
 
     def test_redirect_downgrade_and_unapproved_initial_token_destination_fail(self):
         with self.assertRaisesRegex(RuntimeError, 'HTTPS'):

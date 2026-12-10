@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:fl_clash/ui/icons/icons.dart' show AppGlyphs, GlyphIcon;
+import 'package:emoji_regex/emoji_regex.dart';
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart' as material;
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -10,12 +11,14 @@ import 'package:prism_ui/prism_ui.dart' as prism;
 import 'xb_nodes_adapter.dart' show XbGroupSummary;
 
 enum XbGroupPolicy {
-  normal, rule, global;
+  rule, global;
+
+  static final _emoji = emojiRegex();
 
   bool allows(String name) => this != global || name == 'GLOBAL';
   String? badge(String name) => switch ((this, name)) {
     (global, 'GLOBAL') => '唯一策略',
-    (rule, '🖐️ 手动选择') => '主策略',
+    (rule, _) when name.contains('手动选择') && name.replaceAll(_emoji, '').trim() == '手动选择' => '主策略',
     _ => null,
   };
 }
@@ -31,7 +34,7 @@ class XbGroupTabs extends StatelessWidget {
     required this.onSelected,
     required this.groupBuilder,
     this.targetNonce = 0,
-    this.policy = XbGroupPolicy.normal,
+    this.policy = XbGroupPolicy.rule,
     this.header,
     this.headerBuilder,
     this.toolbarBuilder,
@@ -217,6 +220,8 @@ class _GroupPagerState extends State<_GroupPager>
     names: [for (final group in widget.groups) group.name],
     toolbar: toolbar,
     menuOpen: _menuOpen,
+    hasPolicyControls: widget.policy == XbGroupPolicy.global ||
+        widget.groups.any((group) => widget.policy.badge(group.name) != null),
     policy: widget.policy,
   );
 
@@ -401,8 +406,10 @@ class _GroupStrip extends StatefulWidget {
     required this.toolbar,
     required this.menuOpen,
     required this.policy,
+    required this.hasPolicyControls,
   });
   final bool toolbar;
+  final bool hasPolicyControls;
   final XbGroupPolicy policy;
   final ValueNotifier<bool> menuOpen;
   final prism.TabController controller;
@@ -420,7 +427,7 @@ class _GroupStripState extends State<_GroupStrip> {
   _GroupExtents? _extents;
   double? _toolbarWidth;
 
-  double _badgeInset(BuildContext context) => widget.policy == XbGroupPolicy.normal
+  double _badgeInset(BuildContext context) => !widget.hasPolicyControls
       ? 0 : MediaQuery.textScalerOf(context).scale(10) * .65 + 1;
 
   @override
@@ -633,7 +640,7 @@ class _GroupStripState extends State<_GroupStrip> {
 
   Widget _strip(_GroupExtents extents, bool more) {
     final list = _chipList(extents, more);
-    if (widget.policy == XbGroupPolicy.normal) return list;
+    if (!widget.hasPolicyControls) return list;
     // Let badges paint above the strip. Its bottom edge and the toolbar's
     // layout height stay fixed, so the inset inside each item moves no chip.
     return LayoutBuilder(builder: (context, bounds) {
@@ -722,7 +729,7 @@ class _GroupStripState extends State<_GroupStrip> {
                 ),
               );
             }
-            if (widget.policy == XbGroupPolicy.normal) return chip;
+            if (!widget.hasPolicyControls) return chip;
             return Stack(fit: StackFit.expand, children: [
               Padding(
                 padding: EdgeInsets.only(top: _badgeInset(context)),
@@ -776,7 +783,7 @@ class _GroupStripState extends State<_GroupStrip> {
       height: prism.TonalButtonSize.section.button,
       child: ValueListenableBuilder<bool>(
         valueListenable: _hasMore,
-        child: widget.policy == XbGroupPolicy.normal ? _moreButton() : _desktopMoreButton(),
+        child: !widget.hasPolicyControls ? _moreButton() : _desktopMoreButton(),
         builder: (context, more, button) => Row(
           children: [
             Expanded(

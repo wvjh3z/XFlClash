@@ -10,10 +10,10 @@ import shutil
 from pathlib import Path
 import platform
 import plistlib
-import subprocess
 import tempfile
 from fetch_build_asset import download_asset
 from prepare_go_dependencies import prepare as prepare_go_dependencies
+from sdk_download import fetch
 
 ROOT = Path(__file__).resolve().parents[1]
 PINS = json.loads((ROOT / 'tool/native_toolchain.json').read_text(encoding='utf-8'))
@@ -96,8 +96,8 @@ def main():
         prepare_macos_renderer(ROOT, args.architecture)
     if args.install_rust_targets:
         rustup = resolve_rustup()
-        subprocess.run([rustup,'toolchain','install',PINS['rust'],'--profile','minimal'],check=True,timeout=600)
-        subprocess.run([rustup,'target','add','--toolchain',PINS['rust'],*targets(args.platform,args.architecture)],check=True,timeout=600)
+        fetch([rustup,'toolchain','install',PINS['rust'],'--profile','minimal'], 600)
+        fetch([rustup,'target','add','--toolchain',PINS['rust'],*targets(args.platform,args.architecture)], 600)
     print('Native inputs ready for '+args.platform+' (fixed CA checksum and Rust target policy)')
 
 

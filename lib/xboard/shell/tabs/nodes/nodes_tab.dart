@@ -15,7 +15,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
-import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/navigation/plan_navigation.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
@@ -95,7 +94,6 @@ class _NodesTabState extends ConsumerState<NodesTab>
 
   /// 当前选中的分组名（顶部 tab）。null = 用首个可见分组。
   String? _selectedGroup;
-  bool? _lastGlobalMode;
   PageStorageBucket _groupScrollStorage = PageStorageBucket();
 
   /// 待定位到的节点名（传给 XbNodeGroup 滚动居中）；消费后清空（只定位一次）。
@@ -378,15 +376,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
     final adapter = ref.watch(xbNodesAdapterProvider);
     final view = adapter.nodesView(ref);
 
-    final brandB = XboardConfig.current.flavorId == 'brand_b';
-    final policy = !brandB ? XbGroupPolicy.normal :
-        view.isGlobal ? XbGroupPolicy.global : XbGroupPolicy.rule;
-    if (_lastGlobalMode != view.isGlobal) {
-      if (!brandB && view.isGlobal && (_lastGlobalMode != null || _selectedGroup == null)) {
-        _selectedGroup = view.preferredGroupName;
-      }
-      _lastGlobalMode = view.isGlobal;
-    }
+    final policy = view.isGlobal ? XbGroupPolicy.global : XbGroupPolicy.rule;
 
     // 无节点时保留空态，刷新状态由顶部按钮表达。
     final groups = policy == XbGroupPolicy.rule

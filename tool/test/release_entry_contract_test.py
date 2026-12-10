@@ -1,5 +1,6 @@
 """Semantic release-tool boundaries; no SDK, Flutter, network or app build."""
 import json
+import hashlib
 import os
 from pathlib import Path
 import shlex
@@ -62,10 +63,12 @@ class WorkflowEntryContracts(unittest.TestCase):
         self.assertIn("if: matrix.platform == 'windows' && matrix.arch == 'amd64'", step)
         self.assertIn('shell: bash', step)
         script = textwrap.dedent(step.split('        run: |\n')[1].split('\n\n')[0])
-        for case in ('already-installed', 'install', 'install-fails', 'broken-unzip'):
+        digest = hashlib.sha256(b'package').hexdigest()
+        script = script.replace('80ac4cc5534f1cc1f6c3b4831acfb91dea8594b30c55085185f969066e97631b', digest)
+        for case in ('already-installed', 'install', 'install-fails', 'bad-hash', 'broken-unzip'):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
-                for name in ('mktemp', 'rm', 'mkdir'):
+                for name in ('mktemp', 'rm', 'mkdir', 'sha256sum'):
                     (root / name).symlink_to(shutil.which(name))
                 (root / 'python').symlink_to(sys.executable)
                 unzip = root / 'unzip'
@@ -76,8 +79,15 @@ class WorkflowEntryContracts(unittest.TestCase):
                 if case == 'broken-unzip':
                     unzip.write_text('#!/bin/sh\nexit 0\n')
                     unzip.chmod(0o755)
-                # Only Chocolatey's installation is simulated. The workflow
-                # creates and extracts a real archive using the reduced PATH.
+                # Simulate the registry and installer, not package verification
+                # or the real SDK-layout ZIP extraction.
+                downloader = root / 'curl'
+                downloader.write_text('#!/bin/sh\nwhile [ "$1" != "--output" ]; do shift; done\n'
+                                      + ('printf corrupt' if case == 'bad-hash' else 'printf package') + ' > "$2"\n')
+                downloader.chmod(0o755)
+                converter = root / 'cygpath'
+                converter.write_text('#!/bin/sh\nprintf "%s" "$2"\n')
+                converter.chmod(0o755)
                 installer = root / 'choco'
                 installer.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$PATH/install.args"\n' +
                     ('exit 23\n' if case == 'install-fails' else

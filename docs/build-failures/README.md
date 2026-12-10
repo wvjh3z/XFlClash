@@ -14,6 +14,14 @@
 
 记录区分“失败已确认”“修复待实施”“受控验证通过”“正式构建复验通过”，不能由后续不相关改动或一次本机成功替代。每次修复更新原事件，记录实际提交/工作区状态、正负控、正式入口及未验证边界，不另建重复事件。
 
+### v0.9.5 · Release Package #208：Android Gradle 依赖解析被限流
+
+[品牌 B #208](https://github.com/wvjh3z/XFlClash/actions/runs/48524483406) 是 Actions 序号，产品构建号为 46，客户端 `f06ef78c`，发行 SDK 固定 `bcc015e`，该步骤不使用 Docs。[Android 作业](https://github.com/wvjh3z/XFlClash/actions/runs/48524483406/job/149076284020) 首个失败步骤为 `Check Android brand identity and task title`。三个真实 AGP 夹具均在解析插件依赖时失败：对 `repo.maven.apache.org/maven2/` 的 GET 返回 `429 Too Many Requests`，包括 ASM、Kotlin 和 protobuf；这不是资源名、版本号或 Java 兼容断言不匹配。旧夹具只执行一次；本机依赖缓存也不能模拟 runner 出口被限流。同源码的品牌 A #207 Android 成功，仅为对照。#208 Windows AMD64 已通过，macOS ARM64 的检查注释是托管 runner 容量不足、未领取 job，不属于 Maven 限流。
+
+工作区修复：Gradle 夹具仅在中央仓 GET/HEAD 和 429 原因相邻、无永久错误且原时限有余量时，用 Google 托管的 Maven Central HTTPS 镜像再执行一次。插件、依赖和 buildscript 的中央仓槽位原位替换，不把 Google Maven、插件门户或私仓改向。恢复成功才在该 Actions Android 作业私有 Gradle home 中为后续命令保留镜像。负控仅接受最终一次输出，不用失败下载冒充预期的 AGP 错误。其他平台按下载环节处理：npm 注册表请求、Rust SDK/target、Windows 工具包获取和 macOS 预缓存／SwiftPM；Linux 已有签名 APT 备源，安装阶段不重放。
+
+验证边界：真实 Gradle 9.8.0 在受控 429 下完成镜像切换并检查四类仓库位置；实际 Google 镜像可读取本次失败的 ASM POM。本机 Android 身份及版本夹具通过；离线负控覆盖持久限流、错误来源、权限/完整性、超时预算和取消。未运行修后 Windows/macOS 或正式发行；不能从本地测试推断下一次全平台出包或 macOS runner 分配成功。固定版本、校验和、签名门禁不放宽。
+
 
 ### v0.9.5 候选 · 节点改版后的截图与编辑器测试
 

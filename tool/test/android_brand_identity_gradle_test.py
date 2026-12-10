@@ -24,6 +24,13 @@ from pub_get_retry import execute
 from prepare_test_gradle import prepare, VERSION
 sys.path.insert(0, str(Path(__file__).parent))
 from windows_title_encoding_test import dart_executable
+from agp_fixture_runner import run_agp_fixture
+
+
+def run_agp(command, project, timeout):
+    code, output = run_agp_fixture(command, project, timeout)
+    if code:
+        raise AssertionError(output)
 
 
 def run(command, cwd, timeout=180, environment=None):
@@ -94,9 +101,9 @@ gradle.projectsEvaluated {{
             java.write_text('package com.example.java8; public class Probe { public void log() { android.util.Log.i("test", "ok"); } }')
             command = [gradle, '--no-daemon', '--console=plain', '-p', project, 'compileReleaseJavaWithJavac']
             with self.assertRaisesRegex(AssertionError, 'package android.util does not exist'):
-                run(command, project, timeout=300)
+                run_agp(command, project, timeout=300)
             (project / 'settings.gradle').write_text(base_settings + 'apply from: "early.gradle"\n')
-            run(command, project, timeout=180)
+            run_agp(command, project, timeout=180)
             classes = list((project / 'build').rglob('Probe.class'))
             self.assertEqual(len(classes), 1)
             self.assertEqual(int.from_bytes(classes[0].read_bytes()[6:8], 'big'), 61)
@@ -132,13 +139,13 @@ project(":flutter_inappwebview_android").projectDir = file("../public-plugin")
                 f'plugins {{ id("com.android.library") version "{agp}" apply false }}\n')
             (project / 'gradle.properties').write_text('android.builtInKotlin=false\nandroid.newDsl=false\n')
             command = [gradle, '--no-daemon', '--console=plain', '-p', project, 'help']
-            run(command, project, timeout=300)
+            run_agp(command, project, timeout=300)
             staged = root / '.dart_tool/xboard/android-plugins/flutter_inappwebview_android-1.1.3/android'
             self.assertEqual((staged / 'build.gradle').read_text().count("getDefaultProguardFile('proguard-android-optimize.txt')"), 2)
             timestamp = (staged / 'build.gradle').stat().st_mtime_ns
             (staged / 'proguard-rules.pro').unlink()
             (staged / 'stale.txt').write_text('stale')
-            run(command, project, timeout=180)
+            run_agp(command, project, timeout=180)
             self.assertEqual((staged / 'build.gradle').stat().st_mtime_ns, timestamp)
             self.assertEqual((staged / 'proguard-rules.pro').read_bytes(), (original / 'proguard-rules.pro').read_bytes())
             self.assertFalse((staged / 'stale.txt').exists())
@@ -146,12 +153,12 @@ project(":flutter_inappwebview_android").projectDir = file("../public-plugin")
             self.assertEqual(hashlib.sha256((plugin / 'build.gradle').read_bytes()).hexdigest(), source_hash)
             (project / 'settings.gradle.kts').write_text(settings)
             with self.assertRaisesRegex(AssertionError, 'proguard-android.txt.*no longer supported'):
-                run(command, project, timeout=180)
+                run_agp(command, project, timeout=180)
             (project / 'settings.gradle.kts').write_text(settings + entry)
             with (original / 'build.gradle').open('a') as stream:
                 stream.write('\n// changed upstream input\n')
             with self.assertRaisesRegex(AssertionError, 'plugin build input changed'):
-                run(command, project, timeout=180)
+                run_agp(command, project, timeout=180)
 
     def test_actual_agp_generates_both_brand_names_and_rejects_disabled_feature(self):
         source = (ROOT / 'android/app/build.gradle.kts').read_text(encoding='utf-8')
@@ -188,7 +195,7 @@ android {{
             build.write_text(script, encoding='utf-8')
             command = [gradle, '--no-daemon', '--console=plain', '-p', project,
                        'generateBrand_aReleaseResValues', 'generateBrand_bReleaseResValues']
-            run(command, project, timeout=300)
+            run_agp(command, project, timeout=300)
             for brand, name in [('brand_a', 'OmoFly'), ('brand_b', '袋鼠加速')]:
                 files = list((project / 'build/generated/res/resValues' / (brand + '/release')).rglob('*.xml'))
                 self.assertEqual(len(files), 1)
@@ -198,7 +205,7 @@ android {{
             for broken in (features.replace('true', 'false'), ''):
                 build.write_text(script.replace(features, broken), encoding='utf-8')
                 with self.assertRaisesRegex(AssertionError, 'custom resource values, but the feature is disabled'):
-                    run(command, project, timeout=180)
+                    run_agp(command, project, timeout=180)
 
     def test_real_prepare_cli_and_actual_gradle_identity_and_flavor_dsl(self):
         with tempfile.TemporaryDirectory(prefix='android-brand-') as temporary:

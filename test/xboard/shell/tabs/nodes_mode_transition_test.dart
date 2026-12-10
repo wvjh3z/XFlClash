@@ -44,7 +44,7 @@ void main() {
             debug: false, kIsTest: true, flavorId: brandB ? 'brand_b' : 'brand_a',
           ));
           addTearDown(XboardConfig.resetForTest);
-          final business = brandB ? '🖐️ 手动选择' : '$brand Select';
+          final business = brandB ? '🖐️ 手动选择' : '手动选择';
           final groups = [
             Group(
               name: business,
@@ -165,7 +165,7 @@ void main() {
           container.read(mode.notifier).state = Mode.rule;
           await tester.pumpAndSettle();
           expect(active(), business);
-          expect(find.text('主策略'), brandB ? findsOneWidget : findsNothing);
+          expect(find.text('主策略'), findsOneWidget);
           expect(find.text('GLOBAL', findRichText: true), findsNothing);
           expect(find.text('Hidden', findRichText: true), findsNothing);
           container.read(mode.notifier).state = Mode.global;
@@ -181,16 +181,14 @@ void main() {
           await tester.pumpAndSettle();
           expect(
             active(),
-            brandB ? 'GLOBAL' : business,
+            'GLOBAL',
           );
-          if (brandB) {
-            await tester.drag(find.byType(XbNodeGroup), const Offset(-350, 0));
-            await tester.pumpAndSettle();
-            expect(active(), 'GLOBAL');
-            await tester.ensureVisible(find.text('GLOBAL', findRichText: true).first);
-            expect(find.text('唯一策略'), findsOneWidget);
-            expect(find.text('主策略'), findsNothing);
-          }
+          await tester.drag(find.byType(XbNodeGroup), const Offset(-350, 0));
+          await tester.pumpAndSettle();
+          expect(active(), 'GLOBAL');
+          await tester.ensureVisible(find.text('GLOBAL', findRichText: true).first);
+          expect(find.text('唯一策略'), findsOneWidget);
+          expect(find.text('主策略'), findsNothing);
           container.read(mode.notifier).state = Mode.rule;
           await tester.pumpAndSettle();
           expect(active(), business);
@@ -219,7 +217,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(
             find.text('GLOBAL', findRichText: true),
-            brandB ? findsNothing : findsWidgets,
+            findsNothing,
           );
           if (desktop) {
             tester.view.physicalSize = const Size(440, 900);

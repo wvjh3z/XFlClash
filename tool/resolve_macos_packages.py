@@ -179,10 +179,13 @@ FAILURE_MARKERS = {
     'package_configuration_failure': ('version conflict', 'no versions of', 'requires minimum platform',
                                       'missing package product', 'could not find package', 'invalid manifest'),
     'repository_access_failure': ('authentication failed', 'permission denied', 'repository not found',
-                                  'certificate verification failed', 'ssl certificate problem'),
+                                  'certificate verification failed', 'ssl certificate problem',
+                                  'returned error: 401', 'returned error: 403', 'returned error: 404'),
     'possible_transient_network_failure': ('could not resolve host', 'connection reset', 'connection timed out',
                                            'fatal: early eof', 'network connection was lost', 'failed to connect',
-                                           'http 502', 'http 503', 'http 504'),
+                                           'http 429', 'http 502', 'http 503', 'http 504',
+                                           'requested url returned error: 429', '429 too many requests',
+                                           'http/2 429', 'badresponsestatuscode(429)'),
 }
 
 

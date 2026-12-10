@@ -11,6 +11,8 @@
 /// - load-balance / relay：只读（不可手选单节点），节点行 dim 不可点。
 library;
 
+import 'dart:math' as math;
+
 import 'package:fl_clash/xboard/widgets/xb_emoji_text.dart';
 import 'package:fl_clash/xboard/widgets/xb_official_badge.dart';
 import 'package:material_ui/material_ui.dart';
@@ -27,6 +29,9 @@ import 'xb_group_delay_action.dart';
 
 bool _hasExclusiveBadge(XbNodeItem node) =>
     node.name.contains('专线') || node.name.contains('客户端') || node.name.contains('专享');
+
+const _nodeGap = 8.0;
+const _badgeOverhang = _nodeGap - 1;
 
 /// 自绘分组区块：测延迟按钮 + 节点行列表；分组名称由外层标签/侧栏展示。
 class XbNodeGroup extends ConsumerStatefulWidget {
@@ -120,16 +125,14 @@ class _XbNodeGroupState extends ConsumerState<XbNodeGroup> {
     final autoMode = group.isComputed && adapter.isAutoMode(ref, group.name);
 
     // 节点行（单列直排 / 多列网格）。
-    final alignBadges = widget.columns > 1 && group.nodes.any(_hasExclusiveBadge);
+    final firstRowHasBadge = group.nodes.take(math.max(1, widget.columns)).any(_hasExclusiveBadge);
     final rows = group.nodes
         .map(
           (n) => _NodeRow(
             key: widget.scrollToNode == n.name ? _targetKey : null,
             group: group,
             node: n,
-            // Grid cards reserve the same badge clearance in both columns.
             large: widget.columns > 1,
-            alignBadges: alignBadges,
             // 计算选择组：选中=当前生效节点；selector：选中=手选名。
             isSelected: group.isSelectable && selected == n.name,
             // 「自动」标签：computed 组自动模式下，标在 core 当前命中的那个节点（=selected），
@@ -155,7 +158,8 @@ class _XbNodeGroupState extends ConsumerState<XbNodeGroup> {
       // 定位场景：放大缓存范围，确保目标行（可能在视口外）已 build → GlobalKey 可解析居中。
       // ignore: deprecated_member_use
       cacheExtent: widget.scrollToNode != null ? 5000.0 : null,
-      padding: EdgeInsets.fromLTRB(desktop ? 20 : 16, 2, desktop ? 20 : 16, 24),
+      padding: EdgeInsets.fromLTRB(desktop ? 20 : 16,
+          firstRowHasBadge && !widget.showDelayAction ? _badgeOverhang : 2, desktop ? 20 : 16, 24),
       children: [
         // Standalone callers can still supply an in-list test action.
         if (widget.showDelayAction) Padding(
@@ -199,7 +203,6 @@ class _NodeRow extends ConsumerWidget {
     this.isAutoHit = false,
     this.onTap,
     this.large = false,
-    required this.alignBadges,
   });
 
   final XbGroupSummary group;
@@ -208,7 +211,6 @@ class _NodeRow extends ConsumerWidget {
 
   /// Desktop grid spacing and latency presentation.
   final bool large;
-  final bool alignBadges;
 
   /// computed 组自动模式下，本节点是否 core 当前命中节点（标「自动」标签）。
   final bool isAutoHit;
@@ -222,6 +224,7 @@ class _NodeRow extends ConsumerWidget {
     final adapter = ref.watch(xbNodesAdapterProvider);
 
     final mobile = !large && Theme.of(context).platform == TargetPlatform.android;
+    final topInset = math.max(11.0, MediaQuery.textScalerOf(context).scale(11));
     final card = Container(
       constraints: large ? const BoxConstraints(minHeight: 48) : null,
       // 原型 .node 有 sd1 轻微阴影（白卡在浅灰底上微微浮起）。
@@ -245,7 +248,7 @@ class _NodeRow extends ConsumerWidget {
                 width: isSelected ? 1.4 : 1,
               ),
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            padding: EdgeInsets.fromLTRB(14, topInset, 14, 11),
             child: Row(
               children: [
                 // 节点名占据剩余空间（Expanded，单独 ellipsis），右侧依次「自动」/延迟/勾。
@@ -290,31 +293,26 @@ class _NodeRow extends ConsumerWidget {
     );
     final exclusive = _hasExclusiveBadge(node);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: exclusive || alignBadges
+      padding: const EdgeInsets.only(bottom: _nodeGap),
+      child: exclusive
           ? Stack(
+              clipBehavior: Clip.none,
               children: [
-                Padding(
-                  padding: EdgeInsets.only(
-                    top: MediaQuery.textScalerOf(context).scale(8) + 2,
-                  ),
-                  child: card,
-                ),
-                if (exclusive)
-                  const Positioned(
-                    top: 0,
-                    left: 12,
-                    right: 9,
-                    child: IgnorePointer(
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: XbOfficialBadge(),
-                        ),
+                card,
+                Positioned(
+                  top: -_badgeOverhang,
+                  left: 12,
+                  right: 9,
+                  child: IgnorePointer(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(maxHeight: _badgeOverhang + topInset),
+                        child: const FittedBox(fit: BoxFit.scaleDown, child: XbOfficialBadge()),
                       ),
                     ),
                   ),
+                ),
               ],
             )
           : card,

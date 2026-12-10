@@ -36,6 +36,7 @@ MODULES = (
     "tool.test.linux_appimage_readback_test.ContainerHeaderTests",
     "tool.test.desktop_build_number_test",
     "tool.test.release_entry_contract_test",
+    "tool.test.release_dependency_recovery_test",
     "tool.test.release_build_number_test",
     "tool.test.sentry_release_workflow_test",
     "tool.test.release_preflight_test",

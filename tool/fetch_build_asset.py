@@ -3,6 +3,7 @@ from __future__ import annotations
 from email.utils import parsedate_to_datetime
 import http.client
 import math
+import ssl
 from pathlib import Path
 import sys
 import time
@@ -26,6 +27,9 @@ class AssetRedirectHandler(urllib.request.HTTPRedirectHandler):
 def retry_delay(error, attempt):
     """None means permanent; respect server timing rather than retry too early."""
     if not isinstance(error, urllib.error.HTTPError):
+        cause = getattr(error, 'reason', error)
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            return None
         return 2 ** attempt
     headers = error.headers
     limited = (error.code == 429 or headers.get("X-RateLimit-Remaining") == "0"

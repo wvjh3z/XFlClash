@@ -99,6 +99,16 @@ sys.exit(behavior.get('code',0))
         second = next(x for x in calls[2]['args'] if x.startswith('Dir::State::lists='))
         self.assertNotEqual(first, second)
 
+    def test_rate_limit_recovers_for_both_linux_architectures(self):
+        for arch in ('amd64', 'arm64'):
+            with self.subTest(arch=arch):
+                self.calls.unlink(missing_ok=True)
+                code, _ = self.run_fixture({'canonical:download': {'code': 100, 'output': '429 Too Many Requests'}}, arch)
+                self.assertEqual(code, 0)
+                self.assertEqual([(c['profile'], c['phase']) for c in self.recorded()],
+                                 [('canonical','update'),('canonical','download'),('azure','update'),
+                                  ('azure','download'),('azure','install')])
+
     def test_missing_deb_refreshes_signed_indexes_once_only(self):
         error = 'E: Failed to fetch https://security.ubuntu.com/ubuntu/pool/main/d/dbus/dbus_1_amd64.deb  404  Not Found'
         failure = {'code': 100, 'output': '  404  Not Found\n' + error}
