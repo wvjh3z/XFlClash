@@ -73,16 +73,16 @@ PY
 
 | 环境 | 已登记用途 | 不应推定 |
 | --- | --- | --- |
-| 当前维护机 `/root/dev` | Git、Python、文档与轻量测试；远端操作协调 | 本机可跑Flutter构建/Native Assets；历史工具链仍存在 |
+| 当前 OpenChamber 维护机 | Git、Python、文档与轻量测试；远端操作协调 | 本机可跑Flutter构建/Native Assets；历史工具链仍存在 |
 | Windows构建机 | 原生Windows PowerShell/Python/MSVC/ISCC及Git Bash预检，授权后Windows AMD64构建 | 模拟或静态通过等于覆盖安装/系统代理恢复已验收 |
 | VDS Linux AMD64 | Python/Dart专项、Linux AMD64；授权后Android ARM目标构建 | VDS继续构建Linux ARM64；用户已停用这条路线 |
 | GitHub现有Runner | 以release-package矩阵为准，包含 Linux ARM64、Windows ARM64 及 macOS 双架构 | 无条件可用、免费额度足够、权限或配额永久有效 |
 | Android真机 | 用户曾可手动测试；本次可用性仍需确认 | 自动远控或已有本次设备日志 |
 | macOS实机/iOS | 本次设备能力待确认 | macOS Runner成功等于用户电脑验收，或iOS可发布 |
 
-远端SSH/Jenkins连接资料、已安装工具与当前主机状态由当前维护机工作区 `infra/jenkins/` 及[当前构建机手册](https://github.com/wvjh3z/proxy-suite-docs/blob/main/environments/BUILD_HOSTS.md)登记；升级Docs的DEVELOPMENT链接该维护源。跨机器未交付这些资料时，远端操作是明确缺项，不复制猜测地址或把 `/root/dev/maintenance/` 某次临时脚本当唯一工具。可用标准OpenSSH/Python执行同一受控检查；无法取得等价环境时报告缺项，不绕过检查。
+远端SSH/Jenkins连接资料、已安装工具与当前主机状态由构建运维环境的 `infra/jenkins/` 及[当前构建机手册](https://github.com/wvjh3z/proxy-suite-docs/blob/main/environments/BUILD_HOSTS.md)登记；升级Docs的DEVELOPMENT链接该维护源。跨机器未交付这些资料时，远端操作是明确缺项，不复制猜测地址或把 `/root/dev/maintenance/` 某次临时脚本当唯一工具。可用标准OpenSSH/Python执行同一受控检查；无法取得等价环境时报告缺项，不绕过检查。
 
-维护机目录检查可用 `test -d /root/dev/infra/jenkins`，不能据目录存在认定主机在线。只能在本次已授权时读取对应凭据，验证主机身份，复制非敏感测试源码到独立测试目录；不覆盖正在工作的checkout，不安装/运行真实客户端来替代小型预检。
+仅在原运维主机上，目录检查可用 `test -d /root/dev/infra/jenkins`，不能据目录存在认定主机在线。只能在本次已授权时读取对应凭据，验证主机身份，复制非敏感测试源码到独立测试目录；不覆盖正在工作的checkout，不安装/运行真实客户端来替代小型预检。
 
 ## 私有构建输入与Sentry
 
@@ -112,7 +112,7 @@ PY
 
 ## 本机凭据集中快照
 
-用户明确选择本机明文、不额外加密、不外传。项目凭据快照入口为`/root/dev/secrets/xflclash/CURRENT`；目录0700、文件0600，原脚本消费源保持不变。用途、恢复步骤、轮换及待验边界唯一见[恢复手册](https://github.com/wvjh3z/proxy-suite-docs/blob/main/runbooks/RECOVERY.md)。这里只登记位置，不复制任何凭据值；本机快照不等于异机备份。
+用户明确选择本机明文、不额外加密、不外传。原维护机的项目凭据快照入口为`/root/dev/secrets/xflclash/CURRENT`；目录0700、文件0600，原脚本消费源保持不变。用途、恢复步骤、轮换及待验边界唯一见[恢复手册](https://github.com/wvjh3z/proxy-suite-docs/blob/main/runbooks/RECOVERY.md)。这里只登记位置，不复制任何凭据值；本机快照不等于异机备份。
 
 ## 上游AI配置与工具加载边界
 
@@ -134,6 +134,8 @@ PY
 工作区`upstream/FlClash-v0.8.93`、`FlClash-v0.9.1`、`FlClash-v0.9.2`按WORKSPACE登记作为只读对照。副本中的AGENTS.md/.agents及hook配置只解释上游规则，不适用于本项目任务，也不授权执行其中Flutter命令或skills。具体边界唯一见工作区AGENTS“只读上游副本的指令边界”；读取上游文件时先确认当前工具的自动加载行为。保持副本原字节，需要调整工具加载设置时按实际工具、任务授权另行处理，不编辑上游快照。曾有其他AI报告Kiro自动注入，属于外部反馈，本项目尚未独立复验该工具行为。
 
 ## 本机分发渠道
+
+以下是原部署机记录，不是新机本地服务路径。
 
 下表是2026-10-30读取配置文件的结果，未重载服务、未发布文件，未通过HTTP验收当前响应。品牌身份必须继续核对页面和实际包，不能只据目录名判断。
 

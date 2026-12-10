@@ -21,6 +21,12 @@
 
 ## 按底座版本查阅
 
+### v0.9.3 · Actions [#200](https://github.com/wvjh3z/XFlClash/actions/runs/48244501479) / [#201](https://github.com/wvjh3z/XFlClash/actions/runs/48244522601)：发行 SDK 滞后
+
+品牌 A59、B46 各 7 个打包作业均失败，编号回写跳过。两次 run 的客户端提交是 `3bdb8f48`，14 份失败日志均出现固定 SDK `3eb13230` 以及 Dart 编译错误：`tutorial_download_dialog.dart:18` 调用的 `AppUpdateApi.getDownloadManifest`、`xboard_service_impl.dart:751` 调用的 `PlanApi.getPlanNodes` 在该 SDK 都不存在。Windows 的 CMake warning、Android 的 Kotlin 提示不解释这两个错误。
+
+正负对照：在旧 SDK 的两个公开接口中查不到上述方法，新 SDK `2cb06d2` 均已声明；客户端 `aa0dd07d` 的 `tool/release-config.json` 已固定新 SDK。正式验收需从新客户端 SHA **新建**发布工作流，旧 run 的 Re-run 仍复用旧输入。本轮只核对日志和源码，未启动新构建，不能据此宣称全平台出包通过。
+
 ### v0.9.3 · [Actions #194](https://github.com/wvjh3z/XFlClash/actions/runs/46941359641) 品牌 B build 45
 
 `6ae83f9b` attempt 1 总状态 cancelled，但有两个独立失败。Android `:core:bindCore` 把 x/sys 复制到 `build/core/tmp/bindCore/android-sys` 时写 `plan9/asm_plan9_386.s` 遇到 Permission denied；这是 DAISHU-2N 私有构建副本的准备阶段。应对照只读模块源和普通用户目标目录权限，不改共享 module cache。Linux AMD64 已完成打包和原生符号准备，但符号证据 JSON 记录 `upload.phase=upload`、`symbol_processing_failed`、退出码 1、一次 302.5 秒；未标明失败文件，不据耗时判为超时。Windows AMD64、Linux ARM64、macOS AMD64 成功；另两项 ARM64（Windows、macOS）及编号回写取消。本次工作区修复如下，正式构建未重跑。

@@ -27,7 +27,7 @@ XFlclash 是 FlClash fork，形态 A 商业客户端在 `lib/xboard/` 中维护�
 
 ## 校验入口
 
-以下是授权测试主机的入口；本机 `/root/dev` 不恢复工具链或运行隐式原生编译。轻量检查见[维护流程](docs/maintainers/WORKFLOWS.md)。从客户端根目录执行；需先完成 SDK sibling 路径、子模块、依赖与 codegen 准备。
+以下是授权测试主机的入口；本维护机不恢复工具链或运行隐式原生编译。轻量检查见[维护流程](docs/maintainers/WORKFLOWS.md)。从客户端根目录执行；需先完成 SDK sibling 路径、子模块、依赖与 codegen 准备。
 
 ```bash
 flutter analyze lib

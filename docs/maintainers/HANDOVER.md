@@ -6,7 +6,7 @@
 
 这是基于FlClash v0.9.3的Xboard商业客户端：品牌A为OmoFly，品牌B为袋鼠加速。两品牌共用业务实现，面向Android、Windows、macOS、Linux；“形态A”是当前产品界面，和“品牌A/B”是不同概念。没有应用级iOS发行目标。
 
-当前客户端、SDK、Docs维护分支均为main。按[工作区](WORKSPACE.md)取得三个平级仓库；本机入口为`/root/dev/workspace/proxy-suite/active/`下的`XFlclash`、`Xboard_sdk`、`Docs`。实际HEAD和CI固定引用从Git及workflow读取，不在本页复制滚动提交号。
+主线三仓在 `active/`，v0.9.5 候选三仓在 `upgrades/flclash-v0.9.5/`（相对本机项目根）。先用 `git status -sb` 核对当前任务分支，再读同一目录下的 SDK 与 Docs，见[工作区](WORKSPACE.md)。
 
 - 客户端：`wvjh3z/XFlClash`，业务、适配、原生入口、测试和维护导航。
 - SDK：`wvjh3z/Xboard_sdk`，私有协议、认证、HTTP和面板适配。
