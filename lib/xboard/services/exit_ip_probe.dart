@@ -15,15 +15,29 @@ class XbExitIpResult {
 }
 
 class XbExitIpSource {
-  const XbExitIpSource(this.url, this.ipKey, this.countryKey);
+  const XbExitIpSource(this.url, this.ipKey, this.countryKey) : trace = false;
+  const XbExitIpSource.trace(this.url) : ipKey = 'ip', countryKey = 'loc', trace = true;
   final String url;
+  final bool trace;
   final String ipKey;
   final String countryKey;
+
+  XbExitIpResult? parseResponse(String text) {
+    if (!trace) return parse(jsonDecode(text));
+    final fields = <String, dynamic>{};
+    for (final line in const LineSplitter().convert(text)) {
+      final separator = line.indexOf('=');
+      if (separator <= 0) continue;
+      final key = line.substring(0, separator);
+      if (key == ipKey || key == countryKey) fields[key] = line.substring(separator + 1);
+    }
+    return parse(fields);
+  }
 
   XbExitIpResult? parse(Object? body) {
     if (body is! Map<String, dynamic>) return null;
     final ip = body[ipKey];
-    if (ip is! String || InternetAddress.tryParse(ip.trim()) == null) {
+    if (ip is! String || ip.trim().isEmpty) {
       return null;
     }
     final country = body[countryKey];
@@ -46,6 +60,12 @@ const xbLegacyExitIpSources = [
   XbExitIpSource('https://ipinfo.io/json', 'ip', 'country'),
 ];
 
+const xbHomeExitIpSources = [
+  ...xbLegacyExitIpSources,
+  XbExitIpSource.trace('https://chatgpt.com/cdn-cgi/trace'),
+  XbExitIpSource.trace('https://www.cloudflare.com/cdn-cgi/trace'),
+];
+
 /// One round owns one new client. HttpClient() inherits the host's global
 /// proxy/authentication/certificate policy; never install an IP-only override.
 Dio createExitIpDio() {
@@ -56,20 +76,20 @@ Dio createExitIpDio() {
   return dio;
 }
 
-/// Seven concurrent candidates, first valid IP wins. Cancellation also settles
+/// Concurrent candidates; the first usable response wins. Cancellation also settles
 /// callers, even if a transport does not cooperate with its cancel token.
 class XbExitIpProbe {
   XbExitIpProbe({
     Dio? dio,
-    this.sources = xbLegacyExitIpSources,
+    this.sources = xbHomeExitIpSources,
     this.timeout = const Duration(seconds: 10),
-    this.requireCountry = false,
+    this.validateIp = false,
   }) : _dio = dio ?? createExitIpDio();
 
   final Dio _dio;
   final List<XbExitIpSource> sources;
   final Duration timeout;
-  final bool requireCountry;
+  final bool validateIp;
   final List<CancelToken> _tokens = [];
   final Completer<XbExitIpResult?> _answer = Completer();
   bool _started = false;
@@ -104,9 +124,10 @@ class XbExitIpProbe {
                 },
               );
           if (_closed || response.statusCode != 200) return;
-          final value = source.parse(jsonDecode(utf8.decode(response.data!)));
+          final value = source.parseResponse(utf8.decode(response.data!));
           if (value != null &&
-              (!requireCountry || value.countryCode != null) &&
+              value.countryCode != null &&
+              (!validateIp || InternetAddress.tryParse(value.ip) != null) &&
               !_answer.isCompleted) {
             _answer.complete(value);
             cancel();

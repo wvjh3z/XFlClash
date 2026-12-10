@@ -7,6 +7,8 @@ import 'package:fl_clash/xboard/services/exit_ip_probe.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Requests implements HttpClientAdapter {
+  _Requests({this.expected = 9});
+  final int expected;
   final pending = <String, Completer<ResponseBody>>{};
   final cancelled = <String>{};
   int closed = 0;
@@ -19,7 +21,7 @@ class _Requests implements HttpClientAdapter {
   ) {
     final c = Completer<ResponseBody>();
     pending[options.uri.toString()] = c;
-    if (pending.length == 7 && !ready.isCompleted) ready.complete();
+    if (pending.length == expected && !ready.isCompleted) ready.complete();
     cancel?.then((_) => cancelled.add(options.uri.toString()));
     return c.future;
   }
@@ -53,13 +55,33 @@ class _Policy extends HttpOverrides {
 }
 
 void main() {
+  for (final host in ['chatgpt.com', 'www.cloudflare.com']) {
+    test('$host trace can win without IP format validation', () async {
+      final transport = _Requests();
+      final probe = XbExitIpProbe(dio: Dio()..httpClientAdapter = transport);
+      final answer = probe.run();
+      await transport.ready.future.timeout(const Duration(seconds: 2));
+      transport.answer('https://ipwho.is', {'ip': '203.0.113.1'});
+      await Future<void>.delayed(Duration.zero);
+      expect(transport.closed, 0);
+      transport.pending['https://$host/cdn-cgi/trace']!.complete(
+        ResponseBody.fromString('fl=abc\r\nip= displayed-value \r\nloc=hk\r\n', 200),
+      );
+      final result = await answer;
+      expect(result?.ip, 'displayed-value');
+      expect(result?.countryCode, 'HK');
+      expect(transport.closed, 1);
+    });
+  }
+
   test('update country probe ignores valid IP without country', () async {
-    final requests = _Requests();
+    final requests = _Requests(expected: 7);
     final dio = Dio()..httpClientAdapter = requests;
-    final probe = XbExitIpProbe(dio: dio, requireCountry: true);
+    final probe = XbExitIpProbe(dio: dio, sources: xbLegacyExitIpSources, validateIp: true);
     final result = probe.run();
     await requests.ready.future;
     requests.answer('https://ipwho.is', {'ip': '1.2.3.4'});
+    requests.answer('https://ipinfo.io/json', {'ip': 'invalid', 'country': 'US'});
     requests.answer('https://api.myip.com', {'ip': '1.2.3.5', 'cc': 'CN'});
     expect((await result)?.countryCode, 'CN');
     expect(requests.closed, 1);
@@ -84,7 +106,7 @@ void main() {
         expect(parsed?.ip, ip);
         expect(parsed?.countryCode, 'HK');
       }
-      for (final ip in ['', 'invalid', '999.999.1.1', null]) {
+      for (final ip in ['', '   ', null]) {
         expect(
           source.parse({source.ipKey: ip, source.countryKey: 'CN'}),
           isNull,
@@ -97,14 +119,14 @@ void main() {
   });
 
   test(
-    'all seven start together; invalid/HTTP error cannot win; cancel losers',
+    'all nine start together; missing IP/HTTP error cannot win; cancel losers',
     () async {
       final transport = _Requests();
       final probe = XbExitIpProbe(dio: Dio()..httpClientAdapter = transport);
       final future = probe.run();
       await transport.ready.future.timeout(const Duration(seconds: 10));
-      expect(transport.pending.length, 7);
-      transport.answer(xbLegacyExitIpSources[0].url, {'ip': 'invalid'});
+      expect(transport.pending.length, 9);
+      transport.answer(xbLegacyExitIpSources[0].url, {'country_code': 'CN'});
       transport.answer(xbLegacyExitIpSources[1].url, {
         'ip': '203.0.113.9',
         'cc': 'US',
@@ -116,7 +138,7 @@ void main() {
       expect((await future)?.ip, '203.0.113.3');
       await Future<void>.delayed(Duration.zero);
       expect(transport.closed, 1);
-      expect(transport.cancelled.length, 7);
+      expect(transport.cancelled.length, 9);
     },
   );
 
@@ -127,8 +149,12 @@ void main() {
       final probe = XbExitIpProbe(dio: Dio()..httpClientAdapter = transport);
       final result = probe.run();
       await transport.ready.future.timeout(const Duration(seconds: 10));
-      for (final s in xbLegacyExitIpSources) {
-        transport.answer(s.url, {'ip': 'invalid'});
+      for (final s in xbHomeExitIpSources) {
+        if (s.trace) {
+          transport.pending[s.url]!.complete(ResponseBody.fromString('ip=203.0.113.1\n', 200));
+        } else {
+          transport.answer(s.url, {s.ipKey: '203.0.113.1', s.countryKey: ''});
+        }
       }
       expect(await result, isNull);
       final pending = XbExitIpProbe(
@@ -168,10 +194,10 @@ void main() {
         settled = true;
       }),
     );
-    for (var i = 0; i < 20 && transport.pending.length < 7; i++) {
+    for (var i = 0; i < 20 && transport.pending.length < 9; i++) {
       await tester.pump(const Duration(milliseconds: 1));
     }
-    expect(transport.pending.length, 7);
+    expect(transport.pending.length, 9);
     await tester.pump(const Duration(seconds: 9));
     expect(settled, isFalse);
     await tester.pump(const Duration(seconds: 1));

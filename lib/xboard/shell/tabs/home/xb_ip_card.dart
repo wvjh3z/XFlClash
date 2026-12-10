@@ -1,6 +1,6 @@
 /// 形态 A 出口 IP 卡（spec `xboard-form-a-ui-revamp` / W3 · 原型 `.ipcard`）。
 ///
-/// 使用 Xboard 旧版七源探测器，经 [XbNetworkAdapter] 收口。
+/// 使用 Xboard 首页九源探测器，经 [XbNetworkAdapter] 收口。
 /// 与登录无关：游客 / 未连接也显示本地直连出口 IP；已连接显示 VPN 出口 IP。
 /// 标签格式「出口 IP (国家)」。点右侧刷新重新检测。
 library;
