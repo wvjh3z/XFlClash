@@ -3,6 +3,7 @@ import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart' show AppGlyphs, GlyphIcon;
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/nodes_tab.dart';
@@ -28,7 +29,7 @@ void main() {
       TargetPlatform.linux,
     ]) {
       testWidgets(
-        '$brand $platform follows upstream global visibility and entry',
+        '$brand $platform uses its mode-specific group policy',
         (tester) async {
           final desktop = platform != TargetPlatform.android;
           tester.view.physicalSize = desktop
@@ -37,7 +38,13 @@ void main() {
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.reset);
           final mode = StateProvider<Mode>((ref) => Mode.global);
-          final business = '$brand Select';
+          final brandB = brand == 'Daishu';
+          XboardConfig.bind(XboardConfig(
+            subscribeUserAgent: 'test', devApiEndpoint: '', devSubscriptionEndpoint: '',
+            debug: false, kIsTest: true, flavorId: brandB ? 'brand_b' : 'brand_a',
+          ));
+          addTearDown(XboardConfig.resetForTest);
+          final business = brandB ? '🖐️ 手动选择' : '$brand Select';
           final groups = [
             Group(
               name: business,
@@ -158,6 +165,7 @@ void main() {
           container.read(mode.notifier).state = Mode.rule;
           await tester.pumpAndSettle();
           expect(active(), business);
+          expect(find.text('主策略'), brandB ? findsOneWidget : findsNothing);
           expect(find.text('GLOBAL', findRichText: true), findsNothing);
           expect(find.text('Hidden', findRichText: true), findsNothing);
           container.read(mode.notifier).state = Mode.global;
@@ -173,8 +181,16 @@ void main() {
           await tester.pumpAndSettle();
           expect(
             active(),
-            business,
-          ); // Browsing other groups remains available.
+            brandB ? 'GLOBAL' : business,
+          );
+          if (brandB) {
+            await tester.drag(find.byType(XbNodeGroup), const Offset(-350, 0));
+            await tester.pumpAndSettle();
+            expect(active(), 'GLOBAL');
+            await tester.ensureVisible(find.text('GLOBAL', findRichText: true).first);
+            expect(find.text('唯一策略'), findsOneWidget);
+            expect(find.text('主策略'), findsNothing);
+          }
           container.read(mode.notifier).state = Mode.rule;
           await tester.pumpAndSettle();
           expect(active(), business);
@@ -203,8 +219,8 @@ void main() {
           await tester.pumpAndSettle();
           expect(
             find.text('GLOBAL', findRichText: true),
-            findsWidgets,
-          ); // Explicit visible GLOBAL follows upstream too.
+            brandB ? findsNothing : findsWidgets,
+          );
           if (desktop) {
             tester.view.physicalSize = const Size(440, 900);
             await tester.pumpAndSettle();

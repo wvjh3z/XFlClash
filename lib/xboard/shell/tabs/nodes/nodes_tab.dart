@@ -15,6 +15,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
+import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/navigation/plan_navigation.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
@@ -377,17 +378,21 @@ class _NodesTabState extends ConsumerState<NodesTab>
     final adapter = ref.watch(xbNodesAdapterProvider);
     final view = adapter.nodesView(ref);
 
-    // Match upstream's global-mode entry without pinning the user to GLOBAL:
-    // subsequent manual group browsing remains available until mode changes.
+    final brandB = XboardConfig.current.flavorId == 'brand_b';
+    final policy = !brandB ? XbGroupPolicy.normal :
+        view.isGlobal ? XbGroupPolicy.global : XbGroupPolicy.rule;
     if (_lastGlobalMode != view.isGlobal) {
-      if (view.isGlobal && (_lastGlobalMode != null || _selectedGroup == null)) {
+      if (!brandB && view.isGlobal && (_lastGlobalMode != null || _selectedGroup == null)) {
         _selectedGroup = view.preferredGroupName;
       }
       _lastGlobalMode = view.isGlobal;
     }
 
     // 无节点时保留空态，刷新状态由顶部按钮表达。
-    if (view.isEmpty) {
+    final groups = policy == XbGroupPolicy.rule
+        ? view.groups.where((group) => group.name != 'GLOBAL').toList()
+        : view.groups;
+    if (groups.isEmpty) {
       final phase = ref.watch(nodeReadPhaseProvider);
       if ((phase == NodeReadPhase.waitingForCore || phase == NodeReadPhase.coreUnavailable) &&
           ref.watch(subscriptionCoreDisconnectedProvider)) {
@@ -438,13 +443,16 @@ class _NodesTabState extends ConsumerState<NodesTab>
     }
 
     // Preserve browsing, then use the upstream entry if the selected group disappeared.
-    final groups = view.groups;
+    if (policy == XbGroupPolicy.global && !groups.any((group) => group.name == 'GLOBAL')) {
+      return _emptyShell(const XbEmptyState(icon: Icons.hourglass_empty,
+        title: '线路准备中', description: '正在等待全局策略组。'));
+    }
     final preferred = groups.firstWhere(
       (g) => g.name == view.preferredGroupName,
       orElse: () => groups.first,
     );
     final current = groups.firstWhere(
-      (g) => g.name == _selectedGroup,
+      (g) => g.name == (policy == XbGroupPolicy.global ? 'GLOBAL' : _selectedGroup),
       orElse: () => preferred,
     );
 
@@ -469,6 +477,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
         final pager = XbGroupTabs(
           key: ValueKey((revision, view.isGlobal)),
           groups: groups,
+          policy: policy,
           selected: current.name,
           targetNonce: _handledNonce,
           toolbarBuilder: singleToolbar

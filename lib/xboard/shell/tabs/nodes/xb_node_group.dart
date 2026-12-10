@@ -25,6 +25,9 @@ import 'package:fl_clash/xboard/widgets/xb_theme.dart' show XbTokens;
 import '../../adapters/xb_nodes_adapter.dart';
 import 'xb_group_delay_action.dart';
 
+bool _hasExclusiveBadge(XbNodeItem node) =>
+    node.name.contains('专线') || node.name.contains('客户端') || node.name.contains('专享');
+
 /// 自绘分组区块：测延迟按钮 + 节点行列表；分组名称由外层标签/侧栏展示。
 class XbNodeGroup extends ConsumerStatefulWidget {
   const XbNodeGroup({
@@ -117,7 +120,7 @@ class _XbNodeGroupState extends ConsumerState<XbNodeGroup> {
     final autoMode = group.isComputed && adapter.isAutoMode(ref, group.name);
 
     // 节点行（单列直排 / 多列网格）。
-    final alignBadges = widget.columns > 1 && group.nodes.any((n) => n.name.contains('专线'));
+    final alignBadges = widget.columns > 1 && group.nodes.any(_hasExclusiveBadge);
     final rows = group.nodes
         .map(
           (n) => _NodeRow(
@@ -285,7 +288,7 @@ class _NodeRow extends ConsumerWidget {
         ),
       ),
     );
-    final exclusive = node.name.contains('专线');
+    final exclusive = _hasExclusiveBadge(node);
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: exclusive || alignBadges

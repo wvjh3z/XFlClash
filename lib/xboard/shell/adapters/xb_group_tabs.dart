@@ -9,6 +9,17 @@ import 'package:prism_ui/prism_ui.dart' as prism;
 
 import 'xb_nodes_adapter.dart' show XbGroupSummary;
 
+enum XbGroupPolicy {
+  normal, rule, global;
+
+  bool allows(String name) => this != global || name == 'GLOBAL';
+  String? badge(String name) => switch ((this, name)) {
+    (global, 'GLOBAL') => '唯一策略',
+    (rule, '🖐️ 手动选择') => '主策略',
+    _ => null,
+  };
+}
+
 /// Uses the pinned upstream Prism popup, press surfaces and page transition.
 /// The strip's measurements/reveal follow v0.9.3 views/proxies/group_tabs.dart;
 /// ownership guards remain local so no upstream popup/source patch is needed.
@@ -20,6 +31,7 @@ class XbGroupTabs extends StatelessWidget {
     required this.onSelected,
     required this.groupBuilder,
     this.targetNonce = 0,
+    this.policy = XbGroupPolicy.normal,
     this.header,
     this.headerBuilder,
     this.toolbarBuilder,
@@ -31,6 +43,7 @@ class XbGroupTabs extends StatelessWidget {
   final Widget Function(BuildContext context, XbGroupSummary group)
   groupBuilder;
   final int targetNonce;
+  final XbGroupPolicy policy;
   final Widget? header;
   final Widget Function(BuildContext, XbGroupSummary)? headerBuilder;
   final Widget Function(BuildContext, XbGroupSummary, Widget)? toolbarBuilder;
@@ -74,6 +87,7 @@ class XbGroupTabs extends StatelessWidget {
         onSelected: onSelected,
         groupBuilder: groupBuilder,
         targetNonce: targetNonce,
+        policy: policy,
         header: header,
         headerBuilder: headerBuilder,
         toolbarBuilder: toolbarBuilder,
@@ -90,6 +104,7 @@ class _GroupPager extends StatefulWidget {
     required this.onSelected,
     required this.groupBuilder,
     required this.targetNonce,
+    required this.policy,
     required this.header,
     required this.headerBuilder,
     required this.toolbarBuilder,
@@ -100,6 +115,7 @@ class _GroupPager extends StatefulWidget {
   final ValueChanged<String> onSelected;
   final Widget Function(BuildContext, XbGroupSummary) groupBuilder;
   final int targetNonce;
+  final XbGroupPolicy policy;
   final Widget? header;
   final Widget Function(BuildContext, XbGroupSummary)? headerBuilder;
   final Widget Function(BuildContext, XbGroupSummary, Widget)? toolbarBuilder;
@@ -201,6 +217,7 @@ class _GroupPagerState extends State<_GroupPager>
     names: [for (final group in widget.groups) group.name],
     toolbar: toolbar,
     menuOpen: _menuOpen,
+    policy: widget.policy,
   );
 
   @override
@@ -251,7 +268,9 @@ class _GroupPagerState extends State<_GroupPager>
                     child: _strip(),
                   ),
                 Expanded(
-                  child: prism.TabBarView(
+                  child: widget.policy == XbGroupPolicy.global
+                      ? widget.groupBuilder(context, widget.groups[_selectedIndex])
+                      : prism.TabBarView(
                     controller: _controller,
                     children: [
                       for (final group in widget.groups)
@@ -381,8 +400,10 @@ class _GroupStrip extends StatefulWidget {
     required this.names,
     required this.toolbar,
     required this.menuOpen,
+    required this.policy,
   });
   final bool toolbar;
+  final XbGroupPolicy policy;
   final ValueNotifier<bool> menuOpen;
   final prism.TabController controller;
   final List<String> names;
@@ -398,6 +419,9 @@ class _GroupStripState extends State<_GroupStrip> {
   late final _selected = ValueNotifier(widget.controller.index);
   _GroupExtents? _extents;
   double? _toolbarWidth;
+
+  double _badgeInset(BuildContext context) => widget.policy == XbGroupPolicy.normal
+      ? 0 : MediaQuery.textScalerOf(context).scale(10) * .65 + 1;
 
   @override
   void initState() {
@@ -468,6 +492,7 @@ class _GroupStripState extends State<_GroupStrip> {
     // PopupMenu invokes this only after the return animation. The strip may
     // already have been retired by a new group list, mode or account.
     if (!mounted || index < 0 || index >= widget.names.length) return;
+    if (!widget.policy.allows(widget.names[index])) return;
     widget.controller.animateTo(index);
   }
 
@@ -512,6 +537,7 @@ class _GroupStripState extends State<_GroupStrip> {
                 width: width,
                 child: _DesktopGroupMenu(
                   names: widget.names,
+                  policy: widget.policy,
                   selected: widget.controller.index,
                   availableHeight: available,
                   onSelect: (i) => navigator.pop(i),
@@ -581,7 +607,23 @@ class _GroupStripState extends State<_GroupStrip> {
     ),
   );
 
-  Widget _strip(_GroupExtents extents, bool more) => ListView.custom(
+  Widget _strip(_GroupExtents extents, bool more) {
+    final list = _chipList(extents, more);
+    if (widget.policy == XbGroupPolicy.normal) return list;
+    // Let badges paint above the strip. Its bottom edge and the toolbar's
+    // layout height stay fixed, so the inset inside each item moves no chip.
+    return LayoutBuilder(builder: (context, bounds) {
+      final height = bounds.maxHeight + _badgeInset(context);
+      return OverflowBox(
+        alignment: Alignment.bottomCenter,
+        minHeight: height,
+        maxHeight: height,
+        child: list,
+      );
+    });
+  }
+
+  Widget _chipList(_GroupExtents extents, bool more) => ListView.custom(
     controller: _scroll,
     scrollDirection: Axis.horizontal,
     padding: EdgeInsetsDirectional.only(start: 16, end: more ? 0 : 16),
@@ -598,8 +640,11 @@ class _GroupStripState extends State<_GroupStrip> {
           builder: (context, selected, _) {
             final on = selected == index;
             final colors = prism.Theme.of(context).colorScheme;
+            final enabled = widget.policy.allows(widget.names[index]);
+            final badge = widget.policy.badge(widget.names[index]);
+            final Widget chip;
             if (widget.toolbar) {
-              return material.Material(
+              chip = material.Material(
                 color: colors.surfaceBright,
                 shape: material.StadiumBorder(
                   side: material.BorderSide(
@@ -622,7 +667,7 @@ class _GroupStripState extends State<_GroupStrip> {
                         )
                       : null,
                   child: material.InkWell(
-                    onTap: () => _select(index),
+                    onTap: enabled ? () => _select(index) : null,
                     child: Center(
                       child: prism.EmojiText(
                         widget.names[index],
@@ -637,23 +682,31 @@ class _GroupStripState extends State<_GroupStrip> {
                   ),
                 ),
               );
+            } else {
+              chip = prism.Card(
+                isSelected: on,
+                fillsSelection: true,
+                shape: prism.AppShape.full,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                onPressed: enabled ? () => _select(index) : null,
+                child: AnimatedDefaultTextStyle(
+                  duration: prism.midDuration,
+                  style: prism.AppTextStyle.subheadline
+                      .of(context, emphasized: true)
+                      .copyWith(color: on ? colors.onPrimary : colors.onSurfaceVariant),
+                  child: prism.EmojiText(widget.names[index], maxLines: 1),
+                ),
+              );
             }
-            return prism.Card(
-              isSelected: on,
-              fillsSelection: true,
-              shape: prism.AppShape.full,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              onPressed: () => _select(index),
-              child: AnimatedDefaultTextStyle(
-                duration: prism.midDuration,
-                style: prism.AppTextStyle.subheadline
-                    .of(context, emphasized: true)
-                    .copyWith(
-                      color: on ? colors.onPrimary : colors.onSurfaceVariant,
-                    ),
-                child: prism.EmojiText(widget.names[index], maxLines: 1),
+            if (widget.policy == XbGroupPolicy.normal) return chip;
+            return Stack(fit: StackFit.expand, children: [
+              Padding(
+                padding: EdgeInsets.only(top: _badgeInset(context)),
+                child: enabled ? chip : Opacity(opacity: .48, child: chip),
               ),
-            );
+              if (badge != null)
+                PositionedDirectional(top: 0, end: 0, child: IgnorePointer(child: _PolicyBadge(badge))),
+            ]);
           },
         ),
       ),
@@ -699,7 +752,7 @@ class _GroupStripState extends State<_GroupStrip> {
       height: prism.TonalButtonSize.section.button,
       child: ValueListenableBuilder<bool>(
         valueListenable: _hasMore,
-        child: _moreButton(),
+        child: widget.policy == XbGroupPolicy.normal ? _moreButton() : _desktopMoreButton(),
         builder: (context, more, button) => Row(
           children: [
             Expanded(
@@ -743,16 +796,18 @@ class _GroupStripState extends State<_GroupStrip> {
   }
 }
 
-/// Desktop only: the list stops at its last row or the window bottom.
+/// Anchored group menu with space for policy badges and disabled rows.
 class _DesktopGroupMenu extends StatefulWidget {
   const _DesktopGroupMenu({
     required this.names,
     required this.selected,
+    required this.policy,
     required this.availableHeight,
     required this.onSelect,
   });
   final List<String> names;
   final int selected;
+  final XbGroupPolicy policy;
   final double availableHeight;
   final ValueChanged<int> onSelect;
 
@@ -797,29 +852,52 @@ class _DesktopGroupMenuState extends State<_DesktopGroupMenu> {
           itemCount: widget.names.length,
           itemBuilder: (_, i) {
             final selected = i == widget.selected;
+            final name = widget.names[i];
+            final badge = widget.policy.badge(name);
+            final enabled = widget.policy.allows(name);
             return material.ListTile(
               minTileHeight: _rowHeight,
               dense: true,
               selected: selected,
+              enabled: enabled,
               selectedColor: colors.brightness == Brightness.dark
                   ? colors.onSurface
                   : null,
               selectedTileColor: colors.primary.withValues(alpha: .07),
-              title: prism.EmojiText(
-                widget.names[i],
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+              title: Row(children: [
+                Flexible(child: prism.EmojiText(name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                if (badge != null)
+                  Transform.translate(offset: const Offset(2, -5), child: _PolicyBadge(badge)),
+              ]),
               trailing: selected
                   ? material.Icon(material.Icons.check, size: 16, color: colors.primary)
                   : null,
-              onTap: () => widget.onSelect(i),
+              onTap: enabled ? () => widget.onSelect(i) : null,
             );
           },
         ),
       ),
     );
   }
+}
+
+class _PolicyBadge extends StatelessWidget {
+  const _PolicyBadge(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: const Color(0xffffedc8),
+      border: Border.all(color: const Color(0xffdcb875)),
+      borderRadius: BorderRadius.circular(5),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Text(text, style: const TextStyle(fontSize: 10, height: 1.3,
+          fontWeight: FontWeight.w700, color: Color(0xff69440d))),
+    ),
+  );
 }
 
 class _GroupExtents {

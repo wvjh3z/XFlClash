@@ -42,11 +42,16 @@ Future<Fixture> pumpGroups(
   bool outsideAction = false,
   bool trailing = false,
   bool desktop = false,
+  XbGroupPolicy policy = XbGroupPolicy.normal,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = Size(width, 800);
   addTearDown(tester.view.reset);
   final fixture = Fixture(count);
+  if (policy != XbGroupPolicy.normal) {
+    fixture.groups.insert(0, group('🖐️ 手动选择'));
+    if (policy == XbGroupPolicy.global) fixture.groups.insert(0, group('GLOBAL'));
+  }
   await tester.pumpWidget(
     prism.PrismApp(
       navigatorKey: fixture.navigator,
@@ -67,6 +72,7 @@ Future<Fixture> pumpGroups(
             if (!fixture.visible) return const Text('owner removed');
             final content = XbGroupTabs(
               groups: fixture.groups,
+              policy: policy,
               selected: fixture.selection ?? fixture.groups.first.name,
               targetNonce: fixture.targetNonce,
               headerBuilder: trailing
@@ -149,6 +155,48 @@ void main() {
     expect(last.hitTestable(), findsOneWidget);
     expect(fixture.calls, [fixture.groups.last.name]);
   });
+
+  for (final desktop in [false, true]) {
+    testWidgets('policy badge straddles the unmoved chip: desktop=$desktop', (tester) async {
+      const manual = '🖐️ 手动选择';
+      final fixture = await pumpGroups(tester, desktop: desktop);
+      fixture.update(() => fixture.groups.insert(0, group(manual)));
+      await tester.pumpAndSettle();
+      Rect chipRect(String name) {
+        final label = find.text(name, findRichText: true);
+        final chip = find.ancestor(of: label, matching: find.byType(
+          desktop ? material.InkWell : prism.Card,
+        )).first;
+        return tester.getRect(chip);
+      }
+
+      final before = chipRect(manual);
+      final neighbor = fixture.groups[1].name;
+      final neighborBefore = chipRect(neighbor);
+      await pumpGroups(tester, desktop: desktop, policy: XbGroupPolicy.rule);
+      expect(chipRect(manual), before);
+      expect(chipRect(neighbor), neighborBefore);
+      final badge = tester.getRect(find.text('主策略'));
+      expect(badge.top, lessThan(before.top));
+      expect(badge.bottom, greaterThan(before.top));
+    });
+    for (final policy in [XbGroupPolicy.rule, XbGroupPolicy.global]) {
+      testWidgets('policy menu: desktop=$desktop, $policy', (tester) async {
+        final fixture = await pumpGroups(tester, desktop: desktop, policy: policy);
+        final global = policy == XbGroupPolicy.global;
+        await tester.tap(find.byTooltip('展开全部分组'));
+        await tester.pumpAndSettle();
+        final menu = find.byKey(const ValueKey('desktop-group-menu'));
+        final manual = find.descendant(of: menu, matching: find.text('🖐️ 手动选择', findRichText: true));
+        expect(find.descendant(of: menu, matching: find.text(global ? '唯一策略' : '主策略')), findsOneWidget);
+        expect(tester.widget<material.ListTile>(find.ancestor(of: manual, matching: find.byType(material.ListTile))).enabled, !global);
+        await tester.tap(manual);
+        await tester.pumpAndSettle();
+        expect(menu, global ? findsOneWidget : findsNothing);
+        expect(fixture.calls, isEmpty);
+      });
+    }
+  }
 
   testWidgets('desktop menu re-selection reveals a manually scrolled-away chip', (tester) async {
     final fixture = await pumpGroups(tester, desktop: true);
