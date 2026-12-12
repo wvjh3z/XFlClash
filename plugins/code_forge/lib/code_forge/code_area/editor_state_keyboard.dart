@@ -83,6 +83,16 @@ extension _EditorStateKeyboard on _CodeForgeState {
     final undo = _undoRedoController;
     return [
       (keys: shortcuts.duplicate, edits: true, run: controller.duplicateLine),
+      if (widget.findShortcutsEnabled) ...[
+        (keys: shortcuts.showFindBar, edits: false, run: _findController.show),
+        (
+          keys: shortcuts.showFindAndReplaceBar,
+          edits: false,
+          run: () => _findController.show(replace: !_readOnly),
+        ),
+      ],
+      (keys: shortcuts.shiftLineUp, edits: true, run: controller.moveLineUp),
+      (keys: shortcuts.shiftLineDown, edits: true, run: controller.moveLineDown),
       (
         keys: shortcuts.deleteWordBackward,
         edits: true,
@@ -122,18 +132,6 @@ extension _EditorStateKeyboard on _CodeForgeState {
         keys: shortcuts.jumpToDocumentEndAndSelectText,
         edits: false,
         run: () => controller.pressDocumentEndKey(isShiftPressed: true),
-      ),
-      (keys: shortcuts.showFindBar, edits: false, run: _findController.show),
-      (
-        keys: shortcuts.showFindAndReplaceBar,
-        edits: false,
-        run: () => _findController.show(replace: !_readOnly),
-      ),
-      (keys: shortcuts.shiftLineUp, edits: true, run: controller.moveLineUp),
-      (
-        keys: shortcuts.shiftLineDown,
-        edits: true,
-        run: controller.moveLineDown,
       ),
       (
         keys: shortcuts.moveSelectionToPreviousWord,
@@ -287,13 +285,14 @@ extension _EditorStateKeyboard on _CodeForgeState {
       case LogicalKeyboardKey.end:
         controller.pressEndKey(isShiftPressed: shift);
       case LogicalKeyboardKey.escape:
-        if (!_findController.isActive &&
+        final closeFinder = widget.findShortcutsEnabled && _findController.isActive;
+        if (!closeFinder &&
             _controller.suggestions == null &&
             !controller.isSnippetActive) {
           return false;
         }
         controller.endSnippet();
-        _findController.hide();
+        if (closeFinder) _findController.hide();
         _controller.suggestionsNotifier.value = null;
       case LogicalKeyboardKey.tab:
         if (!_readOnly &&

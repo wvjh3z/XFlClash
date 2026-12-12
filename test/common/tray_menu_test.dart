@@ -171,11 +171,14 @@ void main() {
             isMacOS: platform == 'macos',
             isWindows: platform == 'windows',
           );
-          await update(_trayState(), on: target);
+          await update(_trayState(hotKeys: {
+            HotAction.globalMode: _bind(HotAction.globalMode, PhysicalKeyboardKey.keyG),
+          }), on: target);
           expect(_labels(showCall()), contains(Mode.rule.label));
           expect(_labels(showCall()), contains(Mode.global.label));
           expect(_labels(showCall()), isNot(contains(Mode.direct.label)));
           final item = _item(showCall(), Mode.global.label);
+          expect(item, isNot(contains('detail')));
           host.emit(TraySignalKind.itemSelected, item['id']! as int);
           expect(container.read(patchClashConfigProvider).mode, Mode.global);
           final rule = _item(showCall(), Mode.rule.label);

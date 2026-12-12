@@ -370,7 +370,7 @@ v0.9.2 主库 schema 21 是历史输入；当前 v0.9.3 主库 schema 23，品�
 <a id="f23"></a>
 ### F23 底座原生子页及设置恢复
 
-**源码补充**：原版ToolsView还含语言、桌面快捷键、自定义资源、免责声明、开发者和关于；原版导航另有DNS查询/日志。品牌当前未找到HotKeyView、CustomResourcesView、DnsQueriesView、LogsView、DeveloperView生产入口，语言/关于/免责声明按既有决定隐藏。新装macOS/Linux仍可能注册默认全局快捷键，注册不依赖设置页可达；是否开放管理入口或改变默认值另行决定，见UB-GAP-14。
+**源码补充**：原版ToolsView还含语言、桌面快捷键、自定义资源、免责声明、开发者和关于；原版导航另有DNS查询/日志。品牌当前未找到HotKeyView、CustomResourcesView、DnsQueriesView、LogsView、DeveloperView生产入口，语言/关于/免责声明按既有决定隐藏。品牌桌面运行时不注册全局热键；剪贴编辑与托盘点击保留。升级时核对品牌 manager 栈、原生子页、编辑器和 macOS 菜单注入，非品牌保留上游行为。
 
 **缺口关联**：UB-GAP-11/17，当前进度和关闭条件见本文缺口索引所指STATUS。
 

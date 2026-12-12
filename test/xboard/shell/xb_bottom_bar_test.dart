@@ -39,11 +39,45 @@ void main() {
     expect(tapped, 1);
   });
 
+  testWidgets('节点按压丢失结束事件，切到其他页后仍可直接点回，迟到抬手不重复切页', (tester) async {
+    final taps = <int>[];
+    await pump(tester, currentIndex: 0, onTap: taps.add);
+    final lost = await tester.startGesture(tester.getCenter(find.text('节点')));
+    await tester.pump(const Duration(milliseconds: 400));
+    for (final (label, index) in [('商店', 2), ('首页', 0), ('节点', 1)]) {
+      await tester.tap(find.text(label));
+      await pump(tester, currentIndex: index, onTap: taps.add);
+      await tester.pumpAndSettle();
+    }
+    expect(taps, [2, 0, 1]);
+    await lost.up();
+    await tester.pumpAndSettle();
+    expect(taps, [2, 0, 1]);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('选中项图标用主题色 primary', (tester) async {
     await pump(tester, currentIndex: 3, onTap: (_) {});
     // 选中「我的」→ person 实心图标，颜色 = primary。
     final icon = tester.widget<Icon>(find.byIcon(Icons.person));
     final ctx = tester.element(find.byIcon(Icons.person));
     expect(icon.color, Theme.of(ctx).colorScheme.primary);
+  });
+
+  testWidgets('按住底栏离开前台，恢复后不用重启就能点击原标签', (tester) async {
+    final taps = <int>[];
+    await pump(tester, currentIndex: 0, onTap: taps.add);
+    final lost = await tester.startGesture(tester.getCenter(find.text('节点')));
+    await tester.pump(const Duration(milliseconds: 400));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(taps, isEmpty);
+    await tester.tap(find.text('节点'));
+    expect(taps, [1]);
+    await lost.up();
+    await tester.pumpAndSettle();
+    expect(taps, [1]);
   });
 }

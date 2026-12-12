@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:fl_clash/xboard/config/desktop_shortcuts.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/shell/xboard_app_shell.dart';
 import 'package:fl_clash/xboard/shell/adapters/xb_ui_compatibility.dart';
@@ -44,7 +45,9 @@ Widget buildManagerStack({
       ? WindowManager(
           terminateSignals: terminateSignals,
           child: TrayManager(
-            child: HotKeyManager(child: ProxyManager(child: state)),
+            child: XboardConfig.current.formA
+                ? XbDesktopKeyboard(child: ProxyManager(child: state))
+                : HotKeyManager(child: ProxyManager(child: state)),
           ),
         )
       : AndroidManager(child: TileManager(child: state));

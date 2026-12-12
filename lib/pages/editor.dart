@@ -7,6 +7,7 @@ import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/features/editor/editor.dart';
 import 'package:fl_clash/providers/config.dart';
 import 'package:fl_clash/state.dart';
+import 'package:fl_clash/xboard/config/desktop_shortcuts.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
@@ -366,7 +367,7 @@ class _EditorPageState extends ConsumerState<EditorPage>
     return PopGuard(
       onPop: _handlePop,
       child: CallbackShortcuts(
-        bindings: {
+        bindings: xbDesktopShortcutsDisabled ? const {} : {
           _saveShortcut: _handleSave,
           _shortcuts.showFindBar: _handleSearch,
           _shortcuts.showFindAndReplaceBar: () => _handleSearch(replace: true),
@@ -917,6 +918,7 @@ class _CodeEditorState extends ConsumerState<_CodeEditor> {
       ..completionSource = widget.readOnly ? null : _completionSource
       ..onClipboardWriteFailed = _showClipboardWriteFailed;
     return CodeForge(
+      findShortcutsEnabled: !xbDesktopShortcutsDisabled,
       controller: widget.controller,
       findController: widget.findController,
       undoController: widget.undoController,
@@ -1045,11 +1047,14 @@ class FindPanel extends StatelessWidget implements PreferredSizeWidget {
     return Actions(
       actions: {
         DismissIntent: CallbackAction<DismissIntent>(
-          onInvoke: (_) => controller.hide(),
+          onInvoke: (_) {
+            if (!xbDesktopShortcutsDisabled) controller.hide();
+            return null;
+          },
         ),
       },
       child: CallbackShortcuts(
-        bindings: {
+        bindings: xbDesktopShortcutsDisabled ? const {} : {
           const SingleActivator(LogicalKeyboardKey.escape): controller.hide,
           const SingleActivator(LogicalKeyboardKey.enter, shift: true):
               controller.previous,
@@ -1276,7 +1281,7 @@ class _FindField extends StatelessWidget {
           hintText: hintText,
           controller: controller,
           focusNode: focusNode,
-          onSubmitted: onSubmitted,
+          onSubmitted: xbDesktopShortcutsDisabled ? null : onSubmitted,
           trailing: trailing,
         ),
       ),

@@ -1,4 +1,5 @@
 import 'package:fl_clash/xboard/config/xb_mode_policy.dart';
+import 'package:fl_clash/xboard/config/desktop_shortcuts.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -218,6 +219,7 @@ class AppTray implements TrayPort {
   }
 
   String? _shortcut(TrayState trayState, HotAction action) {
+    if (xbDesktopShortcutsDisabled) return null;
     final hotKey = trayState.hotKeys[action];
     final key = hotKey?.key;
     if (hotKey == null || key == null) {

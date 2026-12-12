@@ -24,7 +24,7 @@ class XbBottomBarItem {
 }
 
 /// 形态 A 自定义底栏（首页 / 节点 / 商店 / 我的）。
-class XbBottomBar extends StatelessWidget {
+class XbBottomBar extends StatefulWidget {
   const XbBottomBar({
     super.key,
     required this.currentIndex,
@@ -66,6 +66,42 @@ class XbBottomBar extends StatelessWidget {
   ];
 
   @override
+  State<XbBottomBar> createState() => _XbBottomBarState();
+}
+
+class _XbBottomBarState extends State<XbBottomBar> {
+  final _pressed = <int>{};
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onInactive: _cancelPresses);
+  }
+
+  // An interrupted touch can leave InkResponse tracking its first pointer
+  // indefinitely. Cancel only outstanding presses that began on this bar.
+  void _cancelPresses() {
+    for (final pointer in _pressed) {
+      WidgetsBinding.instance.cancelPointer(pointer);
+    }
+    _pressed.clear();
+  }
+
+  @override
+  void didUpdateWidget(XbBottomBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.currentIndex != oldWidget.currentIndex) _cancelPresses();
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    _pressed.clear();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Material(
@@ -77,17 +113,22 @@ class XbBottomBar extends StatelessWidget {
           height: 68,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(border: Border(top: BorderSide(color: scheme.outlineVariant))),
-          child: Row(
-            children: [
-              for (var i = 0; i < items.length; i++)
-                Expanded(
-                  child: _XbBottomBarSlot(
-                    item: items[i],
-                    selected: i == currentIndex,
-                    onTap: () => onTap(i),
+          child: Listener(
+            onPointerDown: (event) => _pressed.add(event.pointer),
+            onPointerUp: (event) => _pressed.remove(event.pointer),
+            onPointerCancel: (event) => _pressed.remove(event.pointer),
+            child: Row(
+              children: [
+                for (var i = 0; i < widget.items.length; i++)
+                  Expanded(
+                    child: _XbBottomBarSlot(
+                      item: widget.items[i],
+                      selected: i == widget.currentIndex,
+                      onTap: () => widget.onTap(i),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

@@ -1,4 +1,6 @@
 import 'package:fl_clash/application.dart';
+import 'package:fl_clash/xboard/config/desktop_shortcuts.dart';
+import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/manager/hotkey_manager.dart';
 import 'package:fl_clash/manager/manager.dart';
 import 'package:flutter/widgets.dart';
@@ -14,6 +16,7 @@ Widget? _childOf(Widget widget) {
     WindowManager(:final child) => child,
     TrayManager(:final child) => child,
     HotKeyManager(:final child) => child,
+    XbDesktopKeyboard(:final child) => child,
     ProxyManager(:final child) => child,
     AndroidManager(:final child) => child,
     TileManager(:final child) => child,
@@ -55,6 +58,21 @@ Widget _stack({required bool isDesktop}) {
 }
 
 void main() {
+  for (final brand in ['brand_a', 'brand_b']) {
+    test('$brand desktop retains tray without registering any hotkeys', () {
+      XboardConfig.bind(XboardConfig(
+        subscribeUserAgent: 'test', devApiEndpoint: '', devSubscriptionEndpoint: '',
+        debug: false, kIsTest: true, formA: true, flavorId: brand,
+      ));
+      addTearDown(XboardConfig.resetForTest);
+      final desktop = _chainFrom(_stack(isDesktop: true));
+      expect(desktop, contains(TrayManager));
+      expect(desktop, contains(XbDesktopKeyboard));
+      expect(desktop, isNot(contains(HotKeyManager)));
+      expect(_innermostChildOf(_stack(isDesktop: true)), same(_leaf));
+      expect(_chainFrom(_stack(isDesktop: false)), isNot(contains(XbDesktopKeyboard)));
+    });
+  }
   test('the desktop manager stack nests in ownership order', () {
     expect(_chainFrom(_stack(isDesktop: true)), [
       AppEnvManager,

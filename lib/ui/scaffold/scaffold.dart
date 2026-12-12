@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter, lerpDouble;
 
+import 'package:fl_clash/xboard/config/desktop_shortcuts.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
@@ -161,7 +162,9 @@ class ScaffoldState extends State<Scaffold>
         _searchCovered.value = _isSearch;
       }
     });
-    HardwareKeyboard.instance.addHandler(_handleSearchShortcut);
+    if (!xbDesktopShortcutsDisabled) {
+      HardwareKeyboard.instance.addHandler(_handleSearchShortcut);
+    }
   }
 
   Future<void> _updateSearchState(AppBarSearchStateBuilder builder) async {

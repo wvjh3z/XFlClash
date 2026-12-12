@@ -14,6 +14,23 @@ import '../inject_desktop_brand.dart';
 void main() {
   const app = 'OmoFly';
 
+  test('macOS brand keeps native menu actions and clipboard editing equivalents', () {
+    final original = File('macos/Runner/Base.lproj/MainMenu.xib').readAsStringSync();
+    final menu = disableMacMenuShortcuts(original);
+    for (final title in ['Find…', 'Minimize', 'Quit APP_NAME']) {
+      expect(menu, contains('title="$title"'));
+      final item = RegExp('<menuItem title="${RegExp.escape(title)}"[^>]*>').firstMatch(menu)![0]!;
+      expect(item, contains('keyEquivalent=""'));
+    }
+    for (final label in ['Cut', 'Copy', 'Paste', 'Select All', 'Undo', 'Redo']) {
+      expect(menu, contains('title="$label" keyEquivalent='));
+    }
+    expect(menu, contains('selector="terminate:"'));
+    expect(disableMacMenuShortcuts(menu), menu);
+    expect(restoreMacMenuShortcuts(menu), original);
+    expect(restoreMacMenuShortcuts(original), original);
+  });
+
   group('Runner branding survives real Git checkout', () {
     late _RunnerCheckoutFixture fixture;
     setUpAll(() {

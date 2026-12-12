@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:fl_clash/xboard/config/xboard_config.dart';
 
 import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
@@ -46,6 +47,19 @@ Widget _page({
 }
 
 void main() {
+  testWidgets('brand desktop opens search by button but not by keyboard', (tester) async {
+    XboardConfig.bind(const XboardConfig(
+      subscribeUserAgent: 'test', devApiEndpoint: '', devSubscriptionEndpoint: '',
+      debug: false, kIsTest: true, formA: true,
+    ));
+    addTearDown(XboardConfig.resetForTest);
+    await tester.pumpWidget(TestApp(wrapInProviderScope: true, child: _page(onSearch: (_) {})));
+    await _sendFind(tester);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.byTooltip('Search'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+  });
   testWidgets('the find shortcut opens search and refocuses the field', (
     tester,
   ) async {

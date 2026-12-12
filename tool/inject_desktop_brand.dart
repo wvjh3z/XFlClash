@@ -161,6 +161,9 @@ Future<void> main(List<String> argv) async {
     'linux/runner/my_application.cc': injectLinuxTitle,
     'macos/Runner/Configs/AppInfo.xcconfig': injectMacProductName,
     'macos/Runner/Info.plist': injectMacInfoPlist,
+    if (platform == 'macos')
+      'macos/Runner/Base.lproj/MainMenu.xib': (src, _) => doc is YamlMap && doc['form_a'] == true
+          ? disableMacMenuShortcuts(src) : restoreMacMenuShortcuts(src),
     'macos/packaging/dmg/make_config.yaml': injectDmgMakeConfig,
     'linux/packaging/appimage/make_config.yaml': injectAppImageBrand,
     'linux/packaging/rpm/make_config.yaml': injectMakeConfigNames,
@@ -190,6 +193,8 @@ Future<void> main(List<String> argv) async {
           identity,
           platform: platform,
         );
+      } else if (entry.key == 'macos/Runner/Base.lproj/MainMenu.xib' && doc is YamlMap && doc['form_a'] == true) {
+        throw const FormatException('Missing macOS main menu');
       } else if (entry.key.startsWith('windows/packaging/exe/')) {
         throw const FormatException('Windows installer input is missing');
       }
@@ -296,6 +301,30 @@ flutter_launcher_icons:
 }
 
 // ───────── 纯变换（可单测；幂等：再跑一次结果不变）─────────
+
+/// Remove application key equivalents, not menu items or text-editing commands.
+String disableMacMenuShortcuts(String src) {
+  const editing = {
+    'Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Paste and Match Style', 'Select All',
+    'Jump to Selection', 'Show Spelling and Grammar', 'Check Document Now',
+  };
+  return src.replaceAllMapped(RegExp(r'<menuItem\b[^>]*>'), (match) {
+    final tag = match[0]!;
+    final title = RegExp(r'\btitle="([^"]*)"').firstMatch(tag)?.group(1);
+    final key = RegExp(r' keyEquivalent="([^"]+)"').firstMatch(tag);
+    if (editing.contains(title) || key == null) return tag;
+    final marker = base64.encode(utf8.encode(key[1]!));
+    return '<!--xb-menu-key:$marker-->${tag.replaceRange(key.start, key.end, ' keyEquivalent=""')}';
+  });
+}
+
+/// Reverse only this injector's change when packaging another form from
+/// the same checkout; never reset unrelated edits to the menu.
+String restoreMacMenuShortcuts(String src) => src.replaceAllMapped(
+  RegExp(r'<!--xb-menu-key:([A-Za-z0-9+/=]+)-->(<menuItem\b[^>]*>)'),
+  (match) => match[2]!.replaceFirst(' keyEquivalent=""',
+      ' keyEquivalent="${utf8.decode(base64.decode(match[1]!))}"'),
+);
 
 /// Windows 窗口标题使用 ASCII 源码的 Unicode 宽字符串，独立于 MSVC 代码页。
 String injectWindowsTitle(String src, String appName) {
