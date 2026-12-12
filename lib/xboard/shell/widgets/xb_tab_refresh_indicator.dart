@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-/// Only Nodes/Mine opt into the Android no-spinner presentation.
+/// Mine uses the Android no-spinner presentation.
 /// The refresh gesture, threshold, Future and other platforms stay native.
 class XbTabRefreshIndicator extends StatelessWidget {
   const XbTabRefreshIndicator({

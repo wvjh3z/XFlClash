@@ -1,4 +1,4 @@
-/// 下拉手势接到既有按钮动作：同页防重与 60 秒冷却、游客及会话边界。
+/// 我的支持下拉，节点仅按钮刷新；覆盖防重、冷却、游客及会话边界。
 library;
 
 import 'dart:async';
@@ -220,6 +220,12 @@ Finder _cooldown(bool nodes) => _inside(
 );
 
 Future<void> _pull(WidgetTester tester, {required bool nodes}) async {
+  if (nodes) {
+    await tester.drag(_tab(true), const Offset(0, 450));
+    await _finishAnimations(tester);
+    expect(_inside(true, find.byType(RefreshIndicator)), findsNothing);
+    return;
+  }
   final indicator = _inside(nodes, find.byType(RefreshIndicator));
   expect(indicator, findsOneWidget);
   final scrollable = find.descendant(
@@ -335,7 +341,7 @@ void main() {
     });
 
     for (final nodes in [_Nodes.populated, _Nodes.empty]) {
-      testWidgets('节点 $width/${nodes.name}：短内容可下拉，按钮与下拉共用在途和 CD', (
+      testWidgets('节点 $width/${nodes.name}：下拉不刷新，按钮保留在途和 CD', (
         tester,
       ) async {
         final response = Completer<XbSyncOutcome>();
@@ -348,6 +354,9 @@ void main() {
         }
         expect(f.syncCalls, 0, reason: '渲染节点页面不会自动手动强刷订阅');
         await _pull(tester, nodes: true);
+        expect(f.syncCalls, 0);
+        await tester.tap(_inside(true, find.text('刷新节点')));
+        await tester.pump();
         expect(f.syncCalls, 1);
         _expectBusy(tester, nodes: true);
         if (capsuleSize != null) {
@@ -423,10 +432,12 @@ void main() {
   });
 
   for (final nodes in [_Nodes.expired, _Nodes.exhausted]) {
-    testWidgets('节点 ${nodes.name} 空态：仍能通过下拉进入既有 force 订阅同步', (tester) async {
+    testWidgets('节点 ${nodes.name} 空态：下拉不触发同步，按钮仍可刷新', (tester) async {
       final f = await _pump(tester, page: _Page.nodes, nodes: nodes);
       expect(find.text('可用测试节点', findRichText: true), findsNothing);
       await _pull(tester, nodes: true);
+      expect(f.syncCalls, 0);
+      await tester.tap(_inside(true, find.text('刷新节点')));
       await _finishAnimations(tester);
       expect(f.syncCalls, 1);
       expect(_cooldown(true), findsOneWidget);
@@ -466,7 +477,7 @@ void main() {
     expect(find.text('可用测试节点', findRichText: true), findsNothing);
   });
 
-  testWidgets('节点：同步失败保留旧节点，下拉可立即重试', (tester) async {
+  testWidgets('节点：同步失败保留旧节点，仅按钮可立即重试', (tester) async {
     final f = _Fixture();
     when(() => f.sync.sync(force: true)).thenAnswer((_) async {
       f.syncCalls++;
@@ -481,17 +492,22 @@ void main() {
     expect(find.text('节点信息已安全更新'), findsNothing);
     expect(_cooldown(true), findsNothing);
     await _pull(tester, nodes: true);
+    expect(f.syncCalls, 1);
+    await tester.tap(findActionLabel('刷新节点'));
+    await _finishAnimations(tester);
     expect(f.syncCalls, 2);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('我的与节点各自维护 CD：我的下拉进入冷却不会阻止节点下拉', (tester) async {
+  testWidgets('我的与节点各自维护 CD：我的下拉进入冷却不会阻止节点按钮刷新', (tester) async {
     final f = await _pump(tester, page: _Page.both, width: 1280);
     await _pull(tester, nodes: false);
     await _finishAnimations(tester);
     expect(_cooldown(false), findsOneWidget);
     expect(findActionLabel('刷新节点'), findsOneWidget);
     await _pull(tester, nodes: true);
+    expect(f.syncCalls, 0);
+    await tester.tap(findActionLabel('刷新节点'));
     await _finishAnimations(tester);
     expect(f.accountCalls, 1);
     expect(f.syncCalls, 1);
@@ -555,12 +571,20 @@ void main() {
   }
 
   for (final nodes in [false, true]) {
-    testWidgets('${nodes ? '节点' : '我的'}：旧账号下拉晚到，不给新账号施加 CD', (tester) async {
+    testWidgets('${nodes ? '节点' : '我的'}：旧账号刷新晚到，不给新账号施加 CD', (tester) async {
       final f = _Fixture()
         ..accountResponse = Completer<XbResult<XbDomainSubscription>>()
         ..syncResponse = Completer<XbSyncOutcome>();
       await _pump(tester, page: nodes ? _Page.nodes : _Page.mine, fixture: f);
-      await _pull(tester, nodes: nodes);
+      Future<void> refresh() async {
+        if (nodes) {
+          await tester.tap(findActionLabel('刷新节点'));
+          await tester.pump();
+        } else {
+          await _pull(tester, nodes: false);
+        }
+      }
+      await refresh();
       final auth = f.container.read(authStateProvider.notifier);
       auth.markUnauthenticated();
       await tester.pump();
@@ -582,7 +606,7 @@ void main() {
       expect(_cooldown(nodes), findsNothing);
       expect(f.profileLoads, bLoads);
       expect(find.text('套餐已过期，请前往续费 / 购买'), findsNothing);
-      await _pull(tester, nodes: nodes);
+      await refresh();
       await _finishAnimations(tester);
       expect(nodes ? f.syncCalls : f.accountCalls, 2);
       expect(_cooldown(nodes), findsOneWidget);

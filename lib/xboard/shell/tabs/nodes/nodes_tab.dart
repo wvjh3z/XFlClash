@@ -32,7 +32,6 @@ import '../../../../ui/icons/icons.dart'
 import '../../adapters/xb_nodes_adapter.dart';
 import '../../adapters/xb_group_tabs.dart';
 import '../../widgets/xb_responsive.dart';
-import '../../widgets/xb_tab_refresh_indicator.dart';
 import 'xb_node_group.dart';
 import 'xb_group_delay_action.dart';
 import 'xb_node_capsule_action.dart';
@@ -301,18 +300,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
           refreshing: _refreshing,
           cooldownSec: cooldownSeconds,
         ),
-        Expanded(
-          child: XbTabRefreshIndicator(
-            onRefresh: _refreshNodes,
-            // 空态自身已有滚动容器：只调整其物理规则，不再嵌套另一层滚动。
-            child: ScrollConfiguration(
-              behavior: ScrollConfiguration.of(context).copyWith(
-                physics: const AlwaysScrollableScrollPhysics(),
-              ),
-              child: body,
-            ),
-          ),
-        ),
+        Expanded(child: body),
       ],
     );
   }
@@ -510,18 +498,15 @@ class _NodesTabState extends ConsumerState<NodesTab>
                       ),
                     ),
                   Expanded(
-                    child: XbTabRefreshIndicator(
-                      onRefresh: _refreshNodes,
-                      child: XbNodeGroup(
-                        key: ValueKey(group.name),
-                        group: group,
-                        columns: group.kind == XbGroupKind.relay ? 1 : columns,
-                        showDelayAction: false,
-                        scrollToNode: group.name == current.name
-                            ? scrollNode
-                            : null,
-                        scrollNonce: _handledNonce,
-                      ),
+                    child: XbNodeGroup(
+                      key: ValueKey(group.name),
+                      group: group,
+                      columns: group.kind == XbGroupKind.relay ? 1 : columns,
+                      showDelayAction: false,
+                      scrollToNode: group.name == current.name
+                          ? scrollNode
+                          : null,
+                      scrollNonce: _handledNonce,
                     ),
                   ),
                 ],
@@ -911,7 +896,7 @@ class _ExhaustedNodes extends StatelessWidget {
 }
 
 /// Narrow Android prompts share the guest panel's geometry; other surfaces
-/// retain their existing empty-state layout and pull-to-refresh scroll view.
+/// retain their existing scrollable empty-state layout.
 class _NodeAvailabilityPrompt extends StatelessWidget {
   const _NodeAvailabilityPrompt({
     required this.icon, required this.title, required this.description,
