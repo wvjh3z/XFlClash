@@ -10,6 +10,8 @@ class DataDirectoryLock {
   RandomAccessFile? _accessFile;
   Future<bool>? _pending;
 
+  bool get isHeld => _accessFile != null;
+
   Future<bool> acquire() {
     if (_accessFile != null) return Future.value(true);
     return _pending ??= _acquire().whenComplete(() => _pending = null);

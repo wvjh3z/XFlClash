@@ -56,10 +56,11 @@ void main() {
       '${os.name}: actual output and companion captured outside app assets',
       () async {
         final (input, output, binary) = fixture(os);
-        if (os == OS.windows)
+        if (os == OS.windows) {
           File.fromUri(
             binary.uri.resolve('rust_api.pdb'),
           ).writeAsStringSync('pdb');
+        }
         if (os == OS.macOS) {
           final dwarf = File(
             '${binary.path}.dSYM/Contents/Resources/DWARF/librust_api.dylib',
@@ -92,6 +93,50 @@ void main() {
       },
     );
   }
+  test('macOS tracks published dSYM files on reuse and repair', () async {
+    final (input, output, binary) = fixture(OS.macOS);
+    const relative = 'Contents/Resources/DWARF/symbol #1%';
+    final source = File('${binary.path}.dSYM/$relative');
+    source.parent.createSync(recursive: true);
+    source.writeAsStringSync('dwarf');
+    final capture = Directory(
+      '${root.path}/build/sentry-hook-inputs/macos/x64',
+    );
+    final runtime = File('${capture.path}/librust_api.dylib');
+    final dwarf = File('${runtime.path}.dSYM/$relative');
+    final manifest = File('${capture.path}/manifest.json');
+    final asset = output.build().assets.code.single;
+
+    Future<void> checkCapture() async {
+      final result = BuildOutputBuilder()..assets.code.add(asset);
+      await captureXboardNativeSymbols(input, result);
+      expect(
+        result.build().dependencies,
+        unorderedEquals([
+          capture.uri,
+          runtime.uri,
+          manifest.uri,
+          dwarf.uri,
+          dwarf.parent.uri,
+          dwarf.parent.parent.uri,
+          dwarf.parent.parent.parent.uri,
+          Directory('${runtime.path}.dSYM').uri,
+        ]),
+      );
+      expect(dwarf.readAsStringSync(), 'dwarf');
+    }
+
+    await checkCapture();
+    dwarf.setLastModifiedSync(DateTime.utc(2001));
+    final modified = dwarf.lastModifiedSync();
+    await checkCapture();
+    expect(dwarf.lastModifiedSync(), modified);
+    dwarf.deleteSync();
+    await checkCapture();
+    final stale = File('${dwarf.path}.old')..writeAsStringSync('stale');
+    await checkCapture();
+    expect(stale.existsSync(), isFalse);
+  });
   test('missing Windows PDB fails, without a success record', () async {
     final (input, output, _) = fixture(OS.windows);
     await expectLater(

@@ -2,6 +2,52 @@
 
 <a id="构建失败经验索引"></a>
 
+### v0.9.5 · 桌面恢复与符号缓存复核（2026-12-14）
+
+`3083c52d` 后工作区，Linux x64 / Flutter 3.50.1，非出包任务。
+
+反向验证时不能只看退出码。Windows 注册替身最初因缺少返回值报错，补上成功返回值，再确认 `verifyZeroInteractions` 检出注册实参。窗口取消最初只断言没有迟到写入，移除 `getBounds` 后的提前返回仍可通过：后一道保护阻止写入却没有阻止多余查询。现额外断言未启动 `getDisplays`，单独去除任一处保护都应失败。
+
+- 错误页首次原生插件返回 false 后，晚到绑定虽然成功，重试却因 `retries != 0` 跳过底座。现自动重试复用绑定，显式激活仍先试插件。另在 `setPreventClose`、`getBounds` 和光标查询处挂起，超时或退出后再放行，原实现会追加标题栏或位置变更。在异步结果写回前核验阶段和时限。`xb_launch_recovery_test.dart` 覆盖晚绑定与三处各两种取消情形。已交给系统的请求不能由 Dart 追溯撤回。
+- 用目录占用测试锁路径，打开失败后旧错误页清理回调仍成功。`xb_unlocked_recovery_test.dart` 使用隔离目录、模拟偏好和缓存路径，校验无锁拒绝、数据保留、取锁后允许清理且不删除锁文件。只改入口回调，保留原确认、失败提示与退出流程。
+- `tool/test/native_hook_environment_test.py` 用真实钩子哈希验证：新增嵌套 dSYM 文件原来不触发失效，两个品牌变更 `owned_process_cleanup.py` 也未重建。Rust 逐层登记发布目录与文件；Go 纳入提取器直接导入的本地模块。对四个 Python 输入逐项改动，要求重建一次后恢复命中；向 DWARF 目录注入多余文件，要求哈希失效、重跑后移除。环境组 10 项、独立包 50 项通过。Linux Release/Profile 使用小型 ELF 夹具；Windows 配置清单不等同于原生 PDB，macOS 夹具不等同于签名包。
+
+### v0.9.5 · CodeForge 长行宽度与测试帧数（2026-12-14）
+
+**后续修复**：仅调整 `test/plugins/code_forge/caret_scroll_test.dart`，按原下限等待实际宽度，最多六帧。禁止记录宽度后仍在 0 对 1257.6 的断言失败。恢复后编辑器、CodeForge 及符号组合 279 通过、2 跳过；以下为修复前证据。
+
+Linux x64 / Flutter 3.50.1，`3083c52d` 后桌面策略工作区。`python3 tool/flutter_check.py --no-pub test/plugins/code_forge/caret_scroll_test.dart` 最后一项在 `settle(tester, 2)` 后要求横向范围 ≥1257.6，实际为 0。合跑和单跑均复现。该测试用 `pumpEditor` 直接创建插件，不经过品牌编辑器。隔离副本要保留 `core/` 等仓库结构，否则即使关闭业务编译，setup 也会先拒绝不完整的仓库。
+
+对照：分别使用 `3083c52d` 的插件和编辑器、恢复到 `deba70d8` 的插件和新编辑器。两组原断言都失败；在临时副本把跳转后的等待拆成逐帧 `settle(tester, 1)`，记录纵向偏移 2800、视口 300，横向范围均为 0、0、1276.8，直到第 8 帧保持 1276.8。`renderer_layout.dart` 的 `_recordExtent` 在绘制发现长行后通过帧末回调请求重新布局。当前证据说明本机两帧不足，未证明其他平台固定需要三帧。未改插件渲染、原测试或阈值，原用例仍失败；后续核对上游测试时应以有界等待实际布局结果和原宽度下限作对照。
+
+同批 `setup_hooks` 离线锁校验缺 `_fe_analyzer_shared 108.0.0` 与 `analyzer 14.4.0`，在隔离包执行 `dart pub get --enforce-lockfile` 补齐，保留原锁，50 项通过。生产窗口接线源码检查会归一化尾逗号，断言需包含完整调用的右括号，避免仅匹配逗号结尾的前缀。
+
+首次品牌全量回归使用更新前复制的 101 个定位，`reuse_anchors_test.dart` 报 5 漂移、5 丢失。同步配套 Docs 后 100 项精确命中，原全量入口重跑 4568 通过、17 跳过。退役插件补丁还需同步交付索引，否则白名单会从旧索引读到两个已退役路径；不要扩大锚点窗口或重新授权旧路径。
+
+### v0.9.5 · 资源探针时间戳和测试服务自身滞留（2026-12-14）
+
+Linux x64 / Flutter 3.50.1，`3083c52d` 后工作区、Docs `a24e1da` 后，本地专项，无出包。首次 VM 采样把 `dateLastServiceGC` 直接转为 `int`，但协议返回十进制字符串，导致类型错误。改为解析数值并要求回收时间戳更新；无 VM 服务或无新样本时不能给出通过结论。使用正式 `openProfileDatabase` 连接工厂，避免工具目录调用限测试使用的构造器。
+
+盯住 RSS 和系统 FD 仍可能漏掉托管对象。初次分组实验中，反复绑定和关闭回环 HTTP 服务，即使不执行应用请求，仍每次增加一个 `_HttpServer` 及关联的 `_NativeSocket`；系统 Socket 计数不变。当前 Dart SDK `_HttpServer._maybePerformCleanup` 仅在会话管理器已初始化时移除 `_servers` 登记。给测试服务显式设置 `sessionTimeout` 并追踪其弱引用；不能仅靠关服成功或延长等待判定对象已回收。这是测试环境现象，不能据此认定品牌网络客户端泄漏。复核入口为 `python3 tool/check_resource_leaks.py --verify-detector`，四项受控滞留必须先被检出，正常运行再独立验收；原生进程不在范围内。
+
+### v0.9.5 · 迟到绑定与显窗测试的可见性反馈（2026-12-14）
+
+客户端 `3083c52d` 后 S1–S5 工作区，Docs `a24e1da` 后，本地 Linux x64 / Flutter 3.50.1，非出包任务。首轮形态 A 窗口组 86 通过、1 跳过、1 失败：`explicit activation can reveal a silent placeholder` 在卸载后留下 2 秒通道超时定时器。原假窗只记录 `show` 和 `focus`，之后仍报不可见，因而生产代码正确进入了备用路径。成功夹具现让 `show` 更新可见性，另测不可见、拒绝、丢失回执及 Win32 首次绑定 `SW_HIDE`，不通过延长 `pump` 掩盖失败。格式化启动页还触发字号与字重登记过期，保留原渲染表达式后真实 Git 根 lint 39 项通过，未改免检范围。
+
+复查请按启动维护指南执行 `test/xboard/startup/`、`xb_startup_*` 与底座 `test/common/window*_test.dart`，特别是用显式形态 A 和非形态 A 分别运行 `xb_startup_silent_entry_test.dart`。除调用次数外，须验证交接后的实际可见性、退出监听和后续显隐队列。受控窗口替身不能衡量平台是否准许抢前台或撤销已提交的原生请求。
+
+### v0.9.5 · 启动显窗回执与 Flutter 测试时钟（2026-12-14）
+
+Linux x64 / Flutter 3.50.1，客户端 `3083c52d` 后 B+ 工作区，Docs `a24e1da` 后，非发行任务。`xb_launch_recovery_test.dart` 首轮与旧窗口组合跑 71 通过、1 跳过、3 失败：失败页仅收到一次请求，激活用例未收到首条回执。旧用例只覆盖首次成功；新增用例在通用 `setUp` 注册异步通道并在通道内断言，不能可靠地用 `testWidgets` 虚拟时钟推进。改为在各用例内安装通道、记录参数并在 `pump` 后断言，未延长业务超时。原 9 项恢复测试均通过；R1–R5 负控须分别检出取消重试、重新阻塞激活、取消队列判断、提前释放首帧和丢失 Rust 原始错误。入口为 `python3 tool/flutter_check.py --no-pub test/xboard/startup/`，显式品牌开关和设备验证边界见维护指南。模拟时钟和窗口替身不能替代三桌面实机行为。
+
+补测 Rust 正常、窗口绑定持续拒绝时，`unawaited_return_in_try_block` 拦下两处直接返回备用 Future 的写法；改为在 `try` 内 `await`，使异步异常进入同一层重试处理。定向分析通过，形态 A 启动会话、窗口和锁组 80 通过、1 跳过，五项隔离负控均命中。完整的跨平台验收仍需真实主窗、焦点和进程退出验证。
+
+### v0.9.5 · 启动锁异常夹具的类型检查（2026-12-14）
+
+将 `test/xboard/storage/single_instance_lock_test.dart` 纳入定向分析时，`StateError` 与 `FileSystemException` 混合列表中的元素被推断为 `Object`，原 `async => throw error` 命中 `only_throw_errors`。路径回调改为返回 `Future<String>.error(error)`，仍要求两种错误原样传出；另用跨进程竞争验证锁占用返回 false。用 `flutter analyze --no-pub test/xboard/storage/single_instance_lock_test.dart` 和 `python3 tool/flutter_check.py --no-pub test/xboard/storage/single_instance_lock_test.dart` 分别验证类型和行为。
+
+本地 B+ 工作区（客户端 `3083c52d` 后、Docs `a24e1da` 后，Linux x64 / Flutter 3.50.1），无发行编号。原模块 CI 仅分析 `lib/xboard`，运行测试不等于检查测试文件的 lint。修正后将该夹具与其他启动改动一并分析，无问题；含锁测试的品牌与契约组 4488 通过、17 跳过、0 失败。后续修改夹具须将测试文件纳入定向分析。该问题无原生构建步骤，不代表在 Windows/macOS 上实际执行过锁竞争。
+
 ### v0.9.5 · Xboard CI 私有 SDK 认证恢复与 Linux GTK 开发包缺失（2026-12-14）
 
 客户端 `5a5c641f`、Docs `6386b26` 已分别推送并回读。[模块检查](https://github.com/wvjh3z/XFlClash/actions/runs/49282772396) 通过工作流静态检查、distributor 准备和发行契约检查，在 SDK clone 阶段退出 128。[同提交的 SDK 专项诊断](https://github.com/wvjh3z/XFlClash/actions/runs/49283069309) 产物 `sdk-access-diagnostic`：`repository_access` 返回 401 `authentication_rejected`，`checkout_attempted=false`。不能由此判断具体失效原因或固定提交不存在。IDE 推送成功不验证 Actions 认证。

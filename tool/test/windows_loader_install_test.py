@@ -125,6 +125,8 @@ class WindowsLoaderInstallTest(unittest.TestCase):
             WINDOWS_CMAKE.with_name("xboard_sentry_symbols.cmake"),
             source / "xboard_sentry_symbols.cmake",
         )
+        shared = Path("tool/cmake/xboard_sentry_targets.cmake")
+        write_file(source.parent / shared, (WINDOWS_CMAKE.parents[1] / shared).read_bytes())
         shutil.copyfile(
             WINDOWS_CMAKE.with_name("xboard_webview_shutdown.cmake"),
             source / "xboard_webview_shutdown.cmake",

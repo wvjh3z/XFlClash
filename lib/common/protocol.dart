@@ -5,8 +5,10 @@ import 'package:rust_api/rust_api.dart' as rust_api;
 import 'constant.dart';
 import 'print.dart';
 
-const _brandScheme = String.fromEnvironment('XB_URL_SCHEME');
-const protocolSchemes = _brandScheme == ''
+// A configured brand scheme identifies an isolated client. It is not a
+// request to claim the scheme or consume pending platform links.
+const externalLinksEnabled = String.fromEnvironment('XB_URL_SCHEME') == '';
+const protocolSchemes = externalLinksEnabled
     ? ['clash', 'clashmeta', 'flclash']
     : <String>[];
 
@@ -66,7 +68,7 @@ class Protocol {
   }
 
   Future<void> registerWindows(List<String> schemes) async {
-    if (_brandScheme.isNotEmpty) return;
+    if (!externalLinksEnabled || schemes.isEmpty) return;
     for (final scheme in schemes) {
       final registered = await rust_api.registerUrlScheme(
         scheme: scheme,
@@ -79,7 +81,7 @@ class Protocol {
   }
 
   Future<void> registerLinux(List<String> schemes) async {
-    if (_brandScheme.isNotEmpty) return;
+    if (!externalLinksEnabled || schemes.isEmpty) return;
     final env = Platform.environment;
     final home = env['HOME'];
     if (home == null || home.isEmpty) {

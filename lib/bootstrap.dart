@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:fl_clash/common/boot_guard.dart';
 import 'package:fl_clash/common/boot_record.dart';
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/xboard/config/desktop_policy.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/config/xb_brand_defaults.dart';
 import 'package:fl_clash/xboard/storage/data_directory_lock.dart';
@@ -43,8 +44,22 @@ class Bootstrap {
 
   BootDecision _bootDecision = const BootDecision();
   Object? _resetMixedPort;
+  bool _windowRequested = false;
 
-  Future<ProviderContainer> init(int version) async {
+  /// A reopen during startup overrides silent launch once, not the saved pref.
+  void requestWindowOnAttach() => _windowRequested = true;
+
+  @visibleForTesting
+  bool takeWindowRequest({required bool silentLaunch}) {
+    final show = _windowRequested || !silentLaunch;
+    _windowRequested = false;
+    return show;
+  }
+
+  Future<ProviderContainer> init(
+    int version, {
+    ValueChanged<bool>? onSilentLaunchKnown,
+  }) async {
     globalState.appEnv = const String.fromEnvironment(
       'APP_ENV',
       defaultValue: 'pre',
@@ -53,7 +68,7 @@ class Bootstrap {
     trayPort = appTray;
     navigationPort = navigation;
     final dynamicColor = await _initDynamicColor();
-    return _initData(version, dynamicColor);
+    return _initData(version, dynamicColor, onSilentLaunchKnown);
   }
 
   Future<DynamicColorSeeds> _initDynamicColor() async {
@@ -95,15 +110,22 @@ class Bootstrap {
   Future<ProviderContainer> _initData(
     int version,
     DynamicColorSeeds dynamicColor,
+    ValueChanged<bool>? onSilentLaunchKnown,
   ) async {
     await _claimDataDirectory();
     globalState.packageInfo = await PackageInfo.fromPlatform();
     final storedConfig = await preferences.getConfigMap();
+    final settings = storedConfig?['appSettingProps'];
+    if (settings case {'silentLaunch': final bool silent}) {
+      onSilentLaunchKnown?.call(silent);
+    }
     _resetMixedPort = unusableMixedPort(storedConfig?['patchClashConfig']);
     var config = await xbMigrateBrandDefaults(
       migrate: migration.run,
       save: preferences.saveConfig,
     );
+    // Publish the migrated setting before recovery, database or window I/O.
+    onSilentLaunchKnown?.call(config.appSettingProps.silentLaunch);
     if (_resetMixedPort != null) {
       await preferences.saveConfig(config);
     }
@@ -148,7 +170,11 @@ class Bootstrap {
       getLocaleForString(config.appSettingProps.locale) ??
           WidgetsBinding.instance.platformDispatcher.locale,
     );
-    await window?.init(version, config.windowProps);
+    await window?.init(
+      version,
+      config.windowProps,
+      sizes: XboardConfig.current.desktopWindowSizes,
+    );
     if (system.isAndroid) {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     }
@@ -180,7 +206,7 @@ class Bootstrap {
     unawaited(
       autoLaunch?.updateStatus(_container.read(appSettingProvider).autoLaunch),
     );
-    if (!_container.read(appSettingProvider).silentLaunch) {
+    if (takeWindowRequest(silentLaunch: _container.read(appSettingProvider).silentLaunch)) {
       unawaited(window?.show().then((_) => SentryBootstrap.windowsLaunchShown()));
     } else {
       unawaited(window?.hide());

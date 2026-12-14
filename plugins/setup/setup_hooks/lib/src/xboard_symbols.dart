@@ -5,6 +5,19 @@ import 'package:path/path.dart' as p;
 import 'target.dart';
 import 'util.dart';
 
+String _macosExtractor(String rootDir) =>
+    p.join(rootDir, 'tool', 'prepare_sentry_macos_symbols.py');
+
+/// Include the local modules loaded by the extractor, even in --extract-go.
+List<String> goSymbolInputs(String rootDir, Target target) => [
+  if (target.goos == 'darwin') ...[
+    _macosExtractor(rootDir),
+    p.join(rootDir, 'tool', 'sentry_macho.py'),
+    p.join(rootDir, 'tool', 'owned_process_cleanup.py'),
+    p.join(rootDir, 'tool', 'sentry_macos_inventory.py'),
+  ],
+];
+
 /// Split the exact build before CoreBuilder hashes it for the helper/manifest.
 /// Cached outputs include companions: deleting one must invalidate the cache.
 Future<List<String>> prepareGoSymbols({
@@ -30,7 +43,7 @@ Future<List<String>> prepareGoSymbols({
   if (target.goos == 'darwin') {
     final stagedDsym = '$binary.dSYM';
     await runCommandStream('python3', [
-      p.join(rootDir, 'tool', 'prepare_sentry_macos_symbols.py'),
+      _macosExtractor(rootDir),
       '--extract-go',
       binary,
       '--output',

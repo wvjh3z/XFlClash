@@ -492,9 +492,32 @@ class EditorView extends ConsumerStatefulWidget {
   ConsumerState<EditorView> createState() => EditorViewState();
 }
 
+// CodeForge calls show/hide only from its keyboard handler. Page commands
+// and the close button have their own entry points, so they can still use
+// the same finder without intercepting text editing, snippets or the IME.
+class _EditorFindController extends FindController {
+  _EditorFindController(super.controller);
+
+  bool shortcutsEnabled = true;
+
+  @override
+  void show({bool replace = false}) {
+    if (shortcutsEnabled) super.show(replace: replace);
+  }
+
+  @override
+  void hide() {
+    if (shortcutsEnabled) super.hide();
+  }
+
+  void showFromPage({required bool replace}) => super.show(replace: replace);
+
+  void closeFromButton() => super.hide();
+}
+
 class EditorViewState extends ConsumerState<EditorView> {
   CodeForgeController? _controller;
-  FindController? _findController;
+  _EditorFindController? _findController;
   UndoRedoController? _ownedUndoController;
   Object? _initError;
 
@@ -532,7 +555,7 @@ class EditorViewState extends ConsumerState<EditorView> {
     if (controller == null) {
       _controller = _load(CodeForgeController(), document)
         ..setUndoController(_undoController);
-      _findController = FindController(_controller!);
+      _findController = _EditorFindController(_controller!);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           widget.onReady?.call();
@@ -565,12 +588,13 @@ class EditorViewState extends ConsumerState<EditorView> {
     ..selection = const TextSelection.collapsed(offset: 0);
 
   void search({bool replace = false}) {
-    _findController?.show(replace: replace && !widget.readOnly);
+    _findController?.showFromPage(replace: replace && !widget.readOnly);
   }
 
   @override
   Widget build(BuildContext context) {
     final controller = _controller;
+    _findController?.shortcutsEnabled = !EditorShortcutsDisabled.of(context);
     return _EditorBody(
       controller: controller,
       findController: _findController,
@@ -928,7 +952,6 @@ class _CodeEditorState extends ConsumerState<_CodeEditor> {
       ..completionSource = widget.readOnly ? null : _completionSource
       ..onClipboardWriteFailed = _showClipboardWriteFailed;
     return CodeForge(
-      findShortcutsEnabled: !EditorShortcutsDisabled.of(context),
       controller: widget.controller,
       findController: widget.findController,
       undoController: widget.undoController,
@@ -1118,7 +1141,10 @@ class FindPanel extends StatelessWidget implements PreferredSizeWidget {
         _FindBarButton(
           glyph: AppGlyphs.close,
           tooltip: appLocalizations.close,
-          onPressed: controller.hide,
+          onPressed: switch (controller) {
+            _EditorFindController finder => finder.closeFromButton,
+            _ => controller.hide,
+          },
         ),
       ],
     );

@@ -1,3 +1,6 @@
+@TestOn('linux')
+library;
+
 import 'dart:async';
 import 'dart:io';
 
@@ -68,6 +71,6 @@ void main() {
       AppPath.supportDirectory = oldSupport;
       AppPath.cacheDirectory = oldCache;
     }
-  }, skip: !Platform.isLinux || !const bool.fromEnvironment('XB_FORM_A') ||
+  }, skip: !const bool.fromEnvironment('XB_FORM_A') ||
       const String.fromEnvironment('XB_NATIVE_ID') != '');
 }

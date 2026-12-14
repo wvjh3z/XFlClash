@@ -2,8 +2,8 @@
 ///
 /// **改用 `SentryFlutter.init`**（2026-06-29 修订；原决策 #5 用基础 `Sentry.init` 不接管）：
 /// 在主 Flutter 进程安装原生崩溃处理器；Android `:remote` 服务和 Linux 独立 Go 内核进程
-/// 不由此初始化，不能据此声称其崩溃已自动捕获。main 在读取持久化选择后、Rust/globalState
-/// 初始化之前装配；Flutter binding、偏好读取和 Sentry 自身初始化之前仍没有此层覆盖。
+/// 不由此初始化，不能据此声称其崩溃已自动捕获。main 读取持久化选择后、创建根容器前装配；
+/// Flutter binding、偏好读取及桌面等待页可能先行触发的 Rust 初始化不保证有此层覆盖。
 /// v0.9.1 在 main 的早期监测初始化前设置底座 handler；bootstrap.attach 不再覆盖它。
 /// [rechainFlutterError] 保留为 initProvider 就绪时的幂等兜底，不重复包裹 SDK handler。
 ///
@@ -336,8 +336,7 @@ class SentryBootstrap {
   ///
   /// `SentryFlutter.init`（仅 dsn 非空时）装原生崩溃 + Dart 错误集成（FlutterError /
   /// PlatformDispatcher.onError 由 SDK 自动装，链式调 init 前旧 handler）。把同步阶段已累积的
-  /// tag 灌进 scope。FlClash `attach()`（runApp 后）重设 FlutterError.onError 时立即
-  /// [rechainFlutterError]，不等待 attach 初始化完成。
+  /// tag 灌进 scope。`initProvider` 就绪时由 [rechainFlutterError] 检查错误处理链。
   static Future<void> installEarly({
     required String? dsn,
     required String release,
@@ -463,12 +462,12 @@ class SentryBootstrap {
       throw const SentryRestartRequiredException();
     } finally {
       // SDK integration teardown restores its original handler; keep a newer
-      // FlClash handler if attach() replaced it after initialization.
+      // handler if another integration replaced it after initialization.
       if (preserveCurrent) FlutterError.onError = current;
     }
   }
 
-  /// 底座设置自己的 handler 后立即重链 `FlutterError.onError`。
+  /// 仅在已有错误处理链被替换时补回 Sentry 上报。
   ///
   /// v0.9.1 的 handler 安装早于 Sentry，attach 不再赋值。initProvider 就绪时
   /// 检查 SDK handler 身份并直接返回；仅后续第三方替换 handler 时才补回上报链。

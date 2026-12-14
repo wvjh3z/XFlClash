@@ -22,6 +22,8 @@ from prepare_native_build import resolve_rustup
 from release_pipeline import require_native_content_checks
 
 PINS = json.loads((ROOT/'tool/native_toolchain.json').read_text(encoding='utf-8'))
+GO_EXTRACTOR_MODULES = ('prepare_sentry_macos_symbols.py', 'sentry_macho.py',
+                        'owned_process_cleanup.py', 'sentry_macos_inventory.py')
 
 
 def invoke(argv, **kwargs):
@@ -190,7 +192,7 @@ class HookBoundaryTests(unittest.TestCase):
     def test_go_production_outer_cache_recovers_symbol_bytes_and_settles(self):
         # CoreBuilder -> buildPlatform -> GoBuilder/RustBuilder are production;
         # only the external compiler/strip/extractor executables are controlled.
-        for name in ('prepare_sentry_macos_symbols.py','sentry_macho.py'):
+        for name in GO_EXTRACTOR_MODULES:
             shutil.copyfile(ROOT/'tool'/name,self.root/'tool'/name)
         for platform in ('linux','macos','windows'):
             with self.subTest(platform=platform):
@@ -247,7 +249,7 @@ class HookBoundaryTests(unittest.TestCase):
     def test_release_go_flags_and_cache_recovery_preserve_symbol_platforms(self):
         # Drive the real CoreBuilder -> config -> GoBuilder command, not a copy
         # of its flag assembly. Fake Go records argv; no client is compiled.
-        for name in ('prepare_sentry_macos_symbols.py', 'sentry_macho.py'):
+        for name in GO_EXTRACTOR_MODULES:
             shutil.copyfile(ROOT/'tool'/name, self.root/'tool'/name)
         production = (ROOT/'build_config.yaml').read_text(encoding='utf-8')
         config = self.root/'build_config.yaml'
@@ -283,6 +285,12 @@ class HookBoundaryTests(unittest.TestCase):
                                      {'-w': platform == 'windows', '-s': platform == 'windows'})
                     self.assertIn('-X github.com/metacubex/mihomo/constant.Version=', flags())
                     self.assertFalse(self.fixture('go', platform)['rebuilt'])
+                    if platform == 'macos':
+                        for name in GO_EXTRACTOR_MODULES:
+                            with (self.root/'tool'/name).open('ab') as module:
+                                module.write(b'\n# changed extractor dependency\n')
+                            self.assertTrue(self.fixture('go', platform)['rebuilt'], name)
+                            self.assertFalse(self.fixture('go', platform)['rebuilt'], name)
 
     def test_windows_real_go_pe_strips_debug_with_production_arguments(self):
         import struct
@@ -336,6 +344,13 @@ class HookBoundaryTests(unittest.TestCase):
                 paths=[Path(url2pathname(urlparse(uri).path)) for uri in captured['dependencies']]
                 files=[p for p in paths if p.is_file() and p.name!='manifest.json']
                 symbol=next(p for p in files if 'DWARF' in p.parts) if platform=='macos' else files[0]
+                if platform == 'macos':
+                    stale = symbol.with_suffix('.stale')
+                    stale.write_bytes(b'stale')
+                    self.assertTrue(self.probe('check', deps, hashes)['invalidated'])
+                    self.fixture('capture', platform)
+                    self.assertFalse(stale.exists())
+                    self.probe('record', deps, hashes)
                 payload=symbol.read_bytes();symbol.unlink()
                 self.assertTrue(self.probe('check',deps,hashes)['invalidated'])
                 recovered=self.fixture('capture',platform)

@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:code_assets/code_assets.dart';
 import 'package:flutter_rust_bridge_hooks/flutter_rust_bridge_hooks.dart';
+import 'package:path/path.dart' as p;
 
 /// Link-time identifiers must survive AGP stripping and match private DWARF.
 Map<String, String> xboardRustSymbolEnvironment(OS target, {Map<String, String> remapped = const {}}) {
@@ -44,24 +45,29 @@ Future<bool> _sameFile(File left, File right) async {
   }
 }
 
-Future<bool> _sameCapture(Directory staged, Directory destination) async {
+Stream<(String, FileSystemEntity)> _entries(Directory directory) async* {
+  final prefix = directory.path.replaceFirst(RegExp(r'[/\\]+$'), '');
+  await for (final entry in directory.list(
+    recursive: true,
+    followLinks: false,
+  )) {
+    yield (entry.path.substring(prefix.length + 1), entry);
+  }
+}
+
+Future<Map<String, FileSystemEntity>> _inventory(Directory directory) async => {
+  await for (final (relative, entry) in _entries(directory)) relative: entry,
+};
+
+Future<bool> _sameCapture(
+  Map<String, FileSystemEntity> expected,
+  Directory destination,
+) async {
   if (FileSystemEntity.typeSync(destination.path, followLinks: false) !=
       FileSystemEntityType.directory) {
     return false;
   }
-  Map<String, FileSystemEntity> entries(Directory directory) {
-    final prefix = directory.path.replaceFirst(RegExp(r'[/\\]+$'), '');
-    return {
-      for (final entry in directory.listSync(
-        recursive: true,
-        followLinks: false,
-      ))
-        entry.path.substring(prefix.length + 1): entry,
-    };
-  }
-
-  final expected = entries(staged);
-  final actual = entries(destination);
+  final actual = await _inventory(destination);
   if (expected.length != actual.length) return false;
   for (final key in expected.keys) {
     final source = expected[key];
@@ -126,11 +132,7 @@ Future<void> captureXboardNativeSymbols(
       }
       final copied = Directory('${staged.path}/$name.dSYM');
       await copied.create();
-      await for (final entry in dsym.list(
-        recursive: true,
-        followLinks: false,
-      )) {
-        final relative = entry.path.substring(dsym.path.length + 1);
+      await for (final (relative, entry) in _entries(dsym)) {
         final path = '${copied.path}/$relative';
         if (entry is Directory) {
           await Directory(path).create(recursive: true);
@@ -152,22 +154,23 @@ Future<void> captureXboardNativeSymbols(
         'companions': companions,
       }),
     );
-    // Publish a complete staged capture.
+    // Both an exact match and a directory rename publish this same file set.
+    final inventory = await _inventory(staged);
     // A newly generated dependency may need one conservative hook recheck.
     // Keep identical captures untouched so that recheck can settle; rewriting
     // their mtimes on every run otherwise invalidates the cache forever.
-    if (!await _sameCapture(staged, destination)) {
+    if (!await _sameCapture(inventory, destination)) {
       if (await destination.exists()) await destination.delete(recursive: true);
       await staged.rename(destination.path);
     }
     output.dependencies.add(destination.uri);
-    // A directory dependency hashes only immediate names. Register files too,
-    // including nested dSYM contents, so deletion or damage reruns the hook.
-    await for (final entry in destination.list(
-      recursive: true,
-      followLinks: false,
-    )) {
-      if (entry is File) output.dependencies.add(entry.uri);
+    // Each directory hashes only immediate names. Track every level for new
+    // entries, and files for edits. Never publish the staging directory URI.
+    for (final entry in inventory.entries) {
+      final path = p.join(destination.path, entry.key);
+      output.dependencies.add(
+        entry.value is Directory ? Directory(path).uri : File(path).uri,
+      );
     }
   } finally {
     if (await staged.exists()) await staged.delete(recursive: true);

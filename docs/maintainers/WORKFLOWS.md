@@ -135,6 +135,7 @@ POST `https://api.github.com/repos/wvjh3z/XFlClash/actions/workflows/release-pac
 | 类型 | 正式入口／前提 |
 | --- | --- |
 | 客户端Flutter套件 | `python tool/flutter_check.py --no-pub <明确测试文件>`；工具临时关闭setup/rust_api原生build_assets并在finally恢复；先准备依赖/codegen，不能把禁用hook的副本用于发布 |
+| Linux 内存与资源泄漏专项 | 已准备的隔离客户端根运行 `python3 tool/check_resource_leaks.py --verify-detector`，覆盖启动窗口、锁与偏好、SQLite、回环 HTTP。采样口径及阈值见[开发手册](https://github.com/wvjh3z/proxy-suite-docs/blob/main/DEVELOPMENT.md#linux-内存与资源泄漏专项)。 |
 | 模块CI工具测试 | 文件白名单取`.github/workflows/xboard-ci.yml`，客户端AGENTS同步同一入口，不额外递归执行tool/test |
 | AppImage浏览器独立Dart脚本 | Linux上由distributor_preflight.py执行`dart --packages=build/packaging-tools/flutter_distributor/packages/flutter_distributor/.dart_tool/package_config.json tool/test/crisp_appimage_browser_test.dart`，先准备锁定打包工具包图 |
 | Gradle/MSVC/ISCC等原生fixture | 正式workflow相应平台步骤；即使入口是.py也需要原生环境，不能视作维护机轻量测试 |

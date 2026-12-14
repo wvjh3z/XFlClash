@@ -154,15 +154,7 @@ class GoBuilder {
       if (File(goWorkSum).existsSync()) inputs.add(goWorkSum);
     }
     inputs.addAll(harnessInputs);
-    if (target.goos == 'darwin') {
-      // The dSYM extractor is part of the build policy, not an optional upload step.
-      for (final name in [
-        'prepare_sentry_macos_symbols.py',
-        'sentry_macho.py',
-      ]) {
-        inputs.add(p.join(rootDir, 'tool', name));
-      }
-    }
+    inputs.addAll(goSymbolInputs(rootDir, target));
 
     builder.addFiles(inputs);
     return builder.finishWithInputs();

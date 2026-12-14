@@ -18,29 +18,35 @@ XboardConfig config(String yaml, {bool formA = true}) => XboardConfig(
 
 // Keep the lifecycle-heavy Application out of this platform-channel test;
 // verify its actual named argument separately, accepting whitespace and CRLF.
-final _titleBinding = RegExp(
-  r'^\s*title\s*:\s*XboardConfig\s*\.\s*current\s*\.\s*applicationTitle\s*\(\s*fallback\s*:\s*appName\s*,?\s*\)\s*,',
-  multiLine: true,
-);
+bool _usesSharedTitle(String source) {
+  final code = source
+      .replaceAll(RegExp(r'//[^\n]*|\s+'), '')
+      .replaceAll(',)', ')');
+  return code.contains(
+        'finaltitle=XboardConfig.current.applicationTitle(fallback:appName);',
+      ) &&
+      RegExp(r'buildManagerStack\([^;]*title:title,').hasMatch(code) &&
+      RegExp(r'title:title,').allMatches(code).length == 3 &&
+      code.contains('WindowHeaderContainer(title:title,child:child)');
+}
 
 void main() {
   test('real Application uses the tested policy; old binding is rejected', () {
     final source = File('lib/application.dart').readAsStringSync();
     for (final text in [source, source.replaceAll('\n', '\r\n')]) {
-      expect(_titleBinding.allMatches(text).length, 1);
-      expect(
-        _titleBinding.hasMatch(
-          text.replaceAll(_titleBinding, '\n title: appName,'),
-        ),
-        isFalse,
-      );
+      expect(_usesSharedTitle(text), isTrue);
+      for (final binding in RegExp(r'title:\s*title,').allMatches(text)) {
+        expect(
+          _usesSharedTitle(
+            text.replaceRange(binding.start, binding.end, 'title: appName,'),
+          ),
+          isFalse,
+        );
+      }
     }
-    expect(
-      _titleBinding.hasMatch(
-        '  title: XboardConfig.current\n .applicationTitle(\n fallback: appName,\n ),',
-      ),
-      isTrue,
-    );
+    final header = File('lib/manager/window_manager.dart').readAsStringSync();
+    expect(header, contains('WindowHeader(title: title)'));
+    expect(header, contains('system.isMacOS ? Text(widget.title) : null'));
   });
   testWidgets(
     'both brands, YAML escapes and switches reach the recent-task channel',

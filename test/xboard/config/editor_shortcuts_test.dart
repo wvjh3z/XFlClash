@@ -11,7 +11,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/glyph_finders.dart';
 import '../../helpers/test_app.dart';
-import '../../plugins/code_forge/support.dart' show initEditorNative, settle;
+import '../../plugins/code_forge/support.dart'
+    show initEditorNative, mockClipboard, sendDeltas, settle, textDelta;
 
 Future<CodeForge> _open(
   WidgetTester tester,
@@ -66,22 +67,93 @@ void main() {
       saves,
       (child) => ScaffoldFindShortcutScope(enabled: false, child: child),
     );
-    await _chord(tester, LogicalKeyboardKey.keyS, LogicalKeyboardKey.controlLeft);
+    const ctrl = LogicalKeyboardKey.controlLeft;
+    await _chord(tester, LogicalKeyboardKey.keyS, ctrl);
     expect(saves, ['Renamed']);
     editor.controller.focusNode!.requestFocus();
     await tester.pump();
-    await _chord(tester, LogicalKeyboardKey.keyF, LogicalKeyboardKey.controlLeft);
+    await _chord(tester, LogicalKeyboardKey.keyF, ctrl);
     expect(editor.findController!.isActive, isTrue);
+    editor.controller.focusNode!.requestFocus();
+    await tester.pump();
+    await _chord(tester, LogicalKeyboardKey.keyH, ctrl);
+    expect(editor.findController!.isReplaceMode, isTrue);
+    editor.controller.focusNode!.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(editor.findController!.isActive, isFalse);
   });
+
+  testWidgets(
+    'editor policy alone preserves clipboard, composition and focus lifecycle',
+    (tester) async {
+      final editor = await _open(
+        tester,
+        [],
+        (child) => EditorShortcutsDisabled(child: child),
+      );
+      final controller = editor.controller;
+      controller.focusNode!.requestFocus();
+      await tester.pump();
+      const ctrl = LogicalKeyboardKey.controlLeft;
+      await _chord(tester, LogicalKeyboardKey.keyF, ctrl);
+      expect(editor.findController!.isActive, isFalse);
+      expect(controller.focusNode!.hasPrimaryFocus, isTrue);
+
+      final clipboard = mockClipboard(tester);
+      controller.selection = const TextSelection(
+        baseOffset: 0,
+        extentOffset: 5,
+      );
+      await _chord(tester, LogicalKeyboardKey.keyC, ctrl);
+      expect(clipboard.text, 'first');
+      controller.selection = const TextSelection.collapsed(offset: 0);
+      await _chord(tester, LogicalKeyboardKey.keyV, ctrl);
+      expect(controller.text, 'firstfirst\nsecond');
+      await _chord(tester, LogicalKeyboardKey.keyZ, ctrl);
+      expect(controller.text, 'first\nsecond');
+
+      controller.selection = const TextSelection.collapsed(offset: 0);
+      await tester.pump();
+      final text = controller.currentTextEditingValue.text;
+      await sendDeltas(tester, [
+        {
+          ...textDelta(text, 'k', 0, 0),
+          'composingBase': 0,
+          'composingExtent': 1,
+        },
+      ]);
+      await _chord(tester, LogicalKeyboardKey.keyH, ctrl);
+      expect(controller.imeComposition?.displayText, 'k');
+      expect(editor.findController!.isActive, isFalse);
+      await sendDeltas(tester, [textDelta('k$text', '可', 0, 1)]);
+      expect(controller.text, '可first\nsecond');
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(controller.focusNode, isNull);
+      expect(controller.connection, isNull);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.linux}),
+  );
 
   testWidgets(
     'brand desktop keeps editing and mouse commands but ignores command keys',
     (tester) async {
       final saves = <String>[];
+      final bubbled = <LogicalKeyboardKey>[];
       final editor = await _open(
         tester,
         saves,
-        (child) => XbDesktopKeyboard(child: child),
+        (child) => XbDesktopKeyboard(
+          child: Focus(
+            canRequestFocus: false,
+            onKeyEvent: (_, event) {
+              if (event is KeyDownEvent) bubbled.add(event.logicalKey);
+              return KeyEventResult.ignored;
+            },
+            child: child,
+          ),
+        ),
       );
       final apple = defaultTargetPlatform == TargetPlatform.macOS;
       final primary = apple
@@ -97,6 +169,7 @@ void main() {
       final finder = editor.findController!;
       controller.focusNode!.requestFocus();
       await tester.pump();
+      bubbled.clear();
       await _chord(tester, LogicalKeyboardKey.keyF, primary);
       await _chord(
         tester,
@@ -105,6 +178,8 @@ void main() {
         apple ? LogicalKeyboardKey.altLeft : null,
       );
       expect(finder.isActive, isFalse);
+      expect(bubbled, isNot(contains(LogicalKeyboardKey.keyF)));
+      expect(bubbled, isNot(contains(LogicalKeyboardKey.keyH)));
       controller.selection = const TextSelection.collapsed(offset: 0);
       await _chord(
         tester,
@@ -131,10 +206,34 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pump();
       expect(finder.isActive, isTrue);
+      await tester.tap(
+        find.descendant(
+          of: panel,
+          matching: find.widgetWithGlyph(IconButton, AppGlyphs.swap),
+        ),
+      );
+      await settle(tester);
+      expect(finder.isReplaceMode, isTrue);
       controller.focusNode!.requestFocus();
       await tester.pump();
+      await _chord(tester, LogicalKeyboardKey.keyF, primary);
+      expect(finder.isReplaceMode, isTrue);
+      expect(controller.focusNode!.hasPrimaryFocus, isTrue);
+      bubbled.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(bubbled, isNot(contains(LogicalKeyboardKey.escape)));
+      expect(finder.isActive, isTrue);
       controller.insertSnippet(const CodeForgeSnippet(r'${1:key}$0'));
       expect(controller.isSnippetActive, isTrue);
+      controller.suggestionsNotifier.value = const [
+        CodeForgeSuggestion(label: 'key'),
+      ];
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(controller.suggestions, isNull);
+      expect(controller.isSnippetActive, isTrue);
+      expect(finder.isActive, isTrue);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pump();
       expect(controller.isSnippetActive, isFalse);
@@ -147,6 +246,7 @@ void main() {
       );
       await tester.pump();
       expect(finder.isActive, isFalse);
+      expect(finder.isReplaceMode, isFalse);
     },
     variant: const TargetPlatformVariant(<TargetPlatform>{
       TargetPlatform.linux,

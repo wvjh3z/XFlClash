@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:fl_clash/xboard/config/desktop_policy.dart';
 import 'package:fl_clash/xboard/config/desktop_shortcuts.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/shell/xboard_app_shell.dart';
@@ -26,12 +27,13 @@ import 'pages/pages.dart';
 
 Widget buildManagerStack({
   required bool isDesktop,
+  String title = appName,
   required Future<void> Function(NetworkState state) onConnectivityChanged,
   Stream<ProcessSignal>? terminateSignals,
   required Widget child,
 }) {
   final platformApp = isDesktop
-      ? WindowHeaderContainer(child: child)
+      ? WindowHeaderContainer(title: title, child: child)
       : VpnManager(child: child);
   final state = AppStateManager(
     child: CoreManager(
@@ -45,7 +47,7 @@ Widget buildManagerStack({
       ? WindowManager(
           terminateSignals: terminateSignals,
           child: TrayManager(
-            child: XboardConfig.current.formA
+            child: XboardConfig.current.disableDesktopShortcuts
                 ? XbDesktopKeyboard(child: ProxyManager(child: state))
                 : HotKeyManager(child: ProxyManager(child: state)),
           ),
@@ -159,6 +161,7 @@ class ApplicationState extends ConsumerState<Application> {
         );
         final themeProps = ref.watch(themeSettingProvider);
         final textScale = themeProps.textScale;
+        final title = XboardConfig.current.applicationTitle(fallback: appName);
         final prismApp = PrismApp(
           debugShowCheckedModeBanner: false,
           navigatorKey: globalState.navigatorKey,
@@ -171,6 +174,7 @@ class ApplicationState extends ConsumerState<Application> {
           builder: (context, child) {
             final applicationBody = buildManagerStack(
               isDesktop: system.isDesktop,
+              title: title,
               onConnectivityChanged: _handleConnectivityChanged,
               terminateSignals: _terminateSignals,
               child: child!,
@@ -178,7 +182,7 @@ class ApplicationState extends ConsumerState<Application> {
             if (!XboardConfig.current.formA) return applicationBody;
             return XbUiCompatibilityHost(child: applicationBody);
           },
-          title: XboardConfig.current.applicationTitle(fallback: appName),
+          title: title,
           locale: getLocaleForString(locale),
           supportedLocales: AppLocalizations.supportedLocales,
           themeMode: themeProps.themeMode,

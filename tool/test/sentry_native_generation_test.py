@@ -357,17 +357,32 @@ class GenerationTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("cmake") and shutil.which("c++"), "CMake ELF fixture unavailable")
     def test_real_cmake_helper_and_install_strip_preserve_intermediate_and_build_id(self):
-        source = self.repo / "cmake_fixture"
+        for mode in ("Release", "Profile"):
+            with self.subTest(mode=mode):
+                self.check_cmake_install(mode)
+
+    def check_cmake_install(self, mode):
+        source = self.repo / f"cmake_fixture_{mode}"
         source.mkdir()
         (source / "main.cpp").write_text("int main() { return 42; }\n")
-        (source / "plugin.cpp").write_text("int fixture() { return 42; }\n")
+        plugin = source / "plugin"
+        plugin.mkdir()
+        (plugin / "plugin.cpp").write_text("int fixture() { return 42; }\n")
+        # Only the object library compiles source; only the linked plugin belongs
+        # in the manifest, even when both targets live outside the root directory.
+        (plugin / "CMakeLists.txt").write_text('''add_library(plugin_objects OBJECT plugin.cpp)
+set_target_properties(plugin_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(test_plugin SHARED $<TARGET_OBJECTS:plugin_objects>)
+add_library(plugin_headers INTERFACE)
+add_library(prebuilt SHARED IMPORTED)
+''')
         (source / "handler.cpp").write_text("int main() { return 7; }\n")
         production = (TOOL.parent / "linux/CMakeLists.txt").read_text()
         install_block = production[production.index("# Keep DWARF in build intermediates"):]
         (source / "CMakeLists.txt").write_text(f'''cmake_minimum_required(VERSION 3.13)
 project(fixture LANGUAGES CXX)
 add_executable(FlClash main.cpp)
-add_library(test_plugin SHARED plugin.cpp)
+add_subdirectory(plugin)
 add_executable(handler_target handler.cpp)
 set_target_properties(handler_target PROPERTIES OUTPUT_NAME crashpad_handler)
 include("{TOOL.parent / 'linux/xboard_sentry_symbols.cmake'}")
@@ -379,13 +394,19 @@ install(TARGETS handler_target RUNTIME DESTINATION "${{INSTALL_BUNDLE_LIB_DIR}}"
 install(TARGETS handler_target RUNTIME DESTINATION "${{CMAKE_INSTALL_PREFIX}}/bin")
 {install_block}
 ''')
-        native = self.build / "cmake"
-        for command in (["cmake", "-S", str(source), "-B", str(native), "-DCMAKE_BUILD_TYPE=Release"],
+        native = self.build / f"cmake_{mode}"
+        for command in (["cmake", "-S", str(source), "-B", str(native), f"-DCMAKE_BUILD_TYPE={mode}"],
                         ["cmake", "--build", str(native)], ["cmake", "--install", str(native)]):
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
+        plugin_binary = native / "plugin/libtest_plugin.so"
+        self.assertEqual((native / f"sentry-native-{mode}.tsv").read_text().splitlines(), [
+            f"FlClash\t{native / 'FlClash'}",
+            f"handler_target\t{native / 'crashpad_handler'}",
+            f"test_plugin\t{plugin_binary}",
+        ])
         for original, runtime in [(native / "FlClash", native / "bundle/FlClash"),
-                                  (native / "libtest_plugin.so", native / "bundle/lib/libtest_plugin.so"),
+                                  (plugin_binary, native / "bundle/lib/libtest_plugin.so"),
                                   (native / "crashpad_handler", native / "bundle/lib/crashpad_handler"),
                                   (native / "crashpad_handler", native / "bundle/bin/crashpad_handler")]:
             full, small = inspect_elf(original), inspect_elf(runtime)

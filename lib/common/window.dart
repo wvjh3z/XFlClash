@@ -17,6 +17,7 @@ class Window implements WindowPort {
   late final WindowVisibilityController _visibility =
       WindowVisibilityController(
         showWindow: _showWindow,
+        focusWindow: () => desktopWindow.focus(),
         hideWindow: _hideWindow,
         isWindowVisible: _isWindowVisible,
         setSkipTaskbar: (skip) => desktopWindow.setSkipTaskbar(skip),
@@ -26,6 +27,7 @@ class Window implements WindowPort {
       );
 
   final _shown = ValueNotifier(false);
+  int _visibilityRevision = 0;
 
   Window._internal();
 
@@ -34,7 +36,11 @@ class Window implements WindowPort {
     return _instance!;
   }
 
-  Future<void> init(int version, WindowProps props) async {
+  Future<void> init(
+    int version,
+    WindowProps props, {
+    ({Size initial, Size minimum})? sizes,
+  }) async {
     if (!safeModeBuild) {
       if (system.isWindows) {
         unawaited(protocol.registerWindows(protocolSchemes));
@@ -51,9 +57,10 @@ class Window implements WindowPort {
     if (!system.isMacOS || version > 10) {
       await desktopWindow.setTitleBarStyle(TitleBarStyle.hidden);
     }
-    const isFormA = bool.fromEnvironment('XB_FORM_A', defaultValue: false);
-    await desktopWindow.setSize(props.savedSize ?? (isFormA ? const Size(1280, 800) : await _defaultSize()));
-    await desktopWindow.setMinimumSize(isFormA ? const Size(1000, 680) : const Size(380, 400));
+    await desktopWindow.setSize(
+      props.savedSize ?? sizes?.initial ?? await _defaultSize(),
+    );
+    await desktopWindow.setMinimumSize(sizes?.minimum ?? const Size(380, 400));
     await _windowPosition(props);
     await desktopWindow.setPreventClose(true);
   }
@@ -87,15 +94,16 @@ class Window implements WindowPort {
     }
   }
 
-  Future<void> _center() async {
+  Future<void> _center({bool Function()? wanted}) async {
     final size = (await desktopWindow.getBounds()).size;
-    await desktopWindow.setPosition(
-      await calcWindowPosition(
-        size,
-        Alignment.center,
-        currentScale: system.isWindows ? _windowScale : null,
-      ),
+    if (wanted?.call() == false) return;
+    final position = await calcWindowPosition(
+      size,
+      Alignment.center,
+      currentScale: system.isWindows ? _windowScale : null,
     );
+    if (wanted?.call() == false) return;
+    await desktopWindow.setPosition(position);
   }
 
   double get _windowScale =>
@@ -180,15 +188,8 @@ class Window implements WindowPort {
     desktopWindow.addListener(_InitFailureWindowListener(onExit));
     try {
       await desktopWindow.ensureInitialized();
-      await desktopWindow.setPreventClose(true);
-      await desktopWindow.setTitleBarStyle(TitleBarStyle.normal);
-      if (await desktopWindow.isVisible()) {
-        return;
-      }
-      await desktopWindow.setSize(const Size(680, 580));
-      await _center();
-      await desktopWindow.show();
-      await desktopWindow.focus();
+      await prepareBoundInitFailure();
+      await showBoundInitFailure(() => true);
     } catch (e) {
       commonPrint.log(
         'show init failure window failed ${e.toString()}',
@@ -197,11 +198,33 @@ class Window implements WindowPort {
     }
   }
 
+  /// A launch session that already owns the event listener and binding must
+  /// not install another one just to restore the error window's title bar.
+  Future<void> prepareBoundInitFailure({bool Function()? wanted}) async {
+    await desktopWindow.setPreventClose(true);
+    if (wanted?.call() == false) return;
+    await desktopWindow.setTitleBarStyle(TitleBarStyle.normal);
+  }
+
+  Future<void> showBoundInitFailure(bool Function() canShow) async {
+    if (await desktopWindow.isVisible() || !canShow()) return;
+    await desktopWindow.setSize(const Size(680, 580));
+    if (!canShow()) return;
+    await _center(wanted: canShow);
+    if (!canShow()) return;
+    await desktopWindow.show();
+    if (canShow()) await desktopWindow.focus();
+  }
+
   /// Whether [show] or [hide] ran last; the window starts hidden.
   ValueListenable<bool> get shown => _shown;
 
   @override
   Future<void> show() => _visibility.show();
+
+  /// A temporary owner may disappear while an earlier operation is queued.
+  Future<void> showWhile(bool Function() wanted, {required Duration timeout}) =>
+      _visibility.showWhile(wanted, timeout);
 
   @override
   Future<void> hide() => _visibility.hide();
@@ -209,22 +232,21 @@ class Window implements WindowPort {
   @override
   Future<void> toggle() => _visibility.toggle();
 
-  Future<void> _showWindow() async {
-    await _turn(true, desktopWindow.show);
-    await desktopWindow.focus();
-  }
+  Future<void> _showWindow() => _turn(true, desktopWindow.show);
 
   Future<void> _hideWindow() => _turn(false, desktopWindow.hide);
 
   /// Turns [shown] ahead of the platform, so focus goes before the window
   /// does, and back where the platform refuses.
   Future<void> _turn(bool shown, Future<void> Function() platform) async {
+    final revision = ++_visibilityRevision;
     final was = _shown.value;
     _shown.value = shown;
     try {
       await platform();
     } catch (_) {
-      _shown.value = was;
+      // A timed-out startup operation can finish after a new owner's turn.
+      if (revision == _visibilityRevision) _shown.value = was;
       rethrow;
     }
   }
@@ -328,16 +350,19 @@ class _InitFailureWindowListener with WindowListener {
 class WindowVisibilityController {
   WindowVisibilityController({
     required Future<void> Function() showWindow,
+    Future<void> Function()? focusWindow,
     required Future<void> Function() hideWindow,
     required Future<bool> Function() isWindowVisible,
     required Future<void> Function(bool skip) setSkipTaskbar,
     required this.dockSettleDuration,
   }) : _showWindow = showWindow,
+       _focusWindow = focusWindow,
        _hideWindow = hideWindow,
        _isWindowVisible = isWindowVisible,
        _setSkipTaskbar = setSkipTaskbar;
 
   final Future<void> Function() _showWindow;
+  final Future<void> Function()? _focusWindow;
   final Future<void> Function() _hideWindow;
   final Future<bool> Function() _isWindowVisible;
   final Future<void> Function(bool skip) _setSkipTaskbar;
@@ -348,6 +373,23 @@ class WindowVisibilityController {
   bool _dockHidePending = false;
 
   Future<void> show() => _enqueue(_show);
+
+  /// Bound both the caller's wait and the queue slot. Timing out only the
+  /// caller leaves later show/hide requests behind a lost platform reply.
+  Future<void> showWhile(bool Function() wanted, Duration timeout) {
+    final expired = Completer<void>();
+    bool current() => !expired.isCompleted && wanted();
+    return _enqueue(() => Future.any<void>([
+      _show(whileCurrent: current),
+      expired.future,
+    ])).timeout(
+      timeout,
+      onTimeout: () {
+        expired.complete();
+        throw TimeoutException('Startup window did not respond', timeout);
+      },
+    );
+  }
 
   Future<void> hide() => _enqueue(_hide);
 
@@ -372,9 +414,15 @@ class WindowVisibilityController {
     return result;
   }
 
-  Future<void> _show() async {
+  Future<void> _show({bool Function()? whileCurrent}) async {
+    if (whileCurrent?.call() == false) return;
     _dockHidePending = false;
     await _showWindow();
+    if (whileCurrent?.call() == false) return;
+    if (_focusWindow != null) {
+      await _focusWindow();
+      if (whileCurrent?.call() == false) return;
+    }
     await _setSkipTaskbar(false);
     _dockSettleTimer?.cancel();
     _dockSettleTimer = dockSettleDuration == Duration.zero

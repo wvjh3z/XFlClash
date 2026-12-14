@@ -1,7 +1,7 @@
 /// Xboard 模块入口（conventions §1.1 / §1.4 / design「lib/xboard/ 目录结构」）。
 ///
-/// **启动入口**：main 在 Rust/globalState 之前调 initializeMonitoringEarly，读取偏好并
-/// 初始化主进程监测；HttpOverrides 后、runApp 前调 bootstrap(container)，隔离故障 DD-2.bis。
+/// **启动入口**：main 在数据目录保护就绪后调用 initializeMonitoringEarly。
+/// 桌面等待页可并行启动 Rust；HttpOverrides 后、正式 runApp 前等待 bootstrap(container)。
 ///
 /// **职责**：
 /// - `initializeMonitoringEarly(config)`：先读取设备上报选择，再安装一次主进程 Sentry。
@@ -10,8 +10,8 @@
 ///   异步阶段（runApp 后）—— 远端 Bootstrap 拉取 + endpoint 竞速（W5）。
 /// - `dispose()`：释放长生命周期资源（observer / timer / 订阅 / race controller，DD-19）。
 ///
-/// **生命周期归属（DD-19）**：FlClash 根 ProviderContainer 全 App 不 dispose；bootstrap 是
-/// runApp 前 fire-and-forget，不挂 widget 生命周期，故本模块持有并负责 dispose 自起资源。
+/// **生命周期归属（DD-19）**：FlClash 根 ProviderContainer 全 App 不 dispose；
+/// 正式 runApp 后发起 bootstrapAsync，由本模块持有并负责 dispose 自起资源。
 library;
 
 import 'dart:async';
@@ -58,8 +58,8 @@ const String kXbIpv6DefaultAppliedKey = 'xb_ipv6_default_applied_v1';
 class XboardModule {
   XboardModule._();
 
-  /// Runs after the desktop WebView title-bar subprocess short circuit, before
-  /// Rust/core or global state initialization. No ProviderContainer is needed.
+  /// Runs before the root ProviderContainer and Core are initialized. The
+  /// desktop placeholder may already have requested the Rust window bridge.
   static Future<void> initializeMonitoringEarly({
     required XboardConfig config,
   }) async {
@@ -129,7 +129,7 @@ class XboardModule {
   static ProviderSubscription<AuthState>? _authStateListener;
   static AuthStateNotifier? _sessionNotifier;
 
-  /// #1：attach 完成后重链 `FlutterError.onError` 到 Sentry 的 initProvider 监听句柄（dispose 时关）。
+  /// initProvider 首次就绪时检查错误处理链，随后关闭监听。
   static ProviderSubscription<bool>? _sentryRechainListener;
 
   /// 同步阶段 loadLocal() 解出的本地 payload（异步阶段远端失败时的竞速候选）。
@@ -360,7 +360,7 @@ class XboardModule {
     }
     final activeConfig = XboardConfig.current;
 
-    // Main normally completed this before Rust/globalState. The single-flight
+    // Main normally completed this before creating the container. The single-flight
     // path also supports independent module entry without reinitializing an
     // already running native SDK or clearing a pending restart requirement.
     await _initializeMonitoring(
@@ -675,15 +675,14 @@ class XboardModule {
       _reportSwallowed('lifecycle observer wire failed', e, s);
     }
 
-    // seam #7（W5.5）：等 initProvider==true（globalState.attach 完成）后应用「首次安装默认开 IPv6」。
+    // 初始配置就绪后再应用首次安装的 IPv6 默认值。
     try {
       _wireDefaultIpv6(container);
     } catch (e, s) {
       _reportSwallowed('default-ipv6 wire failed', e, s);
     }
 
-    // #1（监测）：attach 完成后重链 FlutterError.onError 到 Sentry —— FlClash _initApp（attach，
-    // runApp 后）硬设 handler 会覆盖 SentryFlutter 集成装的，故 attach 后补回。
+    // bootstrap.attach 不再覆盖 FlutterError.onError；这里只注册一次兜底检查。
     try {
       _wireSentryRechain(container);
     } catch (e, s) {
@@ -725,7 +724,7 @@ class XboardModule {
   /// [kXbIpv6DefaultAppliedKey] 标记）时把 ipv6 设为 true 并落标记；之后**永不再覆盖**——用户
   /// 在设置里关掉/开启都被尊重（标记已在，跳过）。
   ///
-  /// 监听 `initProvider`，==true（globalState.attach 完成）后执行（patchClashConfig 此刻已就绪）。
+  /// `initProvider` 在 Bootstrap.attach 返回前就会置为 true，此时配置已就绪。
   static void _wireDefaultIpv6(ProviderContainer container) {
     Future<void> applyOnce() async {
       try {

@@ -73,9 +73,6 @@ class CodeForge extends StatefulWidget {
   /// When true, the user cannot modify the text content.
   final bool readOnly;
 
-  /// Whether keyboard commands can open the find and replace panels.
-  final bool findShortcutsEnabled;
-
   /// Whether to wrap long lines.
   ///
   /// When true, lines wrap at the editor boundary. When false,
@@ -148,7 +145,6 @@ class CodeForge extends StatefulWidget {
     this.textStyle,
     this.innerPadding,
     this.readOnly = false,
-    this.findShortcutsEnabled = true,
     this.lineWrap = false,
     this.lineNumberStyle,
     this.tabSize,

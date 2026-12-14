@@ -5,7 +5,6 @@ import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/launch.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/config.dart';
-import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
@@ -294,9 +293,10 @@ class _HiddenWindowFocusGuardState extends State<HiddenWindowFocusGuard> {
 }
 
 class WindowHeaderContainer extends StatelessWidget {
+  final String title;
   final Widget child;
 
-  const WindowHeaderContainer({super.key, required this.child});
+  const WindowHeaderContainer({super.key, this.title = appName, required this.child});
 
   @override
   Widget build(BuildContext context) {
@@ -315,7 +315,7 @@ class WindowHeaderContainer extends StatelessWidget {
         }
         return WindowHeaderLayout(
           height: kHeaderHeight,
-          header: const WindowHeader(),
+          header: WindowHeader(title: title),
           child: child!,
         );
       },
@@ -471,7 +471,9 @@ class WindowCaptionController extends ValueNotifier<WindowCaptionState>
 }
 
 class WindowHeader extends ConsumerStatefulWidget {
-  const WindowHeader({super.key});
+  const WindowHeader({super.key, this.title = appName});
+
+  final String title;
 
   @override
   ConsumerState<WindowHeader> createState() => _WindowHeaderState();
@@ -497,9 +499,7 @@ class _WindowHeaderState extends ConsumerState<WindowHeader> {
       onDragStart: desktopWindow.startDragging,
       // rust_api answers title-bar double clicks on macOS by the system setting.
       onDoubleTap: system.isMacOS ? null : caption.toggleMaximized,
-      title: system.isMacOS
-          ? Text(XboardConfig.current.applicationTitle(fallback: appName))
-          : null,
+      title: system.isMacOS ? Text(widget.title) : null,
       actions: system.isMacOS
           ? null
           : WindowHeaderActions(

@@ -1,0 +1,86 @@
+@TestOn('linux')
+library;
+
+import 'dart:io';
+
+import 'package:fl_clash/bootstrap.dart' show xbDataDirectoryLock;
+import 'package:fl_clash/common/path.dart';
+import 'package:fl_clash/main.dart' as app;
+import 'package:fl_clash/pages/error.dart';
+import 'package:fl_clash/xboard/storage/committed_preferences_store.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+
+import '../../helpers/fake_desktop_window.dart';
+
+void main() {
+  // Keep the process-wide data lock and startup globals in a dedicated isolate.
+  testWidgets(
+    'a successful production data gate preserves the sole Rust failure',
+    (t) async {
+      final oldError = FlutterError.onError;
+      final oldSupport = AppPath.supportDirectory;
+      final oldCache = AppPath.cacheDirectory;
+      final oldStore = SharedPreferencesStorePlatform.instance;
+      final dir = Directory.systemTemp.createTempSync('xb-entry-');
+      final error = StateError('isolated Rust failure');
+      final calls = <MethodCall>[];
+      const channel = MethodChannel('xboard/desktop');
+      final messenger = t.binding.defaultBinaryMessenger;
+      FakeDesktopWindow().install();
+      AppPath.supportDirectory = () async => dir;
+      AppPath.cacheDirectory = () async => dir;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return true;
+      });
+      var starts = 0;
+      try {
+        app.startClient(
+          initializeRust: () async {
+            starts++;
+            throw error;
+          },
+        );
+        // Pump the widget zone between real file-open and file-lock completions.
+        final elapsed = Stopwatch()..start();
+        while (find.byType(InitErrorApp).evaluate().isEmpty &&
+            elapsed.elapsed < const Duration(seconds: 5)) {
+          await t.pump();
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
+        }
+        expect(File('${dir.path}/FlClash.lock').existsSync(), isTrue);
+        expect(
+          SharedPreferencesStorePlatform.instance,
+          isA<CommittedPreferencesStore>(),
+        );
+        expect(
+          t.widget<InitErrorApp>(find.byType(InitErrorApp)).error,
+          same(error),
+        );
+        expect(starts, 1);
+        if (const bool.fromEnvironment('XB_FORM_A')) {
+          expect(calls.single.method, 'showStartupWindow');
+        }
+      } finally {
+        FlutterError.onError = oldError;
+        await t.pumpWidget(const SizedBox());
+        messenger.setMockMethodCallHandler(channel, null);
+        SharedPreferencesStorePlatform.instance = oldStore;
+        AppPath.supportDirectory = oldSupport;
+        AppPath.cacheDirectory = oldCache;
+        await t.runAsync(() async {
+          await xbDataDirectoryLock.release();
+          await dir.delete(recursive: true);
+        });
+      }
+    },
+    skip:
+        const String.fromEnvironment('XB_NATIVE_ID') != '' ||
+        const String.fromEnvironment('XB_SENTRY_DSN') != '',
+  );
+}

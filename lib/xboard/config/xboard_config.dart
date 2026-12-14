@@ -39,8 +39,7 @@ class XboardConfig {
   });
 
   /// 形态 A 编译期开关（v2.0 自定义三 Tab 商业客户端外壳；spec `xboard-form-a-ui-revamp`）。
-  /// `true` → `Application.home` 走 `XboardAppShell`（接缝点 #9，仅 mobile）；
-  /// `false`（默认）→ 形态 B（FlClash 原生壳 + 「我的服务」侧栏）。
+  /// `true` → 手机与桌面均使用 `XboardAppShell`；`false` 默认使用底座首页。
   /// flavor 注入（`XB_FORM_A` dart-define / flavor.yaml `form_a`），业务代码 0 硬编码（NFR-2）。
   final bool formA;
 
@@ -48,7 +47,8 @@ class XboardConfig {
   /// app 内 UI（首页标题 / 登录 sheet / 导航栏 / 关于页）显示用；原生 android:label 另由 gradle 注入。
   final String appName;
 
-  /// MaterialApp/Android recent-task identity; retain the upstream shell title.
+  /// PrismApp, Android recent tasks and the macOS window share the display
+  /// title. Native process and service identities are configured separately.
   String applicationTitle({required String fallback}) => formA ? appName : fallback;
 
   /// 订阅 UA（含且仅含一个 `flclash` 子串，F202/F203）。

@@ -86,7 +86,7 @@ class LinkManager {
     Function(String url) installConfigCallBack,
   ) async {
     destroy();
-    if (protocolSchemes.isEmpty) {
+    if (!externalLinksEnabled) {
       return;
     }
     subscription = uriLinkStream().listen((uri) {

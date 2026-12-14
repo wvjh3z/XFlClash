@@ -119,10 +119,56 @@ void main() {
       StateError('path'),
       const FileSystemException('no data directory'),
     ]) {
-      final lock = DataDirectoryLock(lockFilePath: () async => throw error);
+      final lock = DataDirectoryLock(
+        lockFilePath: () => Future<String>.error(error),
+      );
       await expectLater(lock.acquire(), throwsA(same(error)));
     }
   });
+
+  test(
+    'bootstrap publishes both silent settings before recovery and database I/O',
+    () {
+      final main = File('lib/main.dart').readAsStringSync();
+      final bootstrap = File('lib/bootstrap.dart').readAsStringSync();
+      void inOrder(String source, List<String> stages) {
+        String compact(String text) => text
+            .replaceAll(RegExp(r'//[^\n]*|\s+'), '')
+            .replaceAll(',)', ')');
+        final code = compact(source);
+        var previous = -1;
+        for (final stage in stages) {
+          final position = code.indexOf(compact(stage));
+          expect(
+            position,
+            greaterThan(previous),
+            reason: 'Missing or out of order: $stage',
+          );
+          previous = position;
+        }
+      }
+
+      inOrder(bootstrap, [
+        '_initData(version, dynamicColor, onSilentLaunchKnown)',
+        'await preferences.getConfigMap()',
+        'onSilentLaunchKnown?.call(silent)',
+        'await xbMigrateBrandDefaults(',
+        'onSilentLaunchKnown?.call(config.appSettingProps.silentLaunch)',
+        'await bootGuard.evaluate(',
+        'await database.profilesDao.query()',
+        'await window?.init(version, config.windowProps, '
+            'sizes: XboardConfig.current.desktopWindowSizes);',
+      ]);
+      // xb_startup_silent_entry_test exercises the callback routing itself.
+      inOrder(main, [
+        'await bootstrap.init(',
+        'launch.prepareHandoff(',
+        'await FlClashHttpOverrides.trustCoreRoots()',
+        'request.attach(container.read)',
+        'launch.handoff(const Application())',
+      ]);
+    },
+  );
 
   test(
     'production startup gate precedes all data initialization without a WebView child engine',
@@ -135,8 +181,8 @@ void main() {
         'await XboardModule.initializeMonitoringEarly',
         'CommittedPreferencesStore(',
         'await migrateOwnedDesktopPreference()',
-        'await rustReady;',
-        'await bootstrap.init(version)',
+        'await launch.waitForRust();',
+        'await bootstrap.init(',
       ]) {
         expect(main.indexOf(initialization), greaterThan(gate));
       }

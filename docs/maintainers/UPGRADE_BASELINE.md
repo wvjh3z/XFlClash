@@ -73,15 +73,23 @@
 <a id="f01"></a>
 ### F01 启动、就绪与入口分流
 
-当前品牌 `main()` 先挂只读等待页；等待页不依赖偏好和账号容器，也不释放订阅首帧门槛。桌面慢启动时处理显窗、系统退出及显式激活；Rust 不可用时由 [XboardDesktop.showStartupWindow](../../plugins/xboard_desktop/lib/xboard_desktop.dart) 请求显示主窗口，底座绑定迟到时复查可见性。正式 `Application` 的首帧单独通知订阅服务。偏好损坏或拒绝免责声明导致退出后，`attach()` 返回 false，不继续初始化。实入口回归见[启动窗口](../../test/xboard/widgets/xb_startup_window_entry_test.dart)、[无 Rust 显窗](../../test/xboard/widgets/xb_startup_runner_fallback_test.dart)与[迟到绑定](../../test/xboard/widgets/xb_startup_late_window_binding_test.dart)，不代表三个桌面系统的实窗验收。
+B+ 保留 [lib/main.dart](../../lib/main.dart) 的 `main()` 为唯一正式入口。`startClient` 编排数据、容器和正式应用；每次启动创建一个 [XbLaunchSession](../../lib/xboard/startup/xb_launch_session.dart)，持有 Rust 结果、窗口监听、绑定、显窗重试、退出和首帧信号。仅形态 A 先挂[只读等待页](../../lib/xboard/widgets/xb_startup_screen.dart)，页面负责提示和回调，不依赖偏好和账号容器。正常替换等待页时，销毁回调交出窗口；订阅另等 `launch.handoff` 包装的正式 `Application` 完成框架帧且引擎已光栅化首帧。偏好损坏或拒绝免责声明导致退出后，`bootstrap.attach()` 返回 false，不继续初始化。
+
+形态 A 三桌面升级时分开对照：
+
+- **等待与失败**：慢启动 5 秒后可继续等待或退出。Rust 就绪不等于已绑定；未绑定时仅等待页自动请求等绑定，显式激活和错误页可立即用 [XboardDesktop.showStartupWindow](../../plugins/xboard_desktop/lib/xboard_desktop.dart)。错误页即使早于 Rust 也沿用等待页的会话监听，绑定后只准备一次关闭保护和标题栏。关闭或系统终止只退出一次。等待页重试间隔封顶 8 秒、不限次数，错误页每个请求最多调度 1、2、4、8 秒四次重试，不重启 Rust。
+- **静默与激活**：`Bootstrap._initData` 按已存布尔值、迁移值先后通知会话，容器就绪后改读实时设置。设置未知时无法保证静默；已知静默时两页都不自动显示，显式激活仍可唤起。激活取代旧自动请求和重试，转入错误页保留显式意图。等待期激活还经 `requestWindowOnAttach` 交给正式 `Bootstrap._initApp`，`takeWindowRequest` 仅覆盖本次静默显隐决定，不改偏好。插件先成功时，后台复核迟到绑定，不阻塞新激活；仍可见不再聚焦，若首次绑定隐藏窗口则按当前意图恢复。
+- **超时与交接**：[Window.showWhile](../../lib/common/window.dart) 在出队、显示后、聚焦后复核等待页请求。单次条件显窗 2 秒超时须同时结束调用方等待、释放本操作占用的队列位置，后续显隐仍可执行。交接、退出、转入错误页或请求过期后，旧请求不再追加动作，迟到失败不回滚新状态；已发出的原生动作不可撤销。
+
+五个 Linux 受控入口分别覆盖[双形态锁等待](../../test/xboard/widgets/xb_startup_window_entry_test.dart)、[无 Rust 显窗](../../test/xboard/widgets/xb_startup_runner_fallback_test.dart)、[迟到绑定](../../test/xboard/widgets/xb_startup_late_window_binding_test.dart)、[双形态静默回调](../../test/xboard/widgets/xb_startup_silent_entry_test.dart)及[取得锁后仅 Rust 失败](../../test/xboard/startup/xb_launch_entry_failure_test.dart)。临时版本和 `Bootstrap` 仅从标注 `@visibleForTesting` 的 `startClient` 注入；[入口条件反转负控](https://github.com/wvjh3z/proxy-suite-docs/blob/main/DEVELOPMENT.md#按改动选测试和验收)不代替真实迁移验收。另验[窗口恢复与队列交接](../../test/xboard/startup/xb_launch_recovery_test.dart)及[首帧信号先后、失败和退出](../../test/xboard/startup/xb_launch_frame_test.dart)，不能用替身推断三桌面实窗结果。
 
 **缺口关联**：UB-GAP-01/14/16，当前进度和关闭条件见本文缺口索引所指STATUS。
 
 - **归类／要求**：自有+复用。维护约束：单实例占有先于共享数据写入；首屏就绪、SDK可用与内核可用不能混为同一状态；保留品牌欢迎与上报选择。
 - **原版0.9.2**：[lib/main.dart · main](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/main.dart)依次准备Rust、system、bootstrap、HttpOverrides；[lib/bootstrap.dart · Bootstrap._initData](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/bootstrap.dart)处理迁移、容器和启动恢复。原版没有Xboard同步/异步阶段。
-- **当前品牌实现**：[lib/main.dart](../../lib/main.dart) 与 [lib/bootstrap.dart](../../lib/bootstrap.dart) 在桌面共用 [DataDirectoryLock](../../lib/xboard/storage/data_directory_lock.dart)，保护偏好、监测与迁移，Rust 初始化可提前发起。`xbMigrateBrandDefaults` 协调 TLS 默认与 F21 一次性浅色迁移；[XboardModule.bootstrap/bootstrapAsync](../../lib/xboard/xboard_module.dart)本地初始化与后台远端更新分开；[lib/xboard/providers/xboard_providers.dart](../../lib/xboard/providers/xboard_providers.dart)表示品牌门禁。
+- **当前品牌实现**：两种形态共用数据、运行时、容器和 HTTP 初始化链。入口与 [lib/bootstrap.dart](../../lib/bootstrap.dart) 在桌面共用 [DataDirectoryLock](../../lib/xboard/storage/data_directory_lock.dart)，保护偏好、监测与迁移。`_rustReady` 首读才启动 Rust：形态 A 桌面占位帧可早于锁取得，非形态 A 由迁移后的 `waitForRust()` 触发。`xbMigrateBrandDefaults` 协调 TLS 默认与 F21 一次性浅色迁移；两种形态均等待 [XboardModule.bootstrap](../../lib/xboard/xboard_module.dart)，正式 `runApp` 后立即调 `bootstrapAsync`；[lib/xboard/providers/xboard_providers.dart](../../lib/xboard/providers/xboard_providers.dart)表示品牌门禁。
 - **依赖／平台／接缝**：F01a=桌面单实例，F01b=品牌同步/异步，F01c=原版BootGuard/错误页。启动直接接入F02/F05/F19/F20/F22；就绪变化影响F08/F15。接缝S01/S02。Android另有Service/Activity，桌面已无客服标题栏引擎分流；按P矩阵验。
-- **回归入口与必测分支**：启动异常、无合法fallback、内核未就绪、第二实例、重开恢复分别验证。[test/xboard/bootstrap_sync_phase_test.dart](../../test/xboard/bootstrap_sync_phase_test.dart)、[test/xboard/bootstrap_async_phase_test.dart](../../test/xboard/bootstrap_async_phase_test.dart)、[test/xboard/storage/single_instance_lock_test.dart](../../test/xboard/storage/single_instance_lock_test.dart)。
+- **回归入口与必测分支**：启动异常、等待中退出、正式首帧交接、无合法fallback、内核未就绪、第二实例、重开恢复分别验证。[启动会话](../../test/xboard/startup/xb_launch_session_test.dart)、[test/xboard/bootstrap_sync_phase_test.dart](../../test/xboard/bootstrap_sync_phase_test.dart)、[test/xboard/bootstrap_async_phase_test.dart](../../test/xboard/bootstrap_async_phase_test.dart)、[test/xboard/storage/single_instance_lock_test.dart](../../test/xboard/storage/single_instance_lock_test.dart)。
 - **限制／状态**：源码已定位；上述测试存在不等于本轮执行；启动、显窗与多实例交接需设备验收，见UB-GAP-01。
 
 <a id="f02"></a>
@@ -365,7 +373,7 @@ v0.9.2 主库 schema 21 是历史输入；v0.9.3 主库 schema 23，当前 v0.9.
 
 - **归类／要求**：自有上报/构建治理+复用错误入口。用户要求：邮箱密码/优惠券等预期业务拒绝不生成独立Issue，真实异常继续上报；匹配符号自动上传，尊重上报选择。 决定出处：REQ-OTHER（见文末）。
 - **原版0.9.2**：[lib/main.dart · FlutterError.onError/runZonedGuarded](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/main.dart)记录错误；原版构建原生资产的Go/Rust/Helper流程不是本项目Sentry验收链。
-- **当前品牌实现**：[lib/xboard/services/sentry_bootstrap.dart](../../lib/xboard/services/sentry_bootstrap.dart)安装主进程监控、保留宿主handler，SDK分类业务错误；[tool/postbuild_sentry_symbols.py](../../tool/postbuild_sentry_symbols.py)及[tool/release_pipeline.py](../../tool/release_pipeline.py)关联本轮成品、符号和服务端处理。
+- **当前品牌实现**：`startClient` 先设置 `FlutterError.onError`，再按偏好经 [SentryBootstrap](../../lib/xboard/services/sentry_bootstrap.dart) 安装主进程监测；不保证早于桌面等待页触发的 Rust 初始化。`bootstrap.attach` 不覆盖 handler，`initProvider=true` 时只作幂等兜底。SDK分类业务错误；[tool/postbuild_sentry_symbols.py](../../tool/postbuild_sentry_symbols.py)及[tool/release_pipeline.py](../../tool/release_pipeline.py)关联本轮成品、符号和服务端处理。
 - **依赖／平台／接缝**：F01安装监控、F19提供发布身份，消费SDK业务错误分类；联查F03/F05/F16/F17异常与退出。S01/S06/S08为既有原生hook/退出边界。A/B项目与release独立，Android双ABI/Win PDB/Linux debug/Mac dSYM按P矩阵检查。
 - **回归入口与必测分支**：预期业务错误/真实异常、偏好开关、缓存失效、上传失败/取消及恢复、符号匹配。[test/xboard/services/sentry_bootstrap_test.dart](../../test/xboard/services/sentry_bootstrap_test.dart)、[SDK预期拒绝日志](https://github.com/wvjh3z/Xboard_sdk/blob/main/test/core/http/business_rejection_logging_test.dart)、[tool/test/sentry_macos_receipt_validation_test.py](../../tool/test/sentry_macos_receipt_validation_test.py)。
 - **限制／状态**：有符号附件/上传命令成功不等于逐ID完成或真实崩溃可解析；独立原生进程覆盖和预编译库限制继续列原G19及UB-GAP-01，不改Sentry设置。
@@ -489,15 +497,17 @@ P01—P07对应系统入口、原版依赖与品牌差异。四个正式平台�
 
 ## 模块迁移后的运行时文件基线
 
-2026-12-14，客户端 `4f0c74a7` 加迁移后工作区，对照 `deba70d80d2af509171f9c6465de9d14719f0399`。上游既有改删文件 92 个，其中手写运行时文件 **25 个**。这是下次升级的比较起点，不是修改授权或文件数量上限。登记、构建期变换与行为验收仍分别核对，见[逐项审计及迁移结果](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/seam-review-20261214/README.md#处理后复核)。
+2026-12-14，客户端 `3083c52d` 加桌面策略调整，对照 `deba70d80d2af509171f9c6465de9d14719f0399`。上游既有改删文件 91 个（含长行滚动测试适配），其中手写运行时文件 **23 个**。这是下次升级的比较起点，不是修改授权或文件数量上限。登记、构建期变换与行为验收仍分别核对，见[逐项审计及迁移结果](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/seam-review-20261214/README.md#处理后复核)。
 
-按 `7fd417fb` → `be847366` → `deba70d8` 的上游同路径变动分组。先复核连续两轮变动的 13 个文件，重点看启动顺序、状态发布、窗口行为、编辑器和内核兼容。路径重叠不代表发生过冲突。
+按 `7fd417fb` → `be847366` → `deba70d8` 的上游同路径变动分组。先复核连续两轮变动的 12 个文件，重点看启动顺序、状态发布、窗口行为、编辑器和内核兼容。路径重叠不代表发生过冲突。
 
 | 优先复核组 | 路径（花括号展开） |
 |---|---|
-| 连续两轮变动（13） | `core/protocol.go`、`lib/{application,bootstrap,main}.dart`、`lib/common/{constant,window}.dart`、`lib/database/database.dart`、`lib/manager/window_manager.dart`、`lib/models/clash_config.dart`、`lib/pages/editor.dart`、`lib/providers/actions/proxies.dart`、`lib/ui/scaffold/scaffold.dart`、`plugins/code_forge/lib/code_forge/code_area.dart` |
+| 连续两轮变动（12） | `core/protocol.go`、`lib/{application,bootstrap,main}.dart`、`lib/common/{constant,window}.dart`、`lib/database/database.dart`、`lib/manager/window_manager.dart`、`lib/models/clash_config.dart`、`lib/pages/editor.dart`、`lib/providers/actions/proxies.dart`、`lib/ui/scaffold/scaffold.dart` |
 | 仅最近一轮变动（10） | `lib/common/{link,protocol,proxy,tray}.dart`、`lib/core/desktop/{helper_client,launcher,lifecycle}.dart`、`lib/providers/config.dart`、`plugins/rust_api/rust/src/proxy/windows.rs`、`plugins/rust_api/rust/src/tray/macos/status.rs` |
-| 最近一轮未变动（2） | `lib/common/path.dart`、`plugins/code_forge/lib/code_forge/code_area/editor_state_keyboard.dart` |
+| 最近一轮未变动（1） | `lib/common/path.dart` |
+
+CodeForge 插件已恢复上游。长行回归保留原宽度下限，按布局结果最多等六帧。升级时检查插件是否仍仅从键盘调用 `FindController.show/hide`，以 `test/xboard/config/editor_shortcuts_test.dart` 分别验证查找、替换、Escape、鼠标按钮、剪贴板和输入法。窗口复核保存尺寸优先、最小尺寸先于定位；托盘复核菜单和实际快捷键注册一致。跨平台符号夹具要同时携带 `tool/cmake/xboard_sentry_targets.cmake`。
 
 在客户端根目录复算现有改删路径。升级时替换为**新真实上游**，先查全量差异中的新增路径、删除和改名，再按职责与上表逐项对照。即使数量相同也要核对进出项；文件移入自有插件后，仍需验证下方 `MODULE-` 定位对应的能力。
 
@@ -512,6 +522,7 @@ git diff --no-renames --ignore-submodules=dirty --diff-filter=MD --name-status d
 | 索引组 → 行为 | 既有文件/入口与锚点 | 升级/退役判据 |
 | --- | --- | --- |
 | S01 启动/HTTP → F01/F02/F04/F14/F15/F22 | `lib/main.dart`：`SEAM1-httpoverrides`、`SEAM1-runapp`、`SEAM-sentry-startup`、`A1-globalstate-init`、`A4-init-error`、`E1-fluttererror-onerror`；`lib/bootstrap.dart`：`A5-providercontainer`、`SEAM-bootstrap-update`、`SEAM-bootstrap-welcome`；`B1-globalua`仅定位原版GlobalState.ua（F28），不是品牌浏览器UA；首次TLS默认也是该既有初始化接缝中的调用 | 容器、网络override、监控、迁移和品牌异步阶段顺序不能丢；上游有相似启动恢复不代表品牌fallback/更新门禁可删 |
+| S01 启动窗口 → F01 | `lib/bootstrap.dart`：`SEAM-bootstrap-silent-launch`；`lib/common/window.dart`：`SEAM-startup-window-owner` | 联查 `lib/main.dart` 的 `onSilentLaunchKnown` 形态条件、迁移前后回调、`showWhile` 超时释放和错误页 `prepareBoundInitFailure` / `showBoundInitFailure`。上游须覆盖慢 I/O 前静默生效、激活优先、迟到绑定复核和失效请求隔离，才能按等价范围退役。尺寸策略另见 S09。 |
 | S02 身份/存储 → F01/F05/F19/F20 | `SEAM-instance-entry`、`MODULE-instance-lock`、`SEAM-bootstrap-lock`、`SEAM-brand-support-root`、`SEAM-profile-db-open`；`lib/xboard/storage/data_directory_lock.dart`、`lib/common/path.dart`、`lib/database/database.dart` | 只有原版在品牌数据目录、跨安装路径、多进程与busy/重试契约全部满足后才评估退役；需原生锁/迁移负控，不仅单进程单元测试 |
 | S03 Profile/连接/节点复用 → F06/F08/F10/F12 | `B3-putprofile`、`B4-deleteprofile`、`B5-addprofileformurl`、`B8-profiles-put`、`B8-profiles-del`、`C3-currentprofileid`、`FA-proxiestabstate`、`FA-isstart`、`FA-corestatus-provider`、`FA-corestatus-enum`、`B6-profile-normal`、`FA-startbutton`；`FA-proxygroupview`与`FA-proxycard`是原版页面参照，品牌节点不直接复用这两个Widget | F06保存边界见[PATCHES登记](https://github.com/wvjh3z/proxy-suite-docs/blob/main/PATCHES.md#品牌订阅保存边界调整2026-11-01)。多数是复用锚点，不意味着修改上游方法。返回值、失败回滚、延迟应用及selectedMap变化时，先审对应F项，不强行保留旧底座实现。单节点测速在途与设备验收边界见 UB-GAP-21。 |
 | S04 模式 → F09/F10/F11 | `SEAM-brand-mode-menu`、`SEAM-brand-mode-write`、`SEAM-brand-mode-load`；`FA-brand-mode-default` 与 `FA-changemode` 定位上游默认值和执行 | 默认 `Mode.rule` 直接复用；品牌加载和写入仍必须归一。上游若改变缺省或提供等价可配置策略，验证所有旁路入口后再决定合并/退役 |

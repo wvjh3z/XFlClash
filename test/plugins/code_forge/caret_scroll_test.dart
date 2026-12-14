@@ -134,11 +134,17 @@ void main() {
     expect(horizontal.position.maxScrollExtent, 0);
 
     vertical.jumpTo(140 * editorLineHeight);
-    await settle(tester, 2);
+    // Painting the newly visible line schedules a later layout. Wait for
+    // its measured width, bounded so a missing relayout still fails.
+    const minimumExtent = _gutterWidth + 100 * _glyphWidth - 400;
+    for (var frame = 0; frame < 6; frame++) {
+      await settle(tester, 1);
+      if (horizontal.position.maxScrollExtent >= minimumExtent) break;
+    }
 
     expect(
       horizontal.position.maxScrollExtent,
-      greaterThanOrEqualTo(_gutterWidth + 100 * _glyphWidth - 400),
+      greaterThanOrEqualTo(minimumExtent),
     );
   });
 }

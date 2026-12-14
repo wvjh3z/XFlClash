@@ -21,7 +21,7 @@ on:
         description: 'Current documentation commit'
         type: string
         required: true
-        default: '6386b26d02a2db07f119824e2f3577a98cc1206c'
+        default: '11f09433aa952883a3981844a2fbd4944bc3e95e'
 
 permissions:
   contents: read
@@ -145,7 +145,20 @@ jobs:
         run: python tool/flutter_check.py --no-pub tool/test/check_line_anchors_test.dart tool/test/check_seam_whitelist_test.dart
 
       - name: Test branded startup with and without the Rust window bridge
-        run: python tool/flutter_check.py --no-pub --dart-define=XB_FORM_A=true test/xboard/widgets/xb_startup_window_entry_test.dart test/xboard/widgets/xb_startup_runner_fallback_test.dart test/xboard/widgets/xb_startup_late_window_binding_test.dart
+        run: >-
+          python tool/flutter_check.py --no-pub --dart-define=XB_FORM_A=true
+          test/xboard/widgets/xb_startup_window_entry_test.dart
+          test/xboard/widgets/xb_startup_runner_fallback_test.dart
+          test/xboard/widgets/xb_startup_late_window_binding_test.dart
+          test/xboard/widgets/xb_startup_silent_entry_test.dart
+          test/xboard/startup/xb_launch_entry_failure_test.dart
+
+      - name: Check desktop policies and disabled external links
+        run: >-
+          python tool/flutter_check.py --no-pub --dart-define=XB_URL_SCHEME=fixture
+          test/application_test.dart test/common/tray_menu_test.dart
+          test/xboard/config/desktop_policy_test.dart
+          test/xboard/services/brand_protocol_registration_test.dart
 
       # 形态 A 复用和主题约束；全量上游差异已由上面的统一白名单检查覆盖。
       - name: Seam import guard (adapter rule)
@@ -184,7 +197,10 @@ jobs:
       - name: Test (xboard + contract)
         env:
           FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR: ${{ steps.editor_native.outputs.dir }}
-        run: python tool/flutter_check.py test/xboard/ test/sdk_contract_test.dart test/_fixtures/
+        run: >-
+          python tool/flutter_check.py test/xboard/ test/sdk_contract_test.dart test/_fixtures/
+          test/plugins/code_forge/caret_scroll_test.dart
+          plugins/rust_api/test/xboard_symbols_test.dart
 
       - name: Test desktop installer branding and version injection
         run: python tool/flutter_check.py --no-pub tool/test/windows_installer_metadata_test.dart tool/test/inject_desktop_brand_test.dart tool/test/inject_system_icons_cli_test.dart tool/test/prepare_release_context_test.dart
