@@ -2,6 +2,14 @@
 
 <a id="构建失败经验索引"></a>
 
+### v0.9.5 · Xboard CI 私有 SDK 认证恢复与 Linux GTK 开发包缺失（2026-12-14）
+
+客户端 `5a5c641f`、Docs `6386b26` 已分别推送并回读。[模块检查](https://github.com/wvjh3z/XFlClash/actions/runs/49282772396) 通过工作流静态检查、distributor 准备和发行契约检查，在 SDK clone 阶段退出 128。[同提交的 SDK 专项诊断](https://github.com/wvjh3z/XFlClash/actions/runs/49283069309) 产物 `sdk-access-diagnostic`：`repository_access` 返回 401 `authentication_rejected`，`checkout_attempted=false`。不能由此判断具体失效原因或固定提交不存在。IDE 推送成功不验证 Actions 认证。
+
+管理员更新 `SIBLING_SDK_TOKEN` 后，[诊断第 2 次](https://github.com/wvjh3z/XFlClash/actions/runs/49283069309/attempts/2) 验证 SDK 仓库、固定提交 `bcc015ede7e9a726f328d8cca4c7598fe48399d4` 和检出身份通过。[模块检查第 2 次](https://github.com/wvjh3z/XFlClash/actions/runs/49282772396/attempts/2) 已通过 SDK、Docs 检出及品牌分析，证明认证恢复。
+
+随后 `Prepare the Linux editor test library` 的 Cargo 退出 101，`glib-sys` 调用 `pkg-config` 找不到 `glib-2.0.pc`，未进入品牌测试。仅在模块 CI 的 Ubuntu 运行器上先安装 `libgtk-3-dev` 和 `pkg-config`，预检 GLib ≥ 2.56、GdkPixbuf、GDK 3 和 GTK 3，再按原锁定工具链构建测试库。SDK 诊断任务不安装这些包。缺少开发文件时预检必须失败；正式验收看新提交的 `Xboard CI` 能否通过测试库编译及后续测试，不能用已有本地库代替。
+
 ### v0.9.5 · 桌面插件迁移：延迟绑定的通道断言
 
 2026-12-14，Linux x64 / Flutter 3.50.1。启用 `XB_FORM_A=true` 时，`xb_startup_late_window_binding_test.dart` 在第 7 秒检查可见性得到 false，启动组 2 通过、1 失败。原测试在受保护的启动区间内执行通道回调断言，异常可被平台通道转成启动重试，掩盖实际调用。改为回调只记录 `MethodCall` 并模拟显窗，在测试区间断言方法名、非激活参数、绑定前后可见性和调用次数；未调整生产超时或放宽断言。相同入口 3/3 通过，覆盖 Rust 未就绪、失败和迟到后首次隐藏再显窗。通道缺失、原生拒绝和错误句柄另见 `desktop_window_bridge_test.dart`。这不是 Windows 实机验收。

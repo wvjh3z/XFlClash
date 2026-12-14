@@ -158,6 +158,14 @@ jobs:
         run: flutter analyze lib/xboard
 
       # flutter_check disables app build hooks; the real editor tests still need their FFI library.
+      - name: Install GTK development files for the Linux editor tests
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libgtk-3-dev pkg-config
+          pkg-config --print-errors --exists 'glib-2.0 >= 2.56' gdk-pixbuf-2.0 gdk-3.0 gtk+-3.0
+
       - name: Prepare the Linux editor test library
         id: editor_native
         working-directory: plugins/rust_api/rust
