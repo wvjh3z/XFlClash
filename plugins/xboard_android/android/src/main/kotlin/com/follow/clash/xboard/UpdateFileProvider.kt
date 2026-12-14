@@ -1,4 +1,4 @@
-package com.follow.clash
+package com.follow.clash.xboard
 
 import androidx.core.content.FileProvider
 

@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:fl_clash/common/preferences_store.dart';
+import 'package:fl_clash/xboard/storage/committed_preferences_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -45,7 +45,7 @@ void main() {
             'flutter.session': 'committed-$brand',
             'other': 'untouched',
           }), flush: true);
-          final store = AtomicFilePreferencesStore(Future.value(path));
+          final store = CommittedPreferencesStore(Future.value(path));
           expect((await store.getAll())['flutter.session'], 'committed-$brand');
           switch (fault) {
             case 'held_handle':
@@ -108,7 +108,7 @@ Set-Acl -LiteralPath ${_quoted(directory.path)} -AclObject \$acl
           }
           faultInstalled = false;
           expect(await store.setValue('bool', 'flutter.later', true), isTrue);
-          final reopened = AtomicFilePreferencesStore(Future.value(path));
+          final reopened = CommittedPreferencesStore(Future.value(path));
           expect(await reopened.getAll(), {
             'flutter.session': 'committed-$brand', 'flutter.later': true,
           });

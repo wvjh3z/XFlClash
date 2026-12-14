@@ -694,7 +694,7 @@ final class SubscriptionServiceProvider
 }
 
 String _$subscriptionServiceHash() =>
-    r'649cc08df525ae0f4f7e1e49b167a1bcc389b547';
+    r'd10d99aeda9e7a376e7fa1450bba39530981aeff';
 
 /// 可用更新信息（冷启动自动检查/手动检查后写入）。null = 无更新/未检查。
 ///

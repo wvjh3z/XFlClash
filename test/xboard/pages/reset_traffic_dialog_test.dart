@@ -98,6 +98,8 @@ void main() {
   for (final brand in ['brand_a', 'brand_b']) {
     for (final scenario in [
       'accept',
+      'large quota',
+      'large quota one byte left',
       'navigate to receipt',
       'known zero price',
       'decline',
@@ -152,13 +154,18 @@ void main() {
                 scenario == 'same day reset fallback'
             ? null
             : now.add(const Duration(days: 6, hours: 1));
+        final (usedBytes, totalBytes) = switch (scenario) {
+          'large quota' => (900000000000000000, 1000000000000000000),
+          'large quota one byte left' => (999999999999999999, 1000000000000000000),
+          _ => (900, 1000),
+        };
         var profile = XbDomainSubscription(
           email: 'fixture@example.invalid',
           uuid: 'fixture',
           planId: 7,
           planName: 'fixture',
-          usedBytes: 900,
-          totalBytes: 1000,
+          usedBytes: usedBytes,
+          totalBytes: totalBytes,
           expiredAt: expiry,
           nextResetAt: resetAt,
           resetDay: switch (scenario) {
@@ -219,7 +226,8 @@ void main() {
         final modalContext = tester.element(find.byType(AlertDialog));
         expect(ModalRoute.of(modalContext)!.navigator, same(Navigator.of(modalContext, rootNavigator: true)));
         expect(home, findsOneWidget);
-        expect(find.text('已用流量：90.0%'), findsOneWidget);
+        final percent = scenario == 'large quota one byte left' ? '99.9' : '90.0';
+        expect(find.text('已用流量：$percent%'), findsOneWidget);
         expect(find.text(xbDateMinute(expiry)), findsOneWidget);
         if (scenario == 'expired') {
           expect(
@@ -329,6 +337,8 @@ void main() {
             await tester.pumpAndSettle();
             expect(find.text('流量重置包购买须知'), findsNothing);
             expect(home, findsOneWidget);
+          case 'large quota':
+          case 'large quota one byte left':
           case 'decline':
             await tester.tap(find.text('再想想'));
             await tester.pumpAndSettle();

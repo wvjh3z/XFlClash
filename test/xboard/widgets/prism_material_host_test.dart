@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:fl_clash/common/app_localizations.dart';
 import 'package:fl_clash/l10n/l10n.dart';
-import 'package:fl_clash/ui/qr_code.dart';
 import 'package:fl_clash/xboard/shell/adapters/xb_ui_compatibility.dart';
 import 'package:fl_clash/xboard/widgets/xb_theme.dart';
 import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart';
@@ -81,7 +80,6 @@ void main() {
             return material.Scaffold(
               body: Column(children: [
                 Html(data: '<p>brand-content</p>'),
-                const QrCodeView(data: 'https://example.invalid/pay'),
                 material.TextButton(
                   onPressed: () => material.ScaffoldMessenger.of(context)
                       .showSnackBar(const material.SnackBar(

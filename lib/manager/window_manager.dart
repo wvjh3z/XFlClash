@@ -6,7 +6,6 @@ import 'package:fl_clash/common/launch.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/config.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
-import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbBrandTheme;
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
@@ -489,16 +488,6 @@ class _WindowHeaderState extends ConsumerState<WindowHeader> {
 
   @override
   Widget build(BuildContext context) {
-    if (XboardConfig.current.formA) {
-      return XbBrandTheme(
-        brandColor: Color(XboardConfig.current.brandColor),
-        child: Builder(builder: _buildBar),
-      );
-    }
-    return _buildBar(context);
-  }
-
-  Widget _buildBar(BuildContext context) {
     final backdropOpacity = ref.watch(isMobileViewProvider)
         ? null
         : ref.watch(windowBlurProvider);
@@ -506,7 +495,7 @@ class _WindowHeaderState extends ConsumerState<WindowHeader> {
       height: kHeaderHeight,
       backdropOpacity: backdropOpacity,
       onDragStart: desktopWindow.startDragging,
-      // macOS handles the title-bar double click according to system settings.
+      // rust_api answers title-bar double clicks on macOS by the system setting.
       onDoubleTap: system.isMacOS ? null : caption.toggleMaximized,
       title: system.isMacOS
           ? Text(XboardConfig.current.applicationTitle(fallback: appName))

@@ -11,6 +11,7 @@ class CommissionReadView<T extends Object> extends ConsumerStatefulWidget {
   const CommissionReadView({
     super.key, required this.data, required this.reload, required this.content,
     required this.errorText, required this.skeleton, this.onPull, this.loadingWidget,
+    this.refreshOnResume = false,
   });
   final AsyncValue<T> data;
   final Future<void> Function() reload;
@@ -19,16 +20,36 @@ class CommissionReadView<T extends Object> extends ConsumerStatefulWidget {
   final XbSkeletonKind skeleton;
   final Widget? loadingWidget;
   final VoidCallback? onPull;
+  final bool refreshOnResume;
 
   @override
   ConsumerState<CommissionReadView<T>> createState() => _CommissionReadState<T>();
 }
 
 class _CommissionReadState<T extends Object> extends ConsumerState<CommissionReadView<T>> {
+  late final AppLifecycleListener _lifecycle;
   Object? _owner;
   T? _snapshot;
   bool _refreshing = false;
   bool _recoverAfterRead = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onResume: () {
+      if (mounted && widget.refreshOnResume && _snapshot != null &&
+          ModalRoute.of(context)?.isCurrent == true &&
+          TickerMode.valuesOf(context).enabled) {
+        _refresh();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
 
   Future<void> _refresh() async {
     if (!mounted || _refreshing || widget.data.isLoading ||

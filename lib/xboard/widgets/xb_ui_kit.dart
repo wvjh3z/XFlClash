@@ -37,7 +37,7 @@ class XbBrandTheme extends StatelessWidget {
         brandColor: brandColor,
         brightness: Theme.of(context).brightness,
       ),
-      // Third-party HTML/QR widgets still use Flutter's bundled Material.
+      // Third-party HTML widgets still use Flutter's bundled Material.
       // The official bridge preserves the same brand typography and locale.
       child: xbLegacyMaterial(child),
     );

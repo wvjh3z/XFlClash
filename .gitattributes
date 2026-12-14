@@ -1,3 +1,6 @@
+# freezed emits lines of trailing spaces, and generated code is never edited by hand.
+lib/**/generated/** -whitespace
+
 # Brand resource manifests validate exact committed bytes across platforms.
 # Do not let core.autocrlf change SVG source or generated resource checksums.
 flavors/*/system_icons/** -text

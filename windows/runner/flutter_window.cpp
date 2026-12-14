@@ -1,8 +1,6 @@
 #include "flutter_window.h"
 
 #include <optional>
-#include <flutter/method_channel.h>
-#include <flutter/standard_method_codec.h>
 
 #include "flutter/generated_plugin_registrant.h"
 #include "rust_api.h"
@@ -30,21 +28,6 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
-  flutter::MethodChannel<flutter::EncodableValue> startup_channel(
-      flutter_controller_->engine()->messenger(), "xboard/startup-window",
-      &flutter::StandardMethodCodec::GetInstance());
-  startup_channel.SetMethodCallHandler([hwnd = GetHandle()](const auto& call, auto result) {
-    if (call.method_name() != "show") {
-      result->NotImplemented();
-      return;
-    }
-    const auto* activate = call.arguments() ? std::get_if<bool>(call.arguments()) : nullptr;
-    if (IsWindow(hwnd)) {
-      ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
-      if (activate && *activate) SetForegroundWindow(hwnd);
-    }
-    result->Success(flutter::EncodableValue(IsWindowVisible(hwnd) != FALSE));
-  });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {

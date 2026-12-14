@@ -6,6 +6,7 @@ import 'package:fl_clash/common/boot_record.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/config/xb_brand_defaults.dart';
+import 'package:fl_clash/xboard/storage/data_directory_lock.dart';
 import 'package:fl_clash/xboard/widgets/xb_welcome_dialog.dart';
 import 'package:fl_clash/xboard/services/sentry_bootstrap.dart';
 import 'package:fl_clash/common/launch.dart';
@@ -26,7 +27,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 // Shared by the early main gate and the upstream data-directory claim.
-final singleInstanceLock = SingleInstanceLock(
+final xbDataDirectoryLock = DataDirectoryLock(
   lockFilePath: () => appPath.lockFilePath,
 );
 
@@ -84,7 +85,7 @@ class Bootstrap {
   /// Runs before migration and the database: a copy started from another
   /// install path gets past the platform's single-instance hand-off.
   Future<void> _claimDataDirectory() async {
-    if (!system.isDesktop || await singleInstanceLock.acquire()) {
+    if (!system.isDesktop || await xbDataDirectoryLock.acquire()) {
       return;
     }
     commonPrint.log('another instance owns the data directory, exiting');

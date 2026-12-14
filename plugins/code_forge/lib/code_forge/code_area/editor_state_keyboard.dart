@@ -79,20 +79,11 @@ extension _EditorStateKeyboard on _CodeForgeState {
     final shortcuts = CodeForgeKeyboardShortcuts.forPlatform(
       defaultTargetPlatform,
     );
+    final find = widget.findShortcutsEnabled ? shortcuts : null;
     final controller = _controller;
     final undo = _undoRedoController;
     return [
       (keys: shortcuts.duplicate, edits: true, run: controller.duplicateLine),
-      if (widget.findShortcutsEnabled) ...[
-        (keys: shortcuts.showFindBar, edits: false, run: _findController.show),
-        (
-          keys: shortcuts.showFindAndReplaceBar,
-          edits: false,
-          run: () => _findController.show(replace: !_readOnly),
-        ),
-      ],
-      (keys: shortcuts.shiftLineUp, edits: true, run: controller.moveLineUp),
-      (keys: shortcuts.shiftLineDown, edits: true, run: controller.moveLineDown),
       (
         keys: shortcuts.deleteWordBackward,
         edits: true,
@@ -132,6 +123,18 @@ extension _EditorStateKeyboard on _CodeForgeState {
         keys: shortcuts.jumpToDocumentEndAndSelectText,
         edits: false,
         run: () => controller.pressDocumentEndKey(isShiftPressed: true),
+      ),
+      (keys: find?.showFindBar, edits: false, run: _findController.show),
+      (
+        keys: find?.showFindAndReplaceBar,
+        edits: false,
+        run: () => _findController.show(replace: !_readOnly),
+      ),
+      (keys: shortcuts.shiftLineUp, edits: true, run: controller.moveLineUp),
+      (
+        keys: shortcuts.shiftLineDown,
+        edits: true,
+        run: controller.moveLineDown,
       ),
       (
         keys: shortcuts.moveSelectionToPreviousWord,
@@ -285,7 +288,8 @@ extension _EditorStateKeyboard on _CodeForgeState {
       case LogicalKeyboardKey.end:
         controller.pressEndKey(isShiftPressed: shift);
       case LogicalKeyboardKey.escape:
-        final closeFinder = widget.findShortcutsEnabled && _findController.isActive;
+        final closeFinder =
+            widget.findShortcutsEnabled && _findController.isActive;
         if (!closeFinder &&
             _controller.suggestions == null &&
             !controller.isSnippetActive) {

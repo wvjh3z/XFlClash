@@ -7,6 +7,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' show RateLimitKind;
 import 'package:mocktail/mocktail.dart';
 
 import 'package:fl_clash/xboard/models/xb_domain_error.dart';
@@ -99,6 +100,100 @@ void main() {
       expect(find.textContaining('邮箱或密码错误'), findsOneWidget);
     });
   });
+
+  for (final register in [true, false]) {
+    final label = register ? '注册' : '重置密码';
+    final send = find.widgetWithText(OutlinedButton, '获取验证码');
+    final submit = find.widgetWithText(FilledButton, label);
+
+    Future<Completer<XbResult<bool>>> sendCode(WidgetTester t) async {
+      final reply = Completer<XbResult<bool>>();
+      when(() => service.sendEmailVerifyCode(any())).thenAnswer(
+        (_) => reply.future,
+      );
+      await t.enterText(find.byType(TextField).first, 'alice');
+      await t.tap(send);
+      await t.pump();
+      expect(find.text('60s'), findsOneWidget);
+      return reply;
+    }
+
+    for (final (error, message, retry) in const [
+      (XbServer(400, '发送被拒绝'), '发送被拒绝', true),
+      (XbRateLimit(RateLimitKind.generic, null, ''), '请求过于频繁，请稍后重试', false),
+      (
+        XbBusiness(XbBusinessKind.emailVerifyCodeRateLimit, '', null),
+        '请稍后再试',
+        false,
+      ),
+      (XbUnconfirmed('sendEmailVerifyCode', '请检查邮箱'), '请检查邮箱', false),
+    ]) {
+      testWidgets('$label 本地校验失败后仍处理在途发码：$message', (t) async {
+        await pump(t, register ? const RegisterSheet() : const ForgotPwdSheet());
+        final reply = await sendCode(t);
+        await t.tap(submit);
+        await t.pump();
+        expect(find.textContaining('请完整填写'), findsOneWidget);
+        reply.complete(XbFailure(error));
+        await t.pump();
+        await t.pump(const Duration(seconds: 1));
+        expect(find.text(message), findsOneWidget);
+        expect(find.textContaining('请完整填写'), findsNothing);
+        if (retry) {
+          expect(t.widget<OutlinedButton>(send).onPressed, isNotNull);
+        } else {
+          final cooling = find.widgetWithText(OutlinedButton, '59s');
+          expect(t.widget<OutlinedButton>(cooling).onPressed, isNull);
+        }
+        verify(() => service.sendEmailVerifyCode('alice@gmail.com')).called(1);
+        await t.pumpWidget(const SizedBox.shrink());
+      });
+    }
+
+    testWidgets('$label 真正提交后，迟到的发码拒绝不覆盖提交结果', (t) async {
+      const failure = XbFailure<bool>(
+        XbBusiness(XbBusinessKind.generic, '验证码不正确', null),
+      );
+      if (register) {
+        when(
+          () => service.register('alice@gmail.com', 'password', emailCode: '123456'),
+        ).thenAnswer((_) async => failure);
+      } else {
+        when(
+          () => service.forgotPassword('alice@gmail.com', '123456', 'password'),
+        ).thenAnswer((_) async => failure);
+      }
+      await pump(t, register ? const RegisterSheet() : const ForgotPwdSheet());
+      final reply = await sendCode(t);
+      await t.enterText(find.byType(TextField).at(1), '123456');
+      await t.enterText(find.byType(TextField).last, 'password');
+      await t.tap(submit);
+      await t.pumpAndSettle();
+      expect(find.text('验证码不正确'), findsOneWidget);
+      reply.complete(const XbFailure(XbServer(400, '发送被拒绝')));
+      await t.pump();
+      expect(find.text('验证码不正确'), findsOneWidget);
+      expect(find.text('发送被拒绝'), findsNothing);
+      expect(send, findsNothing);
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('$label 弹层退出动画期间忽略迟到的发码拒绝', (t) async {
+      await pump(t, const SizedBox.shrink());
+      final open = register ? showRegisterSheet : showForgotPwdSheet;
+      unawaited(open(t.element(find.byType(Scaffold))));
+      await t.pumpAndSettle();
+      final reply = await sendCode(t);
+      await t.binding.handlePopRoute();
+      await t.pump();
+      reply.complete(const XbFailure(XbServer(400, '发送被拒绝')));
+      await t.pump();
+      expect(find.text('60s', skipOffstage: false), findsOneWidget);
+      expect(find.text('发送被拒绝', skipOffstage: false), findsNothing);
+      await t.pumpAndSettle();
+      expect(find.byType(TextField, skipOffstage: false), findsNothing);
+    });
+  }
 
   group('RegisterSheet 提交', () {
     testWidgets('不完整 → banner，不调 register', (t) async {

@@ -5,6 +5,12 @@
 /// 纯函数，无 UI / provider 依赖，可单测。
 library;
 
+import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
+
+/// 账号卡与侧栏共用：无套餐时忽略面板残留的套餐名。
+String xbAccountPlanTitle(XbDomainSubscription sub) =>
+    sub.hasNoPlan ? '未订阅套餐' : sub.planName ?? '套餐';
+
 /// 人民币金额（元）：`¥40.00`（始终两位小数）。
 String xbYuan(double yuan) => '¥${yuan.toStringAsFixed(2)}';
 
@@ -24,6 +30,20 @@ String xbYuanMinus(double yuan) => '-¥${yuan.abs().toStringAsFixed(2)}';
 
 /// 字节 → GB（保留 1 位小数，不带单位）：`245.7`。
 String xbGb(int bytes) => (bytes / (1024 * 1024 * 1024)).toStringAsFixed(1);
+
+/// 先按原始字节向下截断，避免大容量乘法溢出或提前显示 100%。
+String xbUsagePercent(int used, int total, {bool compact = false}) {
+  final int tenths;
+  if (total <= 0 || used <= 0) {
+    tenths = 0;
+  } else if (used >= total) {
+    tenths = 1000;
+  } else {
+    tenths = (BigInt.from(used) * BigInt.from(1000) ~/ BigInt.from(total)).toInt();
+  }
+  if (compact && tenths % 10 == 0) return '${tenths ~/ 10}';
+  return '${tenths ~/ 10}.${tenths % 10}';
+}
 
 /// 正数原始延迟 → 首页和节点列表的显示数字（原始 ms ÷ 4，不带单位）。
 /// 除以 4 后向下取整；调用方先按原始值处理未知、测速中和超时状态。

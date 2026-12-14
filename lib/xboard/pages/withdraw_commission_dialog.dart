@@ -162,7 +162,10 @@ class _WithdrawCommissionDialogState
         widget.owner.getWithdrawalRecordCount,
       );
       failure = result.errorOrNull;
-      if (result case XbSuccess(:final data)) {
+      // The service only returns the size of the verified first page, never
+      // the unverified pagination total. Reject out-of-contract counts.
+      if (result case XbSuccess(:final data)
+          when data >= 0 && data <= withdrawMinimumPaidRecords) {
         count = data;
       }
     } catch (error) {

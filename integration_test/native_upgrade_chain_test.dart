@@ -11,7 +11,7 @@ import 'package:fl_clash/bootstrap.dart';
 import 'package:fl_clash/common/constant.dart';
 import 'package:fl_clash/common/path.dart';
 import 'package:fl_clash/common/preferences.dart';
-import 'package:fl_clash/common/preferences_store.dart';
+import 'package:fl_clash/xboard/storage/committed_preferences_store.dart';
 import 'package:fl_clash/core/core.dart';
 import 'package:fl_clash/database/database.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -250,7 +250,7 @@ void main() {
       stage('before-path');
       await appPath.rebind();
       stage('after-path');
-      SharedPreferencesStorePlatform.instance = AtomicFilePreferencesStore(
+      SharedPreferencesStorePlatform.instance = CommittedPreferencesStore(
         appPath.sharedPreferencesPath,
       );
       await preferences.rebind();
@@ -346,7 +346,7 @@ void main() {
         }
         await coreController.close();
         await panel.server.close(force: true);
-        await singleInstanceLock.release();
+        await xbDataDirectoryLock.release();
         await tester.pumpWidget(const SizedBox.shrink());
         if (booted) globalState.container.dispose();
         await database.close();

@@ -32,7 +32,7 @@ import '../models/xb_notice.dart';
 import '../models/xb_result.dart';
 import '../models/xb_tutorial.dart';
 import '../services/sentry_bootstrap.dart';
-import '../services/withdraw_eligibility.dart' show withdrawMinimumPaidRecords;
+import '../services/withdraw_eligibility.dart' show CommissionPageTally, maxCommissionInteger, withdrawMinimumPaidRecords;
 import '../util/pii_mask.dart';
 import '../util/subscription_cache.dart';
 import '../util/tutorial_resource_base.dart';
@@ -1077,31 +1077,34 @@ class XboardServiceImpl
     int page = 1,
     int pageSize = 20,
   }) async => _guard('getCommissionRecords', () async {
-    final details = await _sdk.invite.getCommissionDetails(
-      page: page,
-      pageSize: pageSize,
-    );
-    return details
-        .map(
-          (d) => XbCommissionRecord(
-            id: d.id,
-            getAmountYuan: d.getAmountInYuan, // get_amount cents → yuan
-            createdAt: d.createdAt,
-          ),
-        )
-        .toList();
+    final rows = await _commissionPage(page: page, pageSize: pageSize);
+    return rows.map((row) {
+      final detail = CommissionDetailModel.fromJson(row);
+      return XbCommissionRecord(
+        id: detail.id,
+        amountCents: detail.getAmount,
+        createdAt: detail.createdAt,
+      );
+    }).toList();
   });
+
+  // Panel amounts are integer cents, sometimes transported as decimal digits.
+  // Never truncate fractional values or interpret hexadecimal strings as IDs.
+  static int? _panelInteger(Object? raw) {
+    final value = raw is num && raw.isFinite && raw == raw.truncateToDouble()
+        ? raw.toInt()
+        : raw is String && RegExp(r'^\d+$').hasMatch(raw) ? int.tryParse(raw) : null;
+    return value != null && value >= 0 && value <= maxCommissionInteger ? value : null;
+  }
 
   @override
   Future<XbResult<int>> getWithdrawalBalanceCents() => _guard('getWithdrawalBalanceCents', () async {
     final response = await _sdk.httpService.getRequest('/api/v1/user/info');
     final data = response['data'];
     final raw = data is Map ? data['commission_balance'] : null;
-    final cents = raw is num && raw.isFinite && raw == raw.truncateToDouble()
-        ? raw.toInt()
-        : raw is String && RegExp(r'^\d+$').hasMatch(raw) ? int.tryParse(raw) : null;
+    final cents = _panelInteger(raw);
     if ((response.containsKey('success') && response['success'] != true) ||
-        cents == null || cents < 0 || cents > 9007199254740991) {
+        cents == null) {
       throw const FormatException('可用佣金响应无效');
     }
     return cents;
@@ -1109,30 +1112,47 @@ class XboardServiceImpl
 
   @override
   Future<XbResult<int>> getWithdrawalRecordCount() => _guard('getWithdrawalRecordCount', () async {
-    // The SDK's row DTO loses the distinction between data:[] and missing data.
-    // Use the authenticated SDK transport and the same request validity scope.
+    final rows = await _commissionPage(page: 1, pageSize: withdrawMinimumPaidRecords);
+    return rows.length;
+  });
+
+  // Validate before SDK DTO conversion can truncate fractions or fold missing
+  // data into an empty page. Only the ledger needs the remaining DTO fields.
+  Future<List<Map<String, dynamic>>> _commissionPage({
+    required int page,
+    required int pageSize,
+  }) async {
+    if (page < 1 || pageSize < 1) throw ParameterException('返佣记录分页参数无效');
     final response = await _sdk.httpService.getRequest(
-      '/api/v1/user/invite/details?current=1&page_size=$withdrawMinimumPaidRecords',
+      '/api/v1/user/invite/details?current=$page&page_size=$pageSize',
     );
     final data = response['data'];
     final rows = data is Map ? data['data'] : data;
     final total = data is Map ? data['total'] ?? response['total'] : response['total'];
     if ((response.containsKey('success') && response['success'] != true) ||
-        rows is! List || rows.length > withdrawMinimumPaidRecords ||
-        (total != null && (total is! int || total < 0 ||
-            rows.length != total.clamp(0, withdrawMinimumPaidRecords)))) {
+        rows is! List || rows.length > pageSize) {
       throw const FormatException('返佣记录分页响应无效');
     }
-    final ids = <int>{};
-    for (final row in rows) {
-      final raw = row is Map ? row['id'] : null;
-      final id = raw is int ? raw : raw is String ? int.tryParse(raw) : null;
-      if (id == null || id <= 0 || !ids.add(id)) {
-        throw const FormatException('返佣记录缺少有效标识');
+    if (total != null) {
+      if (total is! int || total < 0) throw const FormatException('返佣记录总数无效');
+      final remaining = page - 1 > total ~/ pageSize ? 0 : total - (page - 1) * pageSize;
+      if (rows.length != remaining.clamp(0, pageSize)) {
+        throw const FormatException('返佣记录分页响应无效');
       }
     }
-    return rows.length;
-  });
+    final tally = CommissionPageTally();
+    final verified = <Map<String, dynamic>>[];
+    for (final row in rows) {
+      if (row is! Map<String, dynamic>) throw const FormatException('返佣记录格式无效');
+      final id = _panelInteger(row['id']);
+      final cents = _panelInteger(row['get_amount']);
+      if (id == null || cents == null || !tally.add(id, cents)) {
+        throw const FormatException('返佣记录标识或发放金额无效');
+      }
+      verified.add({...row, 'id': id, 'get_amount': cents});
+    }
+    return verified;
+  }
 
   @override
   Future<XbResult<bool>> withdrawCommission({
@@ -1388,10 +1408,10 @@ class XboardServiceImpl
     );
   }
 
-  /// SDK CheckoutOutcome sealed 5 分支 → UI 副本（零 SDK 类型穿透 Property 2）。
+  /// 两种面板链接都交给外部支付入口；旧通道的非链接数据不能直接打开。
   ui.CheckoutOutcomeUi _mapCheckout(CheckoutOutcome o) => switch (o) {
     CheckoutRedirect(:final url) => ui.CheckoutRedirect(url),
-    CheckoutQrCode(:final qrCodeUrl) => ui.CheckoutQrCode(qrCodeUrl),
+    CheckoutQrCode(:final qrCodeUrl) => ui.CheckoutRedirect(qrCodeUrl),
     CheckoutPaid() => const ui.CheckoutPaid(),
     CheckoutCanceled(:final message) => ui.CheckoutCanceled(message),
     CheckoutFailed(:final message) => ui.CheckoutFailed(message),

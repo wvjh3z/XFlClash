@@ -63,8 +63,12 @@ void main() {
         'offline',
         'waiting',
         'back',
+        'nested-back',
+        'nested-cancel',
         'notice',
         'exhausted',
+        'missing-plan',
+        'zero-total',
         'long-running',
         'tabs',
         'rule-entry',
@@ -212,6 +216,57 @@ void main() {
             }
             await t.pump();
             expect(find.text('收起，后台继续'), findsNothing);
+            if (scenario == 'nested-back' || scenario == 'nested-cancel') {
+              // Enter a detail page during the 350ms delay before the overlay.
+              final nested = t.state<NavigatorState>(
+                find.descendant(
+                  of: find.byType(XboardAppShell),
+                  matching: find.byType(Navigator),
+                ).first,
+              );
+              final cancel = scenario == 'nested-cancel';
+              final pops = <bool>[];
+              unawaited(
+                nested.push<void>(
+                  MaterialPageRoute<void>(
+                    builder: (_) => PopScope<void>(
+                      canPop: !cancel,
+                      onPopInvokedWithResult: (popped, _) => pops.add(popped),
+                      child: const Scaffold(body: Text('nested-detail')),
+                    ),
+                  ),
+                ),
+              );
+              await t.pump();
+              await t.pump(const Duration(milliseconds: 600));
+              await t.pump();
+              expect(find.text('nested-detail'), findsOneWidget);
+              expect(find.text('收起，后台继续'), findsOneWidget);
+
+              Future<void> back() async {
+                await t.binding.handlePopRoute();
+                // maybePop resolves asynchronously before the reverse animation.
+                await t.pump();
+                await t.pump();
+                await t.pump(const Duration(milliseconds: 500));
+                await t.pump();
+              }
+
+              await back();
+              expect(find.text('收起，后台继续'), findsNothing);
+              expect(find.text('nested-detail'), findsOneWidget);
+              expect(nested.canPop(), isTrue);
+              expect(pops, isEmpty);
+              await back();
+              expect(pops, [!cancel]);
+              expect(nested.canPop(), cancel);
+              expect(
+                find.text('nested-detail'),
+                cancel ? findsOneWidget : findsNothing,
+              );
+              expect(find.byType(XboardAppShell), findsOneWidget);
+              return;
+            }
             if (scenario == 'fast') routes();
             await t.pump(const Duration(milliseconds: 200));
             await t.pump(const Duration(milliseconds: 400));
@@ -238,13 +293,20 @@ void main() {
             }
             expect(find.text('同步中'), findsWidgets);
             expect(find.byType(LoginSheet), findsNothing);
-            profile.complete(
-              scenario == 'exhausted'
-                  ? account.copyWith(usedBytes: account.totalBytes)
-                  : account,
-            );
+            profile.complete(switch (scenario) {
+              'exhausted' => account.copyWith(usedBytes: account.totalBytes),
+              'missing-plan' => account.copyWith(planId: null),
+              'zero-total' => account.copyWith(totalBytes: 0),
+              _ => account,
+            });
             await t.pump();
             await t.pump();
+            if (scenario == 'missing-plan' || scenario == 'zero-total') {
+              expect(find.text('收起，后台继续'), findsNothing);
+              expect(find.text('暂无可用套餐'), findsWidgets);
+              expect(find.text('重新获取线路'), findsNothing);
+              return;
+            }
             if (scenario == 'exhausted') {
               expect(find.text('收起，后台继续'), findsNothing);
               expect(find.text('套餐流量已用尽'), findsWidgets);

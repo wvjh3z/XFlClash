@@ -74,14 +74,7 @@ class AppPath {
   }
 
   String get helperPath {
-    const windowsHelper = String.fromEnvironment(
-      'XB_WINDOWS_HELPER_NAME',
-      defaultValue: appHelperService,
-    );
-    return join(
-      executableDirPath,
-      '${Platform.isWindows ? windowsHelper : appHelperService}$executableExtension',
-    );
+    return join(executableDirPath, helperExecutableName);
   }
 
   Future<String> get downloadDirPath async {

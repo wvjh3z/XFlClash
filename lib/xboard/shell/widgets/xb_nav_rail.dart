@@ -21,6 +21,8 @@ import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
+import 'package:fl_clash/xboard/util/format.dart'
+    show xbAccountPlanTitle, xbUsagePercent;
 import 'package:fl_clash/xboard/util/app_version.dart';
 import 'package:fl_clash/xboard/widgets/xb_base_version_label.dart';
 import 'package:fl_clash/xboard/providers/subscription_expiry.dart';
@@ -241,7 +243,7 @@ class _RailAccountChip extends ConsumerWidget {
               ? const _AccountChipBody(title: '未登录', subtitle: '点击登录 / 注册')
               : stale != null
               ? _AccountChipBody(
-                  title: stale.planName ?? '未订阅套餐',
+                  title: xbAccountPlanTitle(stale),
                   subtitle: failed ? '上次资料 · 点击重试' : '正在同步账号信息',
                   sub: stale,
                 )
@@ -256,7 +258,7 @@ class _RailAccountChip extends ConsumerWidget {
                         subtitle: '点击重新加载',
                       ),
                       data: (sub) => _AccountChipBody(
-                        title: sub.planName ?? '未订阅套餐',
+                        title: xbAccountPlanTitle(sub),
                         subtitle: sub.email,
                         sub: sub,
                       ),
@@ -325,7 +327,7 @@ class _AccountChipBody extends StatelessWidget {
         if (sub != null) ...[
           const SizedBox(height: 12),
           _ChipTraffic(sub: sub),
-          if (sub.expiredAt != null) ...[
+          if (!sub.hasNoPlan && sub.expiredAt != null) ...[
             const SizedBox(height: 10),
             _ChipExpiry(expiredAt: sub.expiredAt!),
           ],
@@ -359,7 +361,7 @@ class _ChipTraffic extends StatelessWidget {
               style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant),
             ),
             Text(
-              '已用 ${_usageLabel(sub.usedBytes, sub.totalBytes)}%',
+              '已用 ${xbUsagePercent(sub.usedBytes, sub.totalBytes, compact: true)}%',
               style: TextStyle(
                 fontSize: 10.5,
                 fontWeight: FontWeight.w600,
@@ -382,14 +384,6 @@ class _ChipTraffic extends StatelessWidget {
       ],
     );
   }
-}
-
-// Do not round a still-usable plan into the next reset threshold.
-String _usageLabel(int used, int total) {
-  if (total <= 0 || used <= 0) return '0';
-  if (used >= total) return '100';
-  final tenths = (BigInt.from(used) * BigInt.from(1000) ~/ BigInt.from(total)).toInt();
-  return tenths % 10 == 0 ? '${tenths ~/ 10}' : '${tenths ~/ 10}.${tenths % 10}';
 }
 
 /// 芯片内到期行（左「剩余…」+ 右日期）。

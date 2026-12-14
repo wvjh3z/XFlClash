@@ -2,9 +2,9 @@
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fl_clash/common/path.dart';
-import 'package:fl_clash/common/preferences_store.dart';
 import 'package:fl_clash/xboard/data/xboard_database.dart';
 import 'package:fl_clash/xboard/storage/brand_paths.dart';
+import 'package:fl_clash/xboard/storage/committed_preferences_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 // ignore: depend_on_referenced_packages
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
@@ -35,7 +35,7 @@ void main() {
     expect(home,'$root/data/$nativeBrandId');
     expect(await appPath.tempPath,'$root/cache/$nativeBrandId/temporary');
     SharedPreferences.resetStatic();
-    SharedPreferencesStorePlatform.instance=AtomicFilePreferencesStore(appPath.sharedPreferencesPath);
+    SharedPreferencesStorePlatform.instance=CommittedPreferencesStore(appPath.sharedPreferencesPath);
     final preferences=await SharedPreferences.getInstance();
     await preferences.setString('brand-fixture',nativeBrandId);
     final db=XboardDatabase();

@@ -98,4 +98,69 @@ void main() {
     expect(code, 2, reason: out);
     expect(out, contains('锚点块为空'));
   });
+
+  test('重复 ID、无效行号及空定位不能通过', () async {
+    for (final rows in [
+      ['T|entry.dart|2|runApp(', 'T|entry.dart|1|main()'],
+      ['T|entry.dart|0|runApp('],
+      ['T|entry.dart|2|'],
+    ]) {
+      expect((await run(writeAnchors(rows))).$1, 2);
+    }
+  });
+
+  test('真实品牌入口退回上游表达式时，即使外层符号仍在也必须报错', () async {
+    final actual = File('../Docs/FLCLASH_ANCHORS.md').readAsLinesSync();
+    for (final (id, path, branch, original) in [
+      (
+        'SEAM9-home',
+        'lib/application.dart',
+        'XboardConfig.current.formA ? const XboardAppShell() : child!',
+        'child!',
+      ),
+      (
+        'SEAM-brand-default-port',
+        'lib/models/clash_config.dart',
+        "int.fromEnvironment('XB_DEFAULT_MIXED_PORT', defaultValue: 7890)",
+        '7890',
+      ),
+    ]) {
+      final anchor = actual.singleWhere((line) => line.startsWith('$id |'));
+      final doc = writeAnchors([anchor]);
+      final body = File(path).readAsStringSync();
+      expect(body, contains(branch));
+      final source = File('${tmp.path}/$path');
+      source.parent.createSync(recursive: true);
+      source.writeAsStringSync(body);
+      expect((await run(doc)).$1, 0);
+      source.writeAsStringSync(body.replaceFirst(branch, original));
+      expect((await run(doc)).$1, 1);
+    }
+  });
+
+  test('同一文件重复定位不再因窗口内仍有一处而通过', () async {
+    File('${tmp.path}/entry.dart').writeAsStringSync('runApp();\nrunApp();\n');
+    expect((await run(writeAnchors(['T|entry.dart|1|runApp(']))).$1, 1);
+  });
+
+  test('提交校验读取索引，不让工作区掩盖暂存的品牌分支丢失', () async {
+    final file = File('${tmp.path}/entry.dart');
+    final anchors = writeAnchors(['SEAM9-home|entry.dart|1|const XboardAppShell()']);
+    Future<void> git(List<String> args) async {
+      final result = await Process.run('git', args, workingDirectory: tmp.path);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+    }
+    await git(['init', '-q']);
+    file.writeAsStringSync('child: child!');
+    await git(['add', 'entry.dart']);
+    file.writeAsStringSync('child: formA ? const XboardAppShell() : child!');
+    expect((await run(anchors)).$1, 0);
+    Future<int> staged() async => (await Process.run(
+      'dart', [scriptPath, '--cached', '--anchors', anchors],
+      workingDirectory: tmp.path,
+    )).exitCode;
+    expect(await staged(), 1);
+    await git(['add', 'entry.dart']);
+    expect(await staged(), 0);
+  });
 }

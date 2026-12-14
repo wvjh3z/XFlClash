@@ -365,6 +365,22 @@ void main() {
     });
   });
 
+  for (final (name, type) in [('REJECT-DROP', 'RejectDrop'), ('PASS-RULE', 'PassRule')]) {
+    testWidgets('$name 内置项不默认选中、不测速，同名真实节点正常使用', (t) async {
+      for (final real in [false, true]) {
+        final groups = [
+          Group(type: GroupType.Selector, name: '手动', now: name, all: [
+            Proxy(name: name, type: real ? 'ss' : type),
+          ]),
+        ];
+        final selection = await sel(t, mode: Mode.rule, groups: groups);
+        expect(selection.node, real ? name : null);
+        final target = await measureTarget(t, mode: Mode.rule, groups: groups, explicitNode: name);
+        expect(target?.proxyName, real ? name : null);
+      }
+    });
+  }
+
   group('resolveMeasureTarget（修「选 B 却测 A」回归）', () {
     testWidgets('切换节点：providers 旧选择=香港，传 explicitNode=日本 → 测日本（不是香港）',
         (t) async {

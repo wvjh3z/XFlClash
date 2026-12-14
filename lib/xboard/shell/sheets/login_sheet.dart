@@ -229,7 +229,7 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
           !submitting &&
           ModalRoute.isCurrentOf(context) != false) {
         setState(() {
-          _probe = AuthProbeState.error;
+          _probe = AuthProbeState.ready;
           _banner = '网络已恢复，请重新登录。';
         });
       }

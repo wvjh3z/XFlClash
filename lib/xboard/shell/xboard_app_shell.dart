@@ -355,7 +355,10 @@ class _XboardAppShellState extends ConsumerState<XboardAppShell> {
                 child: NavigatorPopHandler<Object?>(
                   onPopWithResult: (result) {
                     final nav = _contentNavKey.currentState;
-                    if (nav != null && nav.canPop()) nav.maybePop(result);
+                    if (nav == null || XbLoginProgress.handlesBack(nav.context)) {
+                      return;
+                    }
+                    if (nav.canPop()) nav.maybePop(result);
                   },
                   child: Navigator(
                     key: _contentNavKey,

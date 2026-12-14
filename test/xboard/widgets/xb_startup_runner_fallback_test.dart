@@ -18,7 +18,7 @@ void main() {
     final calls = <MethodCall>[];
     AppPath.supportDirectory = () => (directory = Completer<Directory>()).future;
     AppPath.cacheDirectory = () async => Directory.systemTemp;
-    const channel = MethodChannel('xboard/startup-window');
+    const channel = MethodChannel('xboard/desktop');
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call);
@@ -31,7 +31,7 @@ void main() {
       expect(calls, isEmpty);
       await tester.pump(const Duration(seconds: 5));
       await tester.pump(const Duration(seconds: 2));
-      expect(calls.single.method, 'show');
+      expect(calls.single.method, 'showStartupWindow');
       expect(calls.single.arguments, false);
       expect(find.text('退出').hitTestable(), findsOneWidget);
 
@@ -43,7 +43,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.byType(InitErrorApp), findsOneWidget);
-      expect(calls.map((call) => call.method), ['show', 'show']);
+      expect(calls.map((call) => call.method), ['showStartupWindow', 'showStartupWindow']);
     } finally {
       FlutterError.onError = originalError;
       await tester.pumpWidget(const SizedBox());

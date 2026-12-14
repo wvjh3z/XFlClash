@@ -2,6 +2,7 @@
 """Read final Linux packages without installing/executing them; bind ELF bytes to bundle."""
 from __future__ import annotations
 import argparse
+import configparser
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -135,10 +136,72 @@ def appimage_payload_offset(package, architecture):
     return offset
 
 
-def verify_appimage(package, expected, architecture):
+# Match the entire pinned launcher, not isolated strings that can occur in
+# comments or after an early exit. Never source the script from an artifact.
+APPIMAGE_APPRUN = b"""#!/bin/bash
+set -e
+# Preserve the environment before changing cwd/library search paths.
+if [ "${XBOARD_APPIMAGE_ENV_SAVED:-}" != "1" ]; then
+  export XBOARD_APPIMAGE_ORIGINAL_CWD="$(pwd -P)"
+  export XBOARD_APPIMAGE_ORIGINAL_LD_SET="${LD_LIBRARY_PATH+x}"
+  export XBOARD_APPIMAGE_ORIGINAL_LD="${LD_LIBRARY_PATH-}"
+  export XBOARD_APPIMAGE_ENV_SAVED=1
+fi
+export APPDIR="$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd -P)"
+export XBOARD_APPIMAGE_ROOT="$APPDIR"
+export XBOARD_APPIMAGE_EXECUTABLE="$APPDIR"/'FlClash'
+cd -- "$APPDIR"
+export LD_LIBRARY_PATH="$APPDIR/usr/lib"
+exec "$XBOARD_APPIMAGE_EXECUTABLE" "$@"
+"""
+
+
+def verify_appimage_desktop(data, app_name):
+    desktop = configparser.ConfigParser(interpolation=None, delimiters=('=',))
+    desktop.optionxform = str
+    try:
+        desktop.read_string(data.decode('utf-8'))
+    except (UnicodeError, configparser.Error) as error:
+        raise PackageError('invalid_appimage_desktop') from error
+    if (desktop.defaults() or desktop.sections()[:1] != ['Desktop Entry']
+            or desktop['Desktop Entry'].get('Type') != 'Application'
+            or desktop['Desktop Entry'].get('Icon') != app_name
+            or desktop['Desktop Entry'].get('Exec') != 'AppRun %u'):
+        raise PackageError('invalid_appimage_desktop')
+    for section in desktop.sections()[1:]:
+        if section.startswith('Desktop Action ') and not re.fullmatch(
+                r'AppRun .* %u', desktop[section].get('Exec', '')):
+            raise PackageError('invalid_appimage_desktop')
+
+
+def verify_appimage(package, expected, architecture, app_name):
     offset = appimage_payload_offset(package, architecture)
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', app_name) or 'FlClash' not in expected:
+        raise PackageError('invalid_appimage_launcher')
+    desktop = app_name + '.desktop'
+    reader = ['unsquashfs', '-offset', str(offset), '-no-wildcards']
+    # -cat alone cannot establish file type or execute permission. Numeric
+    # listings avoid user/group names and do not materialize any archive links.
+    required = {'AppRun', 'FlClash', desktop}
+    listing = run([*reader, '-lln', package, *sorted(required)], stdout=subprocess.PIPE).stdout
+    for line in listing.splitlines():
+        mode, _, rest = line.partition(b' ')
+        name = rest.partition(b' squashfs-root/')[2].decode('utf-8')
+        if name in required:
+            if not mode.startswith(b'-') or (name != desktop and mode[3::3] != b'xxx'):
+                raise PackageError('invalid_appimage_launcher')
+            required.remove(name)
+    if required:
+        raise PackageError('invalid_appimage_launcher')
+
+    def read(name):
+        return run([*reader, '-cat', package, name], stdout=subprocess.PIPE).stdout
+
+    if read('AppRun') != APPIMAGE_APPRUN:
+        raise PackageError('invalid_appimage_launcher')
+    verify_appimage_desktop(read(desktop), app_name)
     for name, digest in expected.items():
-        data = run(['unsquashfs', '-offset', str(offset), '-cat', package, name], stdout=subprocess.PIPE).stdout
+        data = read(name)
         if hashlib.sha256(data).hexdigest() != digest:
             raise PackageError('packaged_native_bytes_changed:' + name)
     return offset
@@ -163,6 +226,7 @@ def verify(context, dist=Path('dist'), build=Path('build'), *, report_path=None)
             'ambiguous_linux_package', 'rpm_version_mismatch', 'deb_version_mismatch', 'unsafe_tar_size',
             'invalid_appimage_container', 'appimage_architecture_mismatch',
             'invalid_appimage_boundary', 'invalid_appimage_squashfs',
+            'invalid_appimage_launcher', 'invalid_appimage_desktop',
         }
         code, _, detail = str(error).partition(':') if isinstance(error, PackageError) else ('', '', '')
         audit['error'] = {'code': code if code in codes else 'package_verification_failed',
@@ -229,7 +293,7 @@ def _verify(context, dist, build, audit):
                         verify_members(members(), 'usr/share/'+context['package_app_name']+'/', expected)
         else:
             audit['stage'] = 'appimage_readback'
-            verify_appimage(package, expected, context['arch'])
+            verify_appimage(package, expected, context['arch'], context['package_app_name'])
         records.append({'format':kind, 'modules':len(expected)})
     return records
 

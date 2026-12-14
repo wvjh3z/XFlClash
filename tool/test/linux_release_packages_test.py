@@ -57,12 +57,22 @@ class RealLinuxReleaseTests(unittest.TestCase):
         cls.graph=graph
         cls.probe=cls.root/'make.dart'
         cls.probe.write_text("""import 'dart:io';
+import 'package:flutter_app_packager/src/makers/appimage/app_package_maker_appimage.dart';
+import 'package:flutter_app_packager/src/makers/appimage/make_appimage_config.dart';
 import 'package:flutter_app_packager/src/makers/deb/app_package_maker_deb.dart';
 import 'package:flutter_app_packager/src/makers/rpm/app_package_maker_rpm.dart';
 import 'package:shell_executor/shell_executor.dart';
 import 'package:flutter_distributor/src/utils/default_shell_executor.dart';
 Future<void> main(List<String> args) async {
  ShellExecutor.global=DefaultShellExecutor();
+ if (args[0]=='appimage') {
+   final config=AppPackageMakerAppImage().configLoader.load(
+     {'arch':args[1],'build_mode':'release'},Directory('dist'),
+     buildOutputDirectory:Directory('public.AppDir'),buildOutputFiles:[]) as MakeAppImageConfig;
+   File('public.AppDir/AppRun').writeAsStringSync(config.appRunContent);
+   File('public.AppDir/${config.appName}.desktop').writeAsStringSync(config.desktopFileContent);
+   return;
+ }
  final maker=args[0]=='rpm' ? AppPackageMakerRPM() : AppPackageMakerDeb();
  final config=maker.configLoader.load({'arch':args[1],'build_mode':'release'},Directory('dist'),buildOutputDirectory:Directory('build/linux/${args[1]}/release/bundle'),buildOutputFiles:[]);
  await maker.make(config);
@@ -142,9 +152,12 @@ Future<void> main(List<String> args) async {
                     # Execute the formal CLI entry, including normalized names and fail-closed evidence.
                     # Use the real pinned type-2 writer: raw SquashFS is not an AppImage.
                     appdir=case/'public.AppDir';shutil.copytree(bundle,appdir)
-                    (appdir/'AppRun').symlink_to('FlClash')
-                    (appdir/'fixture.desktop').write_text('[Desktop Entry]\nType=Application\nName=Fixture\nExec=AppRun\nIcon=fixture\nCategories=Utility;\n',encoding='utf-8')
-                    (appdir/'fixture.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>',encoding='utf-8')
+                    result=subprocess.run([str(self.dart),'--packages='+str(self.graph),str(self.probe),
+                                           'appimage',self.build_arch],cwd=case,capture_output=True,text=True,timeout=30)
+                    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                    for name in ('AppRun','FlClash','FlClashCore','FlClashHelperService'):
+                        (appdir/name).chmod(0o755)
+                    (appdir/(app+'.svg')).write_text('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>',encoding='utf-8')
                     image=case/'dist/fixture.AppImage'
                     env={k:v for k,v in os.environ.items() if k not in ('APPIMAGE','APPDIR','VERSION','SOURCE_DATE_EPOCH')}
                     env['ARCH']='x86_64' if self.has_rpm else 'arm_aarch64'

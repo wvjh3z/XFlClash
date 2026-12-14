@@ -14,7 +14,7 @@ import '../../../providers/xboard_connectivity_provider.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
+import 'package:fl_clash/xboard/providers/subscription_expiry.dart';
 import 'package:fl_clash/xboard/navigation/plan_navigation.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
@@ -189,10 +189,9 @@ class _NodesTabState extends ConsumerState<NodesTab>
         status.publish(outcome, revision);
       }
       if (outcome == XbSyncOutcome.ok && ref.read(subscriptionSyncStatusProvider)?.outcome == XbSyncOutcome.ok) {
-        final hold = ref.read(nodeProfileHoldProvider.notifier);
-        final sub = hold.forRevision(revision) ?? ref.read(userProfileProvider).asData?.value;
-        if (sub != null && (_isExpired(sub) || _isExhausted(sub))) {
-          hold.hold(sub);
+        final restriction = ref.read(nodeSubscriptionProvider);
+        if (restriction.denial != null ||
+            restriction.deadline?.isAfter(ref.read(expiryClockProvider)()) == false) {
           final accountService = ref.read(xboardServiceProvider);
           bool ownsRecheck() => ownsPage() &&
               identical(sync, ref.read(subscriptionServiceProvider)) &&
@@ -247,37 +246,19 @@ class _NodesTabState extends ConsumerState<NodesTab>
     }
   }
 
-  /// 套餐是否已过期（expiredAt 非空且不在未来）。expiredAt==null = 长期有效（不算过期）。
-  bool _isExpired(XbDomainSubscription sub) =>
-      sub.expiredAt != null && !sub.expiredAt!.isAfter(DateTime.now());
-  bool _isExhausted(XbDomainSubscription sub) =>
-      !sub.hasNoPlan && sub.totalBytes > 0 && sub.usedBytes >= sub.totalBytes;
-
-  /// 决定是否渲染空态及哪一种（清空节点）。综合两路信号，取「更差」者，优先级 过期 > 无套餐 > 用尽：
-  /// ① 当前会话共享同步结果：加密订阅端点的服务端真相（手动或后台）；
-  /// ② 本地 [sub]（userProfile）：冷启动尚无刷新结果、或「我的」页刚刷新过账号信息时的兜底。
-  /// 返回 null = 不强制空态（交给 nodesView：有节点则展示，无则走通用空态）。
-  Widget? _resolveEmptyBody(XbDomainSubscription? sub) {
-    final status = ref.watch(subscriptionSyncStatusProvider);
-    final o = status?.revision == ref.read(authStateProvider.notifier).sessionRevision
-        ? status?.outcome : null;
-    final localExpired = sub != null && _isExpired(sub);
-    // 用尽判定带 totalBytes>0 守卫：避免「不限量套餐 totalBytes==0」被误判为用尽。
-    final localExhausted = sub != null && _isExhausted(sub);
-
-    // 过期（最高优先）：服务端 40304 或本地过期。
-    if (o == XbSyncOutcome.authExpired) {
+  /// 服务端拒绝优先；本会话的资料限制与首页共用，刷新失败也不能展示旧节点。
+  Widget? _resolveEmptyBody() {
+    final restriction = ref.watch(nodeSubscriptionProvider);
+    final denial = restriction.denial;
+    if (denial == XbSyncOutcome.authExpired) {
       return const XbEmptyState(icon: Icons.lock_outline, title: '登录已过期', description: '请重新登录后同步线路。');
     }
-    if (o == XbSyncOutcome.subscriptionExpired || o == XbSyncOutcome.noSubscription) {
+    if (denial == XbSyncOutcome.subscriptionExpired ||
+        denial == XbSyncOutcome.noSubscription ||
+        ref.watch(subscriptionExpiryProvider(restriction.deadline)).expired) {
       return _EmptyNodes(onTapRenew: _openShop);
     }
-    // 流量用尽：服务端 40307 或本地用尽。
-    if (o == XbSyncOutcome.trafficExhausted) return _exhaustedBody();
-    if (localExpired) return _EmptyNodes(onTapRenew: _openShop);
-    if (localExhausted) {
-      return _exhaustedBody();
-    }
+    if (denial == XbSyncOutcome.trafficExhausted) return _exhaustedBody();
     return null;
   }
 
@@ -356,14 +337,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
       );
     }
 
-    // 节点可用性以当前会话的共享同步结果为准，辅以本地 userProfile。
-    // 兜底（冷启动尚无刷新结果时）。取两者「更差」的信号 → 任一指示过期/无套餐/用尽即清空节点。
-    final profile = ref.watch(userProfileProvider);
-    ref.watch(nodeProfileHoldProvider);
-    final sub = ref.read(nodeProfileHoldProvider.notifier)
-            .forRevision(ref.read(authStateProvider.notifier).sessionRevision) ??
-        profile.asData?.value;
-    final emptyBody = _resolveEmptyBody(sub);
+    final emptyBody = _resolveEmptyBody();
     if (emptyBody != null) return _emptyShell(emptyBody);
 
     // The login session already owns the request and its retry. Never enqueue
@@ -385,6 +359,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
     final entries = view.entryGroups;
     final groups = view.isGlobal ? view.groups : entries;
     if (groups.isEmpty) {
+      final profile = ref.watch(userProfileProvider);
       final phase = ref.watch(nodeReadPhaseProvider);
       if ((phase == NodeReadPhase.waitingForCore || phase == NodeReadPhase.coreUnavailable) &&
           ref.watch(subscriptionCoreDisconnectedProvider)) {
@@ -423,9 +398,6 @@ class _NodesTabState extends ConsumerState<NodesTab>
           title: loading ? '正在获取线路' : '线路暂未同步',
           description: loading ? '请稍候，正在获取当前账号的线路。' : '请检查网络后刷新节点。',
         ));
-      }
-      if (sub != null && sub.planId == null && sub.totalBytes == 0) {
-        return _emptyShell(_EmptyNodes(onTapRenew: _openShop));
       }
       return _emptyShell(const XbEmptyState(
         icon: Icons.hourglass_empty,

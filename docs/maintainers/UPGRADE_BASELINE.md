@@ -47,7 +47,7 @@
 | [F04](#f04) | 物理网络、VPN有效状态与前后台 | 自有接线+复用事件 |
 | [F05](#f05) | 登录、登出与会话持久化 | 自有+平台存储依赖 |
 | [F06](#f06) | 加密订阅到Profile及内核应用 | 自有下载/文件写入+复用校验与Profile应用 |
-| [F07](#f07) | 套餐、订单和支付 | 自有业务+复用二维码渲染 |
+| [F07](#f07) | 套餐、订单和支付 | 自有业务、外部收银台与支付应用 |
 | [F08](#f08) | 连接、断开、暂停和恢复 | 自有展示+复用执行 |
 | [F09](#f09) | 智能／全局模式及入口一致性 | 自有规则+复用模式执行 |
 | [F10](#f10) | 节点列表与当前选择 | 自有页面+复用分组/选择 |
@@ -73,16 +73,16 @@
 <a id="f01"></a>
 ### F01 启动、就绪与入口分流
 
-当前品牌 `main()` 先挂只读等待页；等待页不依赖偏好和账号容器，也不释放订阅首帧门槛。桌面慢启动时处理显窗、系统退出及显式激活；正式 `Application` 的首帧单独通知订阅服务。偏好损坏或拒绝免责声明导致退出后，`attach()` 返回 false，不继续初始化。实入口回归见 [启动窗口测试](../../test/xboard/widgets/xb_startup_window_entry_test.dart)，不代表三个桌面系统的实窗验收。
+当前品牌 `main()` 先挂只读等待页；等待页不依赖偏好和账号容器，也不释放订阅首帧门槛。桌面慢启动时处理显窗、系统退出及显式激活；Rust 不可用时由 [XboardDesktop.showStartupWindow](../../plugins/xboard_desktop/lib/xboard_desktop.dart) 请求显示主窗口，底座绑定迟到时复查可见性。正式 `Application` 的首帧单独通知订阅服务。偏好损坏或拒绝免责声明导致退出后，`attach()` 返回 false，不继续初始化。实入口回归见[启动窗口](../../test/xboard/widgets/xb_startup_window_entry_test.dart)、[无 Rust 显窗](../../test/xboard/widgets/xb_startup_runner_fallback_test.dart)与[迟到绑定](../../test/xboard/widgets/xb_startup_late_window_binding_test.dart)，不代表三个桌面系统的实窗验收。
 
 **缺口关联**：UB-GAP-01/14/16，当前进度和关闭条件见本文缺口索引所指STATUS。
 
 - **归类／要求**：自有+复用。维护约束：单实例占有先于共享数据写入；首屏就绪、SDK可用与内核可用不能混为同一状态；保留品牌欢迎与上报选择。
 - **原版0.9.2**：[lib/main.dart · main](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/main.dart)依次准备Rust、system、bootstrap、HttpOverrides；[lib/bootstrap.dart · Bootstrap._initData](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/bootstrap.dart)处理迁移、容器和启动恢复。原版没有Xboard同步/异步阶段。
-- **当前品牌实现**：[lib/main.dart](../../lib/main.dart)在桌面提前acquire；[lib/bootstrap.dart](../../lib/bootstrap.dart)经 `xbMigrateBrandDefaults` 协调 TLS 默认与 F21 一次性浅色迁移；[XboardModule.bootstrap/bootstrapAsync](../../lib/xboard/xboard_module.dart)本地初始化与后台远端更新分开；[lib/xboard/providers/xboard_providers.dart](../../lib/xboard/providers/xboard_providers.dart)表示品牌门禁。
-- **依赖／平台／接缝**：F01a=桌面单实例，F01b=品牌同步/异步，F01c=原版BootGuard/错误页。启动直接接入F02/F05/F19/F20/F22；就绪变化影响F08/F15。接缝S01/S02。Android另有Service/Activity，桌面另有WebView子进程；按P矩阵验。
+- **当前品牌实现**：[lib/main.dart](../../lib/main.dart) 与 [lib/bootstrap.dart](../../lib/bootstrap.dart) 在桌面共用 [DataDirectoryLock](../../lib/xboard/storage/data_directory_lock.dart)，保护偏好、监测与迁移，Rust 初始化可提前发起。`xbMigrateBrandDefaults` 协调 TLS 默认与 F21 一次性浅色迁移；[XboardModule.bootstrap/bootstrapAsync](../../lib/xboard/xboard_module.dart)本地初始化与后台远端更新分开；[lib/xboard/providers/xboard_providers.dart](../../lib/xboard/providers/xboard_providers.dart)表示品牌门禁。
+- **依赖／平台／接缝**：F01a=桌面单实例，F01b=品牌同步/异步，F01c=原版BootGuard/错误页。启动直接接入F02/F05/F19/F20/F22；就绪变化影响F08/F15。接缝S01/S02。Android另有Service/Activity，桌面已无客服标题栏引擎分流；按P矩阵验。
 - **回归入口与必测分支**：启动异常、无合法fallback、内核未就绪、第二实例、重开恢复分别验证。[test/xboard/bootstrap_sync_phase_test.dart](../../test/xboard/bootstrap_sync_phase_test.dart)、[test/xboard/bootstrap_async_phase_test.dart](../../test/xboard/bootstrap_async_phase_test.dart)、[test/xboard/storage/single_instance_lock_test.dart](../../test/xboard/storage/single_instance_lock_test.dart)。
-- **限制／状态**：源码已定位；上述测试存在不等于本轮执行；启动/原生子进程需设备验收，见UB-GAP-01。
+- **限制／状态**：源码已定位；上述测试存在不等于本轮执行；启动、显窗与多实例交接需设备验收，见UB-GAP-01。
 
 <a id="f02"></a>
 ### F02 Bootstrap、缓存与fallback
@@ -130,6 +130,7 @@
 - **归类／要求**：自有+平台存储依赖。用户要求：修复登录保存失败和退出转圈；维护约束：落盘失败不得伪装登录成功，旧会话迟到结果不能写入新会话。 决定出处：REQ-OTHER（见文末）。
 - **原版0.9.2**：原版没有Xboard登录；[lib/common/preferences_store.dart · AtomicFilePreferencesStore](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/common/preferences_store.dart)及[lib/common/path.dart · AppPath](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/common/path.dart)仍影响宿主偏好目录。
 - **当前品牌实现**：[AuthStateNotifier._endSession](../../lib/xboard/providers/auth_state_provider.dart)协调清理；[lib/xboard/sdk/secure_storage_token_storage.dart](../../lib/xboard/sdk/secure_storage_token_storage.dart)负责持久读写/恢复；[AuthSessionSnapshot](https://github.com/wvjh3z/Xboard_sdk/blob/main/lib/src/core/auth/auth_session.dart)提供会话revision快照供调用方隔离旧结果。
+- **Windows/Linux 偏好**：[CommittedPreferencesStore](../../lib/xboard/storage/committed_preferences_store.dart) 只复用底座初读，原子写成功后才发布快照。升级分别验证[失败候选隔离](../../test/xboard/storage/preferences_store_recovery_test.dart)、[门面旧回填](../../test/xboard/storage/preferences_facade_reload_race_test.dart)与 [Windows 原生文件故障](../../test/xboard/storage/preferences_store_windows_native_test.dart)。
 - **依赖／平台／接缝**：输入为F19/F20的存储路径与SDK会话；结束会话清理F06，使F07及F26邀请/佣金/提现provider失效并重置F24恢复前台节流；F17客服重置由XboardModule认证状态监听另行触发，不是_endSession直接调用；不保证清除AppImage外部浏览器会话。S02目录/早锁影响桌面，macOS Keychain、Windows/Linux安全存储及fallback不同，Android安装签名/系统存储另验。
 - **回归入口与必测分支**：写入返回失败、读回不符、旧fallback、退出未连接/已连接、换号期间旧请求/清理迟到。[test/xboard/sdk/token_storage_recovery_test.dart](../../test/xboard/sdk/token_storage_recovery_test.dart)、[test/xboard/providers/logout_test.dart](../../test/xboard/providers/logout_test.dart)、[SDK会话HTTP回归](https://github.com/wvjh3z/Xboard_sdk/blob/main/test/core/auth/auth_http_session_test.dart)。
 - **限制／状态**：本轮只核对代码依赖；macOS实机存储仍属原G05及UB-GAP-01，不能因测试能读写内存替身关闭。
@@ -163,9 +164,9 @@
 
 **历史关联**：UB-GAP-06 用于追溯旧辅助入口，不是当前待接线项。零元单无支付渠道的现行边界见 UB-GAP-24。
 
-- **归类／要求**：自有业务+复用二维码渲染。QrCodeView采用白底、四格留白，超长内容回退SelectableText；该组件后续变化按直接复用核对。维护约束：提交基于原会话/原服务，写请求不盲目重发；返回浏览器不等于支付成功。用户要求：兼容当前Xboard新金额字段并保留真实异常上报。 决定出处：REQ-API（见文末）。
-- **原版0.9.2**：原版没有面板商业业务；邀请/佣金/分享另见F26；仅复用Flutter生命周期、通用弹窗/共享二维码组件等基础UI，不把这些复用等同订单逻辑来自上游。
-- **当前品牌实现**：[lib/xboard/sdk/xboard_service_impl.dart](../../lib/xboard/sdk/xboard_service_impl.dart)对接SDK；套餐确认捕获会话和服务，订单刷新处理异步失败；[支付页order_payment_page.dart](../../lib/xboard/pages/order_payment_page.dart)实际使用共享QrCodeView；[XBoardOrderApi](https://github.com/wvjh3z/Xboard_sdk/blob/main/lib/src/panels/xboard/apis/xboard_order_api.dart)与订单adapter解析响应。
+- **归类／要求**：品牌业务只交给系统外部支付页面或应用，不生成付款二维码。操作绑定原会话和订单，不重复写入；打开收银台和返回客户端都不等于已到账。兼容当前 Xboard 金额字段，保留真实异常上报。
+- **原版0.9.2**：原版没有面板商业业务。邀请、佣金、分享另见 F26。
+- **当前品牌实现**：[XBoardOrderApi](https://github.com/wvjh3z/Xboard_sdk/blob/main/lib/src/panels/xboard/apis/xboard_order_api.dart) 保留面板协议；[服务适配](../../lib/xboard/sdk/xboard_service_impl.dart) 将两种通道的地址归一到外跳结果。[支付页](../../lib/xboard/pages/order_payment_page.dart) 只打开允许的支付链接，不能跳转时引导改选渠道，回来按本单详情核对。
 - **依赖／平台／接缝**：直接依赖F03请求恢复、F05会话、F14网络及共享UI；联查F21主题/F22异常分类。无订单专用底座接缝。两品牌业务页面共用，服务端配置/实际订单独立；所有平台的外部支付打开后都需查订单终态。
 - **回归入口与必测分支**：确认期间换号/换服务、旧结果迟到、非法优惠券、支付打开失败、订单写响应不明。[test/xboard/pages/plan_confirmation_lifecycle_test.dart](../../test/xboard/pages/plan_confirmation_lifecycle_test.dart)、[test/xboard/pages/async_reload_error_test.dart](../../test/xboard/pages/async_reload_error_test.dart)、[SDK订单并发](https://github.com/wvjh3z/Xboard_sdk/blob/main/test/adapters/xboard/order_cache_concurrency_test.dart)。
 - **限制／状态**：旧版 `retryableCheckout` 已移除。当前结算经 `confirmOrder` 核实、确认和替换旧单，不按同套餐自动复用；不能用源码核对替代真实支付验收。
@@ -476,7 +477,7 @@ P01—P07对应系统入口、原版依赖与品牌差异。四个正式平台�
 
 | ID / 平台 | 原版0.9.2依赖入口（相对原版根；固定commit见上） | 当前品牌接入／必须保持 | 回归入口与原生验收 |
 | --- | --- | --- | --- |
-| P01 Android ARM64 / ARMv7 | `android/app/src/main/kotlin/com/follow/clash/MainActivity.kt`、`android/app/src/main/kotlin/com/follow/clash/ServiceController.kt`、`android/app/src/main/kotlin/com/follow/clash/TileService.kt`；`lib/core/lib.dart`的CoreLib（由CoreController选择）；Gradle及gomobile | F01/F08沿Service/VPN生命周期；F19用品牌applicationId与运行通道，AGP兼容和sourceSet资源独立；F16增加ApkInstallerPlugin，系统安装界面接管，不提前保证安装完成；F17原生Crisp；F18平台WebView | [Android身份/通道](../../tool/test/android_brand_identity_test.dart)、[真实Gradle身份/AGP兼容](../../tool/test/android_brand_identity_gradle_test.py)、[真实Flutter插件版本码](../../tool/test/android_version_gradle_test.py)、[APK资源契约](../../tool/check_android_release_contract.py)。设备必须覆盖旧正式包更新、权限拒绝、后台/磁贴、VPN断连、客服；不发行x86。非首页启停边界见UB-GAP-14。TV及通知/启动器资源待验见UB-GAP-13/15。 |
+| P01 Android ARM64 / ARMv7 | `android/app/src/main/kotlin/com/follow/clash/MainActivity.kt`、`android/app/src/main/kotlin/com/follow/clash/ServiceController.kt`、`android/app/src/main/kotlin/com/follow/clash/TileService.kt`；`lib/core/lib.dart`的CoreLib（由CoreController选择）；Gradle及gomobile | F01/F08沿Service/VPN生命周期；F19用品牌applicationId与运行通道，AGP兼容和sourceSet资源独立；F16由 [xboard_android](../../plugins/xboard_android/pubspec.yaml) 注册 ApkInstallerPlugin，系统安装界面接管，不提前保证安装完成；F17原生Crisp；F18平台WebView | [安装插件及路径](../../tool/test/android_update_paths_test.py)、[Android身份/通道](../../tool/test/android_brand_identity_test.dart)、[真实Gradle身份/AGP兼容](../../tool/test/android_brand_identity_gradle_test.py)、[真实Flutter插件版本码](../../tool/test/android_version_gradle_test.py)、[APK资源契约](../../tool/check_android_release_contract.py)。设备必须覆盖旧正式包更新、权限拒绝、后台/磁贴、VPN断连、客服；不发行x86。非首页启停边界见UB-GAP-14。TV及通知/启动器资源待验见UB-GAP-13/15。 |
 | P02 Windows AMD64 / ARM64 | `windows/runner/main.cpp`、`lib/core/service.dart`的CoreService、`lib/providers/actions/system.dart`、`lib/common/proxy.dart`、`services/helper`、Inno模板 | F08/F13借Core/Helper和系统代理；F19提前数据目录锁及专属服务；F16安装准备先捕获本品牌代理归属，停进程后按归属清理；VC 检查在文件安装后收尾。卸载沿独立入口，可选用户数据清理另需交互确认；MinVersion=10.0、CloseApplications/RestartApplications为品牌显式声明，原版v0.9.2未声明，不将未声明解释为Inno默认禁用。品牌额外VC门禁、可选安全数据清理、WebView退出修复保留；不再增加用户已拒绝的服务路径/最终进程复查 | [原版事件顺序](../../tool/test/windows_upstream_installation_test.py)、[VC原生进程](../../tool/test/windows_vc_runtime_process_test.ps1)、[目录安全删除](../../tool/test/windows_brand_data_cleanup_test.ps1)、[WebView退出](../../tool/test/windows_webview_shutdown_test.py)。原生Windows需覆盖中文路径、已运行覆盖/取消、Helper、代理及junction竞争。非首页启停边界见UB-GAP-14。 |
 | P03 macOS AMD64 | `lib/core/service.dart`的CoreService、`macos/Runner/AppDelegate.swift`、`macos/Runner/MainFlutterWindow.swift`、`macos/Runner/Info.plist`、`macos/Runner.xcodeproj/project.pbxproj`中的FlutterGeneratedPluginSwiftPackage；原版快照没有Podfile；退出沿底座SystemAction | 品牌另保留macos/Podfile及CocoaPods插件适配，需与SPM依赖和最终库一起核对；F19 Bundle ID/Keychain/偏好目录/显示名注入；F16浏览器下载DMG，不使用Android/Windows安装器；F17桌面WebView窗口聚焦，F18教程WebView；F22 dSYM及单架构库 | [macOS成品清单](../../tool/test/macos_final_inventory_test.py)、[符号回执](../../tool/test/sentry_macos_receipt_validation_test.py)、[存储恢复](../../test/xboard/sdk/token_storage_recovery_test.dart)。原生Keychain、Gatekeeper、Finder/Dock、覆盖安装和退出待设备证据。非首页启停边界见UB-GAP-14。系统下限/成品依赖边界见UB-GAP-03。 |
 | P04 macOS ARM64 | 与P03入口共用，但原生运行库和符号必须是ARM64 | 不能将AMD64清单/测试结果当ARM64结果；原版亦有声明12与部分Mach-O minOS13矛盾，用户要求系统支持跟随原版，不擅自改门槛 | 与P03相同入口按ARM64独立跑；对照原版实际成品及macOS12/13设备，具体矛盾见UB-GAP-03对应STATUS，不能用Xcode部署目标代替成品检查。非首页启停边界见UB-GAP-14。 |
@@ -486,28 +487,47 @@ P01—P07对应系统入口、原版依赖与品牌差异。四个正式平台�
 
 安装/退出是不同平台契约：Windows用户取消向导不应提前退出客户端；Android调起安装器不等于安装完成；macOS网页打开不等于DMG已安装；AppImage旧进程退出与新版exec/回滚需单独确认。系统退出仍复用原版，不引入U05的额外严格协议。
 
+## 模块迁移后的运行时文件基线
+
+2026-12-14，客户端 `4f0c74a7` 加迁移后工作区，对照 `deba70d80d2af509171f9c6465de9d14719f0399`。上游既有改删文件 92 个，其中手写运行时文件 **25 个**。这是下次升级的比较起点，不是修改授权或文件数量上限。登记、构建期变换与行为验收仍分别核对，见[逐项审计及迁移结果](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/seam-review-20261214/README.md#处理后复核)。
+
+按 `7fd417fb` → `be847366` → `deba70d8` 的上游同路径变动分组。先复核连续两轮变动的 13 个文件，重点看启动顺序、状态发布、窗口行为、编辑器和内核兼容。路径重叠不代表发生过冲突。
+
+| 优先复核组 | 路径（花括号展开） |
+|---|---|
+| 连续两轮变动（13） | `core/protocol.go`、`lib/{application,bootstrap,main}.dart`、`lib/common/{constant,window}.dart`、`lib/database/database.dart`、`lib/manager/window_manager.dart`、`lib/models/clash_config.dart`、`lib/pages/editor.dart`、`lib/providers/actions/proxies.dart`、`lib/ui/scaffold/scaffold.dart`、`plugins/code_forge/lib/code_forge/code_area.dart` |
+| 仅最近一轮变动（10） | `lib/common/{link,protocol,proxy,tray}.dart`、`lib/core/desktop/{helper_client,launcher,lifecycle}.dart`、`lib/providers/config.dart`、`plugins/rust_api/rust/src/proxy/windows.rs`、`plugins/rust_api/rust/src/tray/macos/status.rs` |
+| 最近一轮未变动（2） | `lib/common/path.dart`、`plugins/code_forge/lib/code_forge/code_area/editor_state_keyboard.dart` |
+
+在客户端根目录复算现有改删路径。升级时替换为**新真实上游**，先查全量差异中的新增路径、删除和改名，再按职责与上表逐项对照。即使数量相同也要核对进出项；文件移入自有插件后，仍需验证下方 `MODULE-` 定位对应的能力。
+
+```bash
+git diff --no-renames --ignore-submodules=dirty --diff-filter=MD --name-status deba70d80d2af509171f9c6465de9d14719f0399 --
+```
+
 ## 接缝与复用锚点索引
 
-本表只把既有登记关联到行为ID，不新增/调整/退役实际接缝。`SEAM-*`为已登记接入，`A/B/FA-*`含纯定位或复用符号，不能混称接缝数量；没有专用锚点的依赖用文件/符号定位，不能为了填表虚构新ID。机器数据和完整授权/历史只维护在Docs/PATCHES、FLCLASH_ANCHORS。
+本表只把既有登记关联到行为ID。`SEAM` 前缀定位已登记接入，`MODULE-` 定位迁入自有模块的实现，`A/B/FA-*` 含纯定位或复用符号，不能混称接缝数量；没有专用锚点的依赖用文件/符号定位。机器数据和完整授权/历史只维护在 Docs/PATCHES、[FLCLASH_ANCHORS](https://github.com/wvjh3z/proxy-suite-docs/blob/main/FLCLASH_ANCHORS.md)。
 
 | 索引组 → 行为 | 既有文件/入口与锚点 | 升级/退役判据 |
 | --- | --- | --- |
 | S01 启动/HTTP → F01/F02/F04/F14/F15/F22 | `lib/main.dart`：`SEAM1-httpoverrides`、`SEAM1-runapp`、`SEAM-sentry-startup`、`A1-globalstate-init`、`A4-init-error`、`E1-fluttererror-onerror`；`lib/bootstrap.dart`：`A5-providercontainer`、`SEAM-bootstrap-update`、`SEAM-bootstrap-welcome`；`B1-globalua`仅定位原版GlobalState.ua（F28），不是品牌浏览器UA；首次TLS默认也是该既有初始化接缝中的调用 | 容器、网络override、监控、迁移和品牌异步阶段顺序不能丢；上游有相似启动恢复不代表品牌fallback/更新门禁可删 |
-| S02 身份/存储 → F01/F05/F19/F20 | `SEAM-instance-entry`、`SEAM-instance-lock`、`SEAM-bootstrap-lock`、`SEAM-brand-support-root`、`SEAM-profile-db-open`；`lib/common/lock.dart`、`lib/common/path.dart`、`lib/database/database.dart` | 只有原版在品牌数据目录、跨安装路径、多进程与busy/重试契约全部满足后才评估退役；需原生锁/迁移负控，不仅单进程单元测试 |
+| S02 身份/存储 → F01/F05/F19/F20 | `SEAM-instance-entry`、`MODULE-instance-lock`、`SEAM-bootstrap-lock`、`SEAM-brand-support-root`、`SEAM-profile-db-open`；`lib/xboard/storage/data_directory_lock.dart`、`lib/common/path.dart`、`lib/database/database.dart` | 只有原版在品牌数据目录、跨安装路径、多进程与busy/重试契约全部满足后才评估退役；需原生锁/迁移负控，不仅单进程单元测试 |
 | S03 Profile/连接/节点复用 → F06/F08/F10/F12 | `B3-putprofile`、`B4-deleteprofile`、`B5-addprofileformurl`、`B8-profiles-put`、`B8-profiles-del`、`C3-currentprofileid`、`FA-proxiestabstate`、`FA-isstart`、`FA-corestatus-provider`、`FA-corestatus-enum`、`B6-profile-normal`、`FA-startbutton`；`FA-proxygroupview`与`FA-proxycard`是原版页面参照，品牌节点不直接复用这两个Widget | F06保存边界见[PATCHES登记](https://github.com/wvjh3z/proxy-suite-docs/blob/main/PATCHES.md#品牌订阅保存边界调整2026-11-01)。多数是复用锚点，不意味着修改上游方法。返回值、失败回滚、延迟应用及selectedMap变化时，先审对应F项，不强行保留旧底座实现。单节点测速在途与设备验收边界见 UB-GAP-21。 |
-| S04 模式 → F09/F10/F11 | `SEAM-brand-mode-menu`、`SEAM-brand-mode-default`、`SEAM-brand-mode-write`、`SEAM-brand-mode-load`；`FA-changemode`仅定位原版执行 | 上游仍三态时品牌二态政策必须保留；若上游提供等价可配置策略，验证所有旁路入口后再决定合并/退役 |
+| S04 模式 → F09/F10/F11 | `SEAM-brand-mode-menu`、`SEAM-brand-mode-write`、`SEAM-brand-mode-load`；`FA-brand-mode-default` 与 `FA-changemode` 定位上游默认值和执行 | 默认 `Mode.rule` 直接复用；品牌加载和写入仍必须归一。上游若改变缺省或提供等价可配置策略，验证所有旁路入口后再决定合并/退役 |
 | S05 平台身份/Helper → F13/F16/F19 | `SEAM-brand-constants`、`SEAM-brand-protocol`、`SEAM-brand-default-port`、`SEAM-brand-helper-binary`、`SEAM-brand-windows-helper`、`SEAM-brand-helper-registry`、`SEAM-brand-linux-helper`、`SEAM-brand-linux-webkit`；原生Manifest/Runner/安装器另见PATCHES品牌注入记录 | 同名字段不等于同一用途。必须分别核对进程、锁、目录、服务、scheme、端口和窗口系统标识；不能将显示名替换当隔离完成 |
 | S06 构建/资源/符号 → F02/F16/F17/F19/F22 | `SEAM-android-plugin-compat`、`SEAM-sentry-gomobile`、`SEAM-sentry-go-hook`、`SEAM-sentry-windows-rust`、`SEAM-native-output-encoding`、`SEAM-native-cache-content`、`SEAM-native-helper-toolchain`、`SEAM-sentry-rust-profile`、`SEAM-sentry-helper-profile`、`SEAM-sentry-linux-symbols`、`SEAM-sentry-linux-runtime-copies`、`SEAM-sentry-macos-pods`、`SEAM-sentry-macos-runner`、`SEAM-sentry-windows-c-language`、`SEAM-sentry-windows-symbols`；Android #4系列sourceSet及身份注入 | 原生hook环境/空缓存/中文路径/行尾/最终资源必须从正式入口验证；资源或符号生成器迁移后，不能只保留旧文件名或放宽清单检查 |
 | S07 Windows安装/卸载 → F16/F19/F20 | `SEAM-windows-vc-runtime`、`SEAM-windows-prepare-chain`、`SEAM-windows-owned-data-cleanup`、`SEAM-windows-uninstall-data-gate`；`windows/packaging/exe/inno_setup.iss` | 常规关闭/Helper/遗留代理跟随原版；品牌VC门禁和用户数据所有权保护不是同一件事。不能以“精简安装器”为由删除安全数据边界 |
-| S08 客服/教程窗口 → F16/F17/F18/F22 | `SEAM-crisp-focus-windows`、`SEAM-crisp-focus-linux`、`SEAM-crisp-focus-macos`、`SEAM-tutorial-webview-shutdown`、`SEAM-tutorial-mutex-compat`；window插件/CMake | 上游或插件恢复同等聚焦、销毁及互斥接口后才考虑退役；需窗口实际打开/重复点击/退出测试，而非只有依赖版本能解析 |
+| S08 客服/教程窗口 → F16/F17/F18/F22 | `MODULE-crisp-focus-windows`、`MODULE-crisp-focus-linux`、`MODULE-crisp-focus-macos` 位于 `plugins/xboard_desktop`；`SEAM-tutorial-webview-shutdown`、`SEAM-tutorial-mutex-compat` 仍在 Windows CMake | [原生窗口负控入口](../../tool/test/crisp_desktop_compat_test.py)与实窗开关、重复点击、退出分别验；macOS 尽力激活，不因未抢到焦点而废弃有效会话 |
 | S09 外壳/主题 → F21及各页面 | `SEAM9-home`、`D3-navitem-freezed`、`D4-pagelabel-enum`；`FA-toolsview`为F23保留但未找到生产调用的适配方法参照；`FA-traffics`是F27直接使用的provider；`lib/manager/window_manager.dart`与`lib/common/window.dart`既有品牌窗口记录 | 原版主界面改版不自动覆盖品牌Home/Nodes/Shop/Mine；ThemeMode.system已复用；用户字体选择衔接缺口见F21/UB-GAP-19，不能把Material默认字体继承写成完整复用上游字体，不重新增加旧主题默认补丁 |
 
 以下是同一 S01—S09 索引的补充定位。它们已经在机器清单中，不新增逻辑接缝或改动上游文件。
 
 | 归属 | 既有机器 ID | 应保护的品牌行为 |
 | --- | --- | --- |
+| S01 / F01 | `plugins/xboard_desktop` 的 `MODULE-startup-window-windows`、`MODULE-startup-window-linux`、`MODULE-startup-window-macos` 定位 `showStartupWindow` | 主窗口未挂接时允许重试，Rust 不可用时仍可请求显窗；与 S08 的客服窗口分开验。 |
 | S01 / F22 | `SEAM-sentry-core-attempt`、`SEAM-sentry-core-exit`、`SEAM-sentry-core-observer` | 桌面 Core 启动尝试与退出证据按同次启动关联；诊断不能阻塞启动。 |
-| S02 / F05、F20 | `SEAM-preferences-queue`、`SEAM-preferences-commit`、`SEAM-preferences-snapshot`、`SEAM-preferences-facade-revision`、`SEAM-preferences-facade-reload` | 写入顺序、成功后提交内存快照、旧 reload 不覆盖新值；同时检查底层存储与上层缓存。 |
+| S02 / F05、F20 | `MODULE-preferences-queue`、`MODULE-preferences-commit`、`MODULE-preferences-snapshot`、`SEAM-preferences-facade-revision`、`SEAM-preferences-facade-reload` | 写入顺序、成功后提交内存快照、旧 reload 不覆盖新值；同时检查底层存储与上层缓存。 |
 | S03 / F06、F08、F10、F12 | `SEAM-core-legacy-setup`、`SEAM-selection-invalidate`、`SEAM-selection-owner`、`SEAM-delay-current-result` | 旧 setup 输入兼容；切换节点/配置后不接受旧选择或旧测速回执。 |
 | S05 / F13、F19 | `SEAM-brand-helper-unit`、`SEAM-brand-external-links-disabled` | Linux Helper unit 按品牌隔离；禁用品牌外部协议唤起不等于禁用桌面二次激活。 |
 | S09 / F21、F27 | `SEAM-prism-brand-host`、`SEAM-macos-tray-measured-line` | Prism 宿主保留品牌页面兼容层；macOS 托盘文字测宽与菜单栏重绘单独验证。 |
@@ -596,6 +616,7 @@ Dart依赖的实际解析版本取[pubspec.lock](../../pubspec.lock)，直接约
 | sentry_flutter | 品牌监控 | F01/F22；启动偏好、原生捕获、debug ID及匹配符号 |
 | flutter_inappwebview及平台包 | 品牌教程 | F18/F16；注册、数据目录、WebView2、C++退出资源及原生依赖 |
 | desktop_webview_window / crisp_chat | 品牌桌面/移动客服；本地crisp_chat兼容副本 | F17/F19/F22；窗口聚焦/销毁、原生SDK版本、Android资源；AppImage仍外部浏览器 |
+| xboard_desktop / xboard_android | 品牌仓内 Flutter 插件，分别面向桌面三平台和 Android | F01/F17 核对生成注册、主窗口显窗与客服句柄复用；F16/F19 核对引擎注册、合并后的 Manifest、Provider 和更新文件交接 |
 | connectivity_plus | 宿主及品牌网络观察 | F04/F11/F13；宿主网络事件与DNS/本地IP、品牌网络观察和IP路由联动；集合事件、未知/错误、桌面服务及VPN标记 |
 | drift / sqlite3 | 底座主库与品牌外挂库 | F06/F20/F23；主库 schema 23 与外挂库 schema 2 分别迁移、原生锁/隔离线程/备份格式 |
 | cryptography | 品牌密文及存储降级保护 | F02/F05/F06；算法/编码/tag验证和错误处理，不能仅验证能解某个样例 |
@@ -609,7 +630,7 @@ Dart依赖的实际解析版本取[pubspec.lock](../../pubspec.lock)，直接约
 | crypto | 品牌摘要计算 | F05/F06/F17/F20/F24/F25；会话清理、订阅owner/缓存、客服身份及公告Token分区，不等于加密 |
 | yaml | 品牌订阅解析 | F06；格式、错误与兼容性 |
 | path | 品牌路径处理 | F17/F18/F19/F20；客服/教程资源路径、归属与数据库目录 |
-| qr | 上游共享二维码组件 | F07；品牌实际QrCodeView渲染在order_payment_page.dart，checkout_outcome_ui.dart是结果模型；分享和F23实际入口未使用二维码，不据上游组件可用性扩大归属 |
+| 上游内置二维码算法 | 非支付用途 | 原版配置导入等功能仍有调用；F07 不再生成付款码，升级核对内置算法许可与第三方依赖清单 |
 
 ## 用户决定的出处
 

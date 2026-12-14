@@ -174,12 +174,14 @@ void main() {
     expect(t.widget<InkWell>(_expiry).onTap, isNull);
   });
 
-  testWidgets('无套餐不误报长期有效或可重置', (t) async {
-    await _pump(t, profile: _plan.copyWith(planId: null));
-    expect(find.text('暂无套餐'), findsOneWidget);
-    expect(find.text('长期有效'), findsNothing);
-    expect(find.text('重置'), findsNothing);
-  });
+  for (final profile in [_plan.copyWith(planId: null), _plan.copyWith(totalBytes: 0)]) {
+    testWidgets('无套餐不误报长期有效或可重置 total=${profile.totalBytes}', (t) async {
+      await _pump(t, profile: profile);
+      expect(find.text('暂无套餐'), findsOneWidget);
+      expect(find.text('长期有效'), findsNothing);
+      expect(find.text('重置'), findsNothing);
+    });
+  }
 
   testWidgets('超额用量剩余归零，长期套餐仍可重置', (t) async {
     await _pump(t, profile: _plan.copyWith(usedBytes: _plan.totalBytes + 1));

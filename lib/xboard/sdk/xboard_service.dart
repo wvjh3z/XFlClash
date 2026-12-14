@@ -157,7 +157,7 @@ abstract interface class XboardService {
     String? couponCode,
   });
 
-  /// 结算 → 返 5 分支结果（内部调 SDK checkoutOrder；零金额 method=''）。
+  /// 结算 → 外部跳转、已支付、取消或失败（零金额 method=''）。
   Future<XbResult<CheckoutOutcomeUi>> checkout(String tradeNo, String method);
 
   /// 订单列表（SDK PaginatedList.data → items，第 12 轮）。

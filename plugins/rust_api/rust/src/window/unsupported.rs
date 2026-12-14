@@ -28,10 +28,6 @@ pub fn focus() -> Result<(), String> {
     unsupported()
 }
 
-pub fn focus_borrowed(_handle: usize) -> Result<(), String> {
-    unsupported()
-}
-
 pub fn close() -> Result<(), String> {
     unsupported()
 }

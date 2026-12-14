@@ -4,15 +4,17 @@ import 'package:drift/drift.dart' show QueryExecutor;
 import 'package:drift/native.dart';
 import 'package:drift/isolate.dart' show DriftRemoteException;
 
-// Runs on Drift's worker isolate, including before schema creation/migration.
-// No WAL change: the existing backup implementation copies only the main file.
 const _profileDatabaseBusyTimeoutMs = 1000;
 
 QueryExecutor openProfileDatabase(File file) =>
     NativeDatabase.createInBackground(
       file,
-      setup: (db) =>
-          db.execute('PRAGMA busy_timeout = $_profileDatabaseBusyTimeoutMs'),
+      setup: (db) {
+        // Install the brand wait budget before switching legacy files to WAL
+        // and before Drift creates or migrates the schema on this worker.
+        db.execute('PRAGMA busy_timeout = $_profileDatabaseBusyTimeoutMs');
+        db.execute('PRAGMA journal_mode = WAL');
+      },
     );
 
 /// The production background connection wraps native errors (schema opening

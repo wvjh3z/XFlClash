@@ -107,7 +107,6 @@ class _ForgotPwdSheetState extends ConsumerState<ForgotPwdSheet>
   Future<void> _submit(List<String> suffixes) async {
     if (submitting || !ref.read(bootstrapReadyProvider)) return;
     _offerProbe = false;
-    _mailRequest++;
     if (_offline()) return;
     final email = _composeEmail(suffixes);
     final code = _codeCtrl.text.trim();
@@ -124,6 +123,8 @@ class _ForgotPwdSheetState extends ConsumerState<ForgotPwdSheet>
       setState(() => _banner = '密码至少需要 8 位');
       return;
     }
+    // Only an actual submission supersedes the pending verification email.
+    _mailRequest++;
     setState(() => _banner = null);
     final current = authFormCurrent(context, ref);
     await runSubmit(() async {

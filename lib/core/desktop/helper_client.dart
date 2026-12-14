@@ -144,9 +144,7 @@ final class HelperClient {
     final context = _pathContext;
     return context.join(
       context.dirname(Platform.resolvedExecutable),
-      Platform.isWindows
-          ? '${const String.fromEnvironment('XB_WINDOWS_HELPER_NAME', defaultValue: appHelperService)}.exe'
-          : appHelperService,
+      helperExecutableName,
     );
   }
 

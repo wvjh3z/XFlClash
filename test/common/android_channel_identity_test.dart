@@ -7,6 +7,7 @@ import 'package:fl_clash/plugins/tile.dart';
 import 'package:fl_clash/common/constant.dart';
 import 'package:fl_clash/common/protocol.dart';
 import 'package:fl_clash/plugins/service.dart';
+import 'package:fl_clash/xboard/storage/brand_paths.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -19,8 +20,8 @@ class _TileProbe with TileListener {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test('brand identity cannot change the engine-local service protocol', () async {
-    const brand = String.fromEnvironment('XB_NATIVE_ID', defaultValue: 'com.follow.clash');
-    expect(nativePackageName, brand);
+    const brand = String.fromEnvironment('XB_NATIVE_ID');
+    expect(nativeBrandId, brand);
     expect(packageName, 'com.follow.clash');
     const channel = MethodChannel('com.follow.clash/service');
     final calls = <String>[];
@@ -77,10 +78,19 @@ void main() {
     );
     expect(probe.started, true);
   });
-  test('Linux protocol handler retains the selected brand identity', () {
+  test('Linux keeps the upstream handler only for unbranded registration', () {
     const scheme = String.fromEnvironment('XB_URL_SCHEME');
-    const plan = LinuxProtocolRegistrationPlan(schemes: protocolSchemes,
-        executable: '/tmp/app', applicationsDir: '/tmp/apps');
-    expect(plan.desktopId, scheme.isEmpty ? 'flclash-url-handler.desktop' : '$nativePackageName-url-handler.desktop');
+    const plan = LinuxProtocolRegistrationPlan(
+      schemes: protocolSchemes,
+      executable: '/tmp/app',
+      applicationsDir: '/tmp/apps',
+    );
+    expect(plan.desktopId, 'flclash-url-handler.desktop');
+    if (scheme.isEmpty) {
+      expect(protocolSchemes, ['clash', 'clashmeta', 'flclash']);
+    } else {
+      expect(protocolSchemes, isEmpty);
+      expect(plan.mimeTypes, isEmpty);
+    }
   });
 }

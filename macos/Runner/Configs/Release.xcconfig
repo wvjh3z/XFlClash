@@ -1,7 +1,13 @@
 #include "../../Flutter/Flutter-Release.xcconfig"
 #include "Warnings.xcconfig"
 
-// Retain independent runner line symbols for Release and Profile builds.
-DEBUG_INFORMATION_FORMAT = dwarf-with-dsym
+// flutter_tools builds release and profile for a generic destination, which
+// defaults to a universal binary; every FlClash artifact ships one slice.
+// :default= keeps an unlisted host from resolving ARCHS to the empty string.
+FLCLASH_HOST_ARCH_arm64e = arm64
+FLCLASH_HOST_ARCH_arm64 = arm64
+FLCLASH_HOST_ARCH_x86_64 = x86_64
+ARCHS = $(FLCLASH_HOST_ARCH_$(NATIVE_ARCH_ACTUAL):default=$(NATIVE_ARCH))
+
+// Release and Profile already select dSYM and disable copy stripping in the project.
 GCC_GENERATE_DEBUGGING_SYMBOLS = YES
-COPY_PHASE_STRIP = NO

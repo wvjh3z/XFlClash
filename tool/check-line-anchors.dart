@@ -24,6 +24,7 @@
 // 纯 Dart（dart:io 读文件 + String.contains），**不 import package:flutter / SDK**，
 // 故 `dart run` 可独立编译运行（不被 Flutter 依赖拖慢/拖崩）。
 
+import 'dart:convert';
 import 'dart:io';
 
 /// 默认清单候选（相对 repo root）：当前 Docs 布局优先，兼容旧工作区。
@@ -56,15 +57,18 @@ void main(List<String> argv) {
     orElse: () => _defaultAnchorsPaths.first,
   );
   var window = _defaultWindow;
+  var cached = false;
 
   for (var i = 0; i < argv.length; i++) {
     final a = argv[i];
-    if (a == '--anchors' && i + 1 < argv.length) {
+    if (a == '--cached') {
+      cached = true;
+    } else if (a == '--anchors' && i + 1 < argv.length) {
       anchorsPath = argv[++i];
     } else if (a == '--window' && i + 1 < argv.length) {
       window = int.tryParse(argv[++i]) ?? _defaultWindow;
     } else if (a == '-h' || a == '--help') {
-      stdout.writeln('用法：dart run tool/check-line-anchors.dart '
+      stdout.writeln('用法：dart run tool/check-line-anchors.dart [--cached] '
           '[--anchors <path>] [--window <N>]');
       exit(0);
     }
@@ -95,14 +99,23 @@ void main(List<String> argv) {
   final drifts = <String>[];
   final missing = <String>[];
   var ok = 0;
+  final sources = <String, List<String>?>{};
+  List<String>? readSource(String path) {
+    if (cached) {
+      final blob = Process.runSync('git', ['show', ':$path']);
+      if (blob.exitCode != 0) return null;
+      return const LineSplitter().convert(blob.stdout as String);
+    }
+    final file = File('$repoRoot/$path');
+    return file.existsSync() ? file.readAsLinesSync() : null;
+  }
 
   for (final anchor in anchors) {
-    final target = File('$repoRoot/${anchor.file}');
-    if (!target.existsSync()) {
+    final lines = sources.putIfAbsent(anchor.file, () => readSource(anchor.file));
+    if (lines == null) {
       missing.add('[${anchor.id}] 文件不存在：${anchor.file}');
       continue;
     }
-    final lines = target.readAsLinesSync();
 
     // 期望行号 ±window 窗口（1-indexed → 0-indexed，clamp 到边界）。
     final lo = (anchor.line - 1 - window).clamp(0, lines.length);
@@ -110,6 +123,10 @@ void main(List<String> argv) {
     final window0 = lines.sublist(lo, hi);
 
     final hit = window0.any((l) => l.contains(anchor.needle));
+    if (hit && lines.where((l) => l.contains(anchor.needle)).length > 1) {
+      drifts.add('[${anchor.id}] ${anchor.file} 定位不唯一，请改用更具体的子串');
+      continue;
+    }
     if (hit) {
       ok++;
     } else {
@@ -142,7 +159,7 @@ void main(List<String> argv) {
   }
 
   if (drifts.isEmpty && missing.isEmpty) {
-    stdout.writeln('[check-anchors] ✓ 全部锚点命中，FlClash 引用与真实代码一致。');
+    stdout.writeln('[check-anchors] ✓ 全部锚点命中，仅证明定位文本与位置。');
     exit(0);
   }
   exit(1);
@@ -150,6 +167,7 @@ void main(List<String> argv) {
 
 /// 从 markdown 里抽取 ```anchors fenced block 并解析每行 4 列。
 List<_Anchor> _parseAnchorsBlock(String md) {
+  final ids = <String>{};
   final lines = md.split('\n');
   var inBlock = false;
   final result = <_Anchor>[];
@@ -169,8 +187,9 @@ List<_Anchor> _parseAnchorsBlock(String md) {
       throw FormatException('锚点行须 4 列（id|file|line|needle）：$trimmed');
     }
     final lineNo = int.tryParse(cols[2]);
-    if (lineNo == null) {
-      throw FormatException('行号非整数：$trimmed');
+    if (lineNo == null || lineNo < 1 || cols.any((s) => s.isEmpty) ||
+        !ids.add(cols[0])) {
+      throw FormatException('锚点重复、列为空或行号无效：$trimmed');
     }
     result.add(_Anchor(
       id: cols[0],

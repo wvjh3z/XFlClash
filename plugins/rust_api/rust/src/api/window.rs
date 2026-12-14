@@ -89,11 +89,6 @@ pub fn window_focus() -> Result<(), String> {
     window::focus()
 }
 
-/// Bring an existing desktop WebView window forward without taking ownership.
-pub fn window_focus_borrowed(handle: usize) -> Result<(), String> {
-    window::focus_borrowed(handle)
-}
-
 pub fn window_close() -> Result<(), String> {
     window::close()
 }

@@ -44,7 +44,7 @@ List<XbCommissionRecord> _records(int n) => [
   for (var id = 1; id <= n; id++)
     XbCommissionRecord(
       id: id,
-      getAmountYuan: 1,
+      amountCents: 100,
       createdAt: DateTime(2026, 6, 10),
     ),
 ];
@@ -278,8 +278,9 @@ void main() {
       (20000, 9, '9 次 · 未达标'),
       (null, 10, '无法核实'),
       (20000, null, '读取失败'),
+      (20000, 11, '读取失败'),
     ]) {
-      testWidgets('$brand 提交复查未通过：$status', (tester) async {
+      testWidgets('$brand 提交复查未通过：$status / $records', (tester) async {
         final service = _Service();
         final container = await _confirmedForm(tester, service, brand);
         final session = container.read(commissionSessionProvider);
@@ -351,6 +352,8 @@ void main() {
       (0.0, 10, '未达标', '至少 10 次 · 已达标', false),
       (null, 10, '无法核实', '至少 10 次 · 已达标', false),
       (200.0, null, '已达标', '读取失败', false),
+      (200.0, -1, '已达标', '读取失败', false),
+      (200.0, 11, '已达标', '读取失败', false),
     ]) {
       testWidgets('$brand independent withdrawal gates $balance / $count', (
         tester,
@@ -456,6 +459,7 @@ void main() {
       } else if (scenario == 'switch account') {
         (container.read(authStateProvider.notifier) as _Auth).switchAccount();
       } else {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
         addTearDown(
           () => tester.binding.handleAppLifecycleStateChanged(
@@ -465,6 +469,7 @@ void main() {
       }
       lateRecords.complete(const XbSuccess(10));
       if (scenario == 'background') {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       }
       await tester.pumpAndSettle();

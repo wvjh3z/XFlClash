@@ -5,7 +5,8 @@ class _OrderDecisionSession {
 
   final int? revision;
   final Set<String> writes = {};
-  bool createUnconfirmed = false;
+  // Keep the original write context even if a later read uses a new service.
+  XbFailure<String?>? creationPendingReview;
   ({String tradeNo, int planId, PlanPeriod period})? knownCreation;
   _DecisionOrder? cancellationToVerify;
 }
@@ -78,7 +79,6 @@ class _DecisionOrderSnapshot {
   final _DecisionOrder? pending;
 }
 
-final _orderIdentifier = RegExp(r'^[a-zA-Z0-9_-]+$');
 const _paginationMarkers = {
   'current_page',
   'last_page',
@@ -92,11 +92,6 @@ const _paginationMarkers = {
   'meta',
 };
 
-String? _decisionTradeNo(Object? value) =>
-    value is String && _orderIdentifier.hasMatch(value)
-    ? value
-    : null;
-
 int? _decisionAmount(Object? value) =>
     value is int && value >= 0 && value < 100000000000000 ? value : null;
 
@@ -105,7 +100,7 @@ Never _unknownOrderResponse() =>
 
 _DecisionOrder _parseDecisionOrder(Object? raw, {bool detail = false}) {
   if (raw is! Map<String, dynamic>) _unknownOrderResponse();
-  final tradeNo = _decisionTradeNo(raw['trade_no']);
+  final tradeNo = validatedOrderTradeNo(raw['trade_no']);
   final rawStatus = raw['status'];
   final status = rawStatus is int ? OrderStatus.fromRaw(rawStatus) : null;
   // Past terminal orders don't need price/plan data. But the identifier and
@@ -180,7 +175,7 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
 
   Future<({Map<String, dynamic> raw, _DecisionOrder order})>
   _readOrderDetail(String tradeNo) async {
-    if (_decisionTradeNo(tradeNo) == null) {
+    if (validatedOrderTradeNo(tradeNo) == null) {
       throw ParameterException('订单号无效');
     }
     final response = await _sdk.httpService.getRequest(
@@ -289,9 +284,6 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
     const review = XbFailure<String?>(
       XbUnconfirmed('confirmOrder', '订单状态发生变化或无法确认，请先前往“我的订单”核对。'),
     );
-    const createUnknown = XbFailure<String?>(
-      XbUnconfirmed('createOrder', '下单结果尚未确认，请核对“我的订单”，不要重复下单。'),
-    );
     const cancelUnknown = XbFailure<String?>(
       XbUnconfirmed('cancelOrder', '未能确认旧单已取消，本次没有创建新订单，请核对“我的订单”。'),
     );
@@ -346,7 +338,7 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
 
     // If the old response was lost, only read. A cancelled detail is not
     // permission to continue a previous replacement on a later tap.
-    if (session.createUnconfirmed) {
+    if (session.creationPendingReview case final pendingReview?) {
       if (session.knownCreation case final prior?) {
         final checked = await _runGuarded(
           'getOrder',
@@ -358,14 +350,14 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
             order.complete &&
             order.planId == prior.planId &&
             order.period == prior.period) {
-          session.createUnconfirmed = false;
+          session.creationPendingReview = null;
           session.knownCreation = null;
           return review;
         }
       } else {
         await _runGuarded('getOrders', _decisionOrderSnapshot);
       }
-      return current() ? createUnknown : stopped;
+      return current() ? pendingReview : stopped;
     }
     if (session.cancellationToVerify case final old?) {
       final checked = await _runGuarded(
@@ -477,7 +469,14 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
     }
     if (!current()) return stopped;
     if (!couponCurrent()) return expiryBeforeCreate;
-    session.createUnconfirmed = true;
+    final createUnknown = replaced
+        ? const XbFailure<String?>(
+            XbUnconfirmed('createOrder', '旧单已取消，新单结果尚未确认，请核对“我的订单”，不要重复下单。'),
+          )
+        : const XbFailure<String?>(
+            XbUnconfirmed('createOrder', '下单结果尚未确认，请核对“我的订单”，不要重复下单。'),
+          );
+    session.creationPendingReview = createUnknown;
     final creation = await _runGuarded('createOrder', () async {
       final no = await _withKnownWriteRejection(
         () {
@@ -490,7 +489,7 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
         },
       );
       if (snapshotTrades.contains(no)) _unknownOrderResponse();
-      return _decisionTradeNo(no) ?? _unknownOrderResponse();
+      return validatedOrderTradeNo(no) ?? _unknownOrderResponse();
     });
     if (creation case XbSuccess<String>(:final data)) {
       session.knownCreation = (
@@ -503,7 +502,7 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
         when error is XbBusiness ||
             error is XbUnauthorized ||
             error is XbNetwork && error.kind == NetworkErrorKind.cancelled) {
-      session.createUnconfirmed = false;
+      session.creationPendingReview = null;
       if (!current()) return stopped;
       if (replaced) {
         return XbFailure(
@@ -525,7 +524,7 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
           created.complete &&
           created.planId == quote.planId &&
           created.period == period) {
-        session.createUnconfirmed = false;
+        session.creationPendingReview = null;
         session.knownCreation = null;
         return created.status == OrderStatus.pending
             ? XbSuccess(data)

@@ -23,6 +23,31 @@ void main() {
   tearDown(XboardConfig.resetForTest);
   for (final brand in ['brand_a', 'brand_b']) {
     for (final enabled in [true, false]) {
+      test('$brand enabled=$enabled fresh defaults and invalid port writes', () {
+        bind(brand, enabled);
+        // A persisted override bypasses build(). Guard the upstream default
+        // independently so a future direct/global default cannot slip through.
+        expect(const PatchClashConfig().mode, Mode.rule);
+        final c = ProviderContainer();
+        addTearDown(c.dispose);
+        final seen = <PatchClashConfig>[];
+        c.listen(
+          patchClashConfigProvider,
+          (_, next) => seen.add(next),
+          fireImmediately: true,
+        );
+        expect(seen.single.mode, Mode.rule);
+        const valid = PatchClashConfig(mode: Mode.global, mixedPort: 9867);
+        final notifier = c.read(patchClashConfigProvider.notifier);
+        notifier.value = valid;
+        notifier.update((s) => s.copyWith(mode: Mode.direct, mixedPort: 0));
+        expect(seen, [
+          const PatchClashConfig(),
+          valid,
+          valid.copyWith(mode: enabled ? Mode.rule : Mode.direct),
+        ]);
+      });
+
       test(
         '$brand enabled=$enabled initial/update/restore normalize before notification',
         () {

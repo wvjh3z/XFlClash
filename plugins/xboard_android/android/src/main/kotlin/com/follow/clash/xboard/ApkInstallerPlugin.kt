@@ -1,4 +1,4 @@
-package com.follow.clash.plugins
+package com.follow.clash.xboard
 
 import android.content.Context
 import android.content.Intent

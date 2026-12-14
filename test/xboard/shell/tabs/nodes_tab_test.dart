@@ -250,6 +250,20 @@ void main() {
     expect(find.text('刷新节点'), findsOneWidget);
   });
 
+  for (final (planId, total) in [(null, 100), (7, 0)]) {
+    testWidgets('无套餐不展示缓存节点 planId=$planId total=$total', (tester) async {
+      await pumpNodes(tester, auth: AuthState.authenticated, tab: _multiTab(), extraOverrides: [
+        userProfileProvider.overrideWith((_) async => XbDomainSubscription(
+          email: 'fixture@example.invalid', uuid: 'fixture',
+          planId: planId, totalBytes: total, usedBytes: 0,
+        )),
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.text('当前无可用线路', findRichText: true), findsOneWidget);
+      expect(find.text('🇯🇵 东京 IEPL 02', findRichText: true), findsNothing);
+    });
+  }
+
   testWidgets('已登录 + 无分组 → 空态引导续费（R4.6）', (tester) async {
     await pumpNodes(tester, auth: AuthState.authenticated, extraOverrides: [
       userProfileProvider.overrideWith((_) async => const XbDomainSubscription(

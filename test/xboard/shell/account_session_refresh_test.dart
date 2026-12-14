@@ -165,14 +165,16 @@ Future<void> _switchToB(
 }
 
 void main() {
-  for (final blocked in ['expired', 'exhausted']) {
+  for (final blocked in ['expired', 'exhausted', 'no-plan']) {
     for (final result in ['restored', 'still-blocked', 'failure', 'late-rejection', 'account', 'service', 'unmounted']) {
       testWidgets('manual ok with $blocked account evidence: $result', (tester) async {
         final account = _ProfileFixture();
         final healthy = account.data;
-        final denied = blocked == 'expired'
-            ? healthy.copyWith(expiredAt: DateTime(2000))
-            : healthy.copyWith(usedBytes: healthy.totalBytes);
+        final denied = switch (blocked) {
+          'expired' => healthy.copyWith(expiredAt: DateTime(2000)),
+          'no-plan' => healthy.copyWith(planId: null),
+          _ => healthy.copyWith(usedBytes: healthy.totalBytes),
+        };
         final pending = Completer<XbResult<XbDomainSubscription>>();
         final service = _MockService();
         final sync = _MockSync();

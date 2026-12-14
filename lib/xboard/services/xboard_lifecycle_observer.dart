@@ -4,7 +4,7 @@
 /// observer（多 observer broadcast 互不覆盖，DD-19）；日志加 `[XboardLifecycle]` 前缀区分来源。
 ///
 /// **ζ2 平台分级**（design 跨平台矩阵 § B）：
-/// - `paused`：移动端（Android）暂停心跳/QR/processing Timer（电池）；desktop 保持运行。
+/// - `paused`：移动端（Android）暂停心跳等计时器；订单页自行管理前后台查单。
 /// - `resumed`：各平台检查更新；Android/Windows 检查前台账号刷新；移动端重启 Timer；重选端点。
 ///
 /// **dispose 顺序**（DD-19）：removeObserver → cancel 订阅 → cancel timer → race dispose
@@ -33,7 +33,7 @@ class XboardLifecycleObserver with WidgetsBindingObserver {
 
   final EndpointRaceController _race;
 
-  /// 移动端 paused 时暂停 Timer（心跳/QR/processing）的回调（W6 接入具体 timer）。
+  /// 移动端 paused 时暂停计时器的回调。
   final VoidCallback? onPauseTimers;
 
   /// 移动端 resumed 时重启 Timer 的回调。

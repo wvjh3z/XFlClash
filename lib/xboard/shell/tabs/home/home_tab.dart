@@ -12,7 +12,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
-import '../../../providers/subscription_sync_status.dart';
 import '../../../providers/subscription_expiry.dart';
 import '../../../providers/user_profile_provider.dart';
 import '../../../providers/notice_provider.dart';
@@ -49,25 +48,7 @@ final _homeSubscriptionProvider = Provider.autoDispose((ref) {
       !ref.watch(bootstrapReadyProvider)) {
     return (deadline: null, denial: null);
   }
-  final revision = ref.read(authStateProvider.notifier).sessionRevision;
-  final status = ref.watch(subscriptionSyncStatusProvider);
-  final outcome = status?.revision == revision ? status?.outcome : null;
-  final profile = ref.watch(userProfileProvider);
-  ref.watch(nodeProfileHoldProvider);
-  final sub = ref.read(nodeProfileHoldProvider.notifier).forRevision(revision) ??
-      profile.asData?.value;
-  final denial = switch (outcome) {
-    XbSyncOutcome.authExpired ||
-    XbSyncOutcome.subscriptionExpired ||
-    XbSyncOutcome.noSubscription ||
-    XbSyncOutcome.trafficExhausted => outcome,
-    _ when sub != null && sub.planId == null && sub.totalBytes == 0 =>
-      XbSyncOutcome.noSubscription,
-    _ when sub != null && !sub.hasNoPlan && sub.totalBytes > 0 &&
-        sub.usedBytes >= sub.totalBytes => XbSyncOutcome.trafficExhausted,
-    _ => null,
-  };
-  return (deadline: sub?.expiredAt, denial: denial);
+  return ref.watch(nodeSubscriptionProvider);
 });
 
 /// 首页 Tab。
@@ -222,6 +203,13 @@ class _HomeTabState extends ConsumerState<HomeTab> {
     onTapRenew: widget.onTapRenew,
   );
 
+  String? _connectedWarning({required bool desktop}) => switch (ref.watch(_homeSubscriptionProvider).denial) {
+    XbSyncOutcome.trafficExhausted => desktop ? '流量已用尽，连接尚未断开' : '流量已用尽',
+    XbSyncOutcome.authExpired => '登录已过期',
+    XbSyncOutcome.noSubscription => '暂无可用套餐',
+    _ => null,
+  };
+
   Widget _lineCard(bool expired, bool blocked, {bool embedded = false}) {
     final denial = ref.watch(_homeSubscriptionProvider).denial;
     final outerTap = embedded && blocked && widget.onTapToNodes != null;
@@ -296,6 +284,7 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                   showLock: isGuest && !preparing,
                   guest: isGuest,
                   expired: expired,
+                  connectedWarning: _connectedWarning(desktop: false),
                   blockedWithoutNodes: blocked,
                   onBlocked: _checkConnectBlock,
                 ),
@@ -376,6 +365,7 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                                         showLock: isGuest && !preparing,
                                         guest: isGuest,
                                         expired: expired,
+                                        connectedWarning: _connectedWarning(desktop: true),
                                         blockedWithoutNodes: blocked,
                                         statusBelow: true,
                                         onBlocked: _checkConnectBlock,

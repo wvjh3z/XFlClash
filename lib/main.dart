@@ -7,10 +7,11 @@ import 'package:fl_clash/xboard/xboard_module.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart' show subscriptionFirstFrameProvider;
 import 'package:fl_clash/xboard/widgets/xb_startup_screen.dart';
 import 'package:fl_clash/providers/config.dart' show appSettingProvider;
+import 'package:fl_clash/xboard/storage/committed_preferences_store.dart';
 import 'package:fl_clash/xboard/storage/legacy_brand_migration.dart';
 import 'package:fl_clash/pages/error.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter/services.dart';
+import 'package:xboard_desktop/xboard_desktop.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:rust_api/rust_api.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
@@ -20,7 +21,6 @@ import 'application.dart';
 import 'bootstrap.dart';
 import 'common/app_data.dart';
 import 'common/common.dart';
-import 'common/preferences_store.dart';
 import 'common/window.dart';
 
 void main() => startClient(initializeRust: RustLib.init);
@@ -87,9 +87,9 @@ void startClient({required Future<void> Function() initializeRust}) {
             });
           }
         }
-        if (system.isDesktop && !await singleInstanceLock.acquire()) exit(0);
+        if (system.isDesktop && !await xbDataDirectoryLock.acquire()) exit(0);
         if (Platform.isWindows || Platform.isLinux) {
-          SharedPreferencesStorePlatform.instance = AtomicFilePreferencesStore(
+          SharedPreferencesStorePlatform.instance = CommittedPreferencesStore(
             appPath.sharedPreferencesPath,
           );
         }
@@ -137,7 +137,7 @@ void startClient({required Future<void> Function() initializeRust}) {
         XboardModule.captureStartupFailure('main initialization', e, s);
         runApp(initFailureApp(e, s));
         if (branded && system.isDesktop && !rustAvailable) {
-          unawaited(_showStartupWindow());
+          unawaited(XboardDesktop.showStartupWindow());
         } else if (!branded || prepared?.read(appSettingProvider).silentLaunch != true) {
           unawaited(window?.showInitFailure(onExit: _exitAfterInitFailure));
         }
@@ -167,17 +167,6 @@ Future<void> _exitAfterInitFailure() async {
   window?.forceExit();
 }
 
-Future<bool> _showStartupWindow({bool activate = false}) async {
-  try {
-    return await const MethodChannel('xboard/startup-window')
-        .invokeMethod<bool>('show', activate) ?? false;
-  } on MissingPluginException {
-    return false;
-  } on PlatformException {
-    return false;
-  }
-}
-
 Future<bool> _revealSlowStartup(bool Function() stillWaiting, Future<void> Function() bindWindow, bool Function() rustAvailable, {bool activate = false}) async {
   if (window == null || !stillWaiting()) return true;
   try {
@@ -187,7 +176,7 @@ Future<bool> _revealSlowStartup(bool Function() stillWaiting, Future<void> Funct
     await binding.timeout(probeBudget, onTimeout: () {});
     if (!stillWaiting()) return true;
     if (!rustAvailable()) {
-      if (!await _showStartupWindow(activate: activate)) return false;
+      if (!await XboardDesktop.showStartupWindow(activate: activate)) return false;
       // The Windows host is visible now, but Rust's first bind still hides
       // its HWND. Recheck after that same bind, without starting another one.
       await binding;
@@ -198,7 +187,7 @@ Future<bool> _revealSlowStartup(bool Function() stillWaiting, Future<void> Funct
     await window?.show();
     return !stillWaiting() || await desktopWindow.isVisible().timeout(probeBudget, onTimeout: () => false);
   } catch (error) {
-    if (stillWaiting() && !rustAvailable()) return _showStartupWindow(activate: activate);
+    if (stillWaiting() && !rustAvailable()) return XboardDesktop.showStartupWindow(activate: activate);
     commonPrint.log('Startup window not ready: ${error.runtimeType}', logLevel: LogLevel.debug);
     return !stillWaiting();
   }

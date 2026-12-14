@@ -18,6 +18,7 @@ import sentry_flutter
 import shared_preferences_foundation
 import sqflite_darwin
 import url_launcher_macos
+import xboard_desktop
 
 func RegisterGeneratedPlugins(registry: FlutterPluginRegistry) {
   ConnectivityPlusPlugin.register(with: registry.registrar(forPlugin: "ConnectivityPlusPlugin"))
@@ -33,4 +34,5 @@ func RegisterGeneratedPlugins(registry: FlutterPluginRegistry) {
   SharedPreferencesPlugin.register(with: registry.registrar(forPlugin: "SharedPreferencesPlugin"))
   SqflitePlugin.register(with: registry.registrar(forPlugin: "SqflitePlugin"))
   UrlLauncherPlugin.register(with: registry.registrar(forPlugin: "UrlLauncherPlugin"))
+  XboardDesktopPlugin.register(with: registry.registrar(forPlugin: "XboardDesktopPlugin"))
 }

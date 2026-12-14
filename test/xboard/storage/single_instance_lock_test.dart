@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:fl_clash/common/lock.dart';
+import 'package:fl_clash/xboard/storage/data_directory_lock.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/dart_executable.dart';
@@ -81,7 +81,7 @@ void main() {
     'missing directory propagates I/O error and permits a later attempt',
     () async {
       final file = File('${temp.path}/missing/lock');
-      final lock = SingleInstanceLock(lockFilePath: () async => file.path);
+      final lock = DataDirectoryLock(lockFilePath: () async => file.path);
       await expectLater(lock.acquire(), throwsA(isA<FileSystemException>()));
       await file.parent.create();
       expect(await lock.acquire(), isTrue);
@@ -90,11 +90,38 @@ void main() {
     },
   );
 
-  test('path provider failure is not treated as another instance', () async {
-    final lock = SingleInstanceLock(
-      lockFilePath: () async => throw StateError('path'),
+  test('repeated acquisition and release preserve the lock file', () async {
+    final file = File('${temp.path}/FlClash.lock');
+    var resolutions = 0;
+    final lock = DataDirectoryLock(
+      lockFilePath: () async {
+        resolutions++;
+        return file.path;
+      },
     );
-    await expectLater(lock.acquire(), throwsStateError);
+    addTearDown(lock.release);
+    expect(await file.exists(), isFalse);
+    expect(await lock.acquire(), isTrue);
+    expect(await lock.acquire(), isTrue);
+    expect(resolutions, 1);
+    expect(await file.exists(), isTrue);
+    await lock.release();
+    expect(await file.exists(), isTrue);
+  });
+
+  test('a directory at the lock path reports an I/O error', () async {
+    final lock = DataDirectoryLock(lockFilePath: () async => temp.path);
+    await expectLater(lock.acquire(), throwsA(isA<FileSystemException>()));
+  });
+
+  test('path provider failures are not treated as another instance', () async {
+    for (final error in [
+      StateError('path'),
+      const FileSystemException('no data directory'),
+    ]) {
+      final lock = DataDirectoryLock(lockFilePath: () async => throw error);
+      await expectLater(lock.acquire(), throwsA(same(error)));
+    }
   });
 
   test(
@@ -102,11 +129,12 @@ void main() {
     () {
       final main = File('lib/main.dart').readAsStringSync();
       expect(main, isNot(contains('runWebViewTitleBarWidget')));
-      final gate = main.indexOf('!await singleInstanceLock.acquire()');
+      final gate = main.indexOf('!await xbDataDirectoryLock.acquire()');
       expect(gate, greaterThan(0));
       for (final initialization in [
         'await XboardModule.initializeMonitoringEarly',
-        'AtomicFilePreferencesStore(',
+        'CommittedPreferencesStore(',
+        'await migrateOwnedDesktopPreference()',
         'await rustReady;',
         'await bootstrap.init(version)',
       ]) {
@@ -114,11 +142,21 @@ void main() {
       }
       expect(
         main,
-        contains('system.isDesktop && !await singleInstanceLock.acquire()'),
+        contains('system.isDesktop && !await xbDataDirectoryLock.acquire()'),
       );
+      final bootstrap = File('lib/bootstrap.dart').readAsStringSync();
+      expect(
+        bootstrap,
+        contains('final xbDataDirectoryLock = DataDirectoryLock('),
+      );
+      expect(bootstrap, contains('await xbDataDirectoryLock.acquire()'));
       expect(
         File('lib/common/window.dart').readAsStringSync(),
-        isNot(contains('singleInstanceLock.acquire')),
+        isNot(
+          contains(
+            RegExp(r'(singleInstanceLock|xbDataDirectoryLock)\.acquire'),
+          ),
+        ),
       );
       expect(
         File('lib/database/database.dart').readAsStringSync(),

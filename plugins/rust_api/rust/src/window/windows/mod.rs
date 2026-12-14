@@ -473,27 +473,6 @@ pub fn focus() -> Result<(), String> {
     })
 }
 
-pub fn focus_borrowed(handle: usize) -> Result<(), String> {
-    on_main(move |_| focus_live_window(handle))
-}
-
-fn focus_live_window(handle: usize) -> Result<(), String> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, SW_RESTORE};
-
-    unsafe {
-        let hwnd = handle as HWND;
-        let mut owner = 0;
-        if hwnd.is_null() || IsWindow(hwnd) == 0
-            || GetWindowThreadProcessId(hwnd, &mut owner) == 0 || owner != std::process::id()
-        {
-            return Err("Borrowed window is no longer available".into());
-        }
-        ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
-        SetForegroundWindow(hwnd);
-        Ok(())
-    }
-}
-
 fn post_command(hwnd: HWND, command: u32) {
     unsafe { PostMessageW(hwnd, WM_SYSCOMMAND, command as WPARAM, 0) };
 }
@@ -815,29 +794,4 @@ pub fn start_dragging() -> Result<(), String> {
         }
         Ok(())
     })
-}
-
-#[cfg(test)]
-mod borrowed_window_tests {
-    use super::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GetDesktopWindow, WS_OVERLAPPEDWINDOW,
-    };
-
-    #[test]
-    #[ignore = "needs an interactive Windows desktop"]
-    fn live_and_destroyed_handles() {
-        let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
-        unsafe {
-            assert!(focus_live_window(0).is_err());
-            assert!(focus_live_window(1).is_err());
-            assert!(focus_live_window(GetDesktopWindow() as usize).is_err());
-            let hwnd = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_OVERLAPPEDWINDOW,
-                0, 0, 80, 80, null_mut(), null_mut(), null_mut(), null_mut());
-            assert!(!hwnd.is_null());
-            assert!(focus_live_window(hwnd as usize).is_ok());
-            DestroyWindow(hwnd);
-            assert!(focus_live_window(hwnd as usize).is_err());
-        }
-    }
 }

@@ -58,10 +58,14 @@ class _InviteBody extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final async = ref.watch(inviteInfoProvider);
+    // Keep the balance snapshot during refresh, but never offer an old code
+    // for copying while its current status is unknown.
+    final code = async.isLoading || async.hasError ? null : async.asData?.value.code;
     return CommissionReadView<XbInviteInfo>(
       key: ValueKey(ref.watch(commissionReadOwnerProvider)),
       data: async, errorText: '加载邀请信息失败', skeleton: XbSkeletonKind.invite,
-      content: _content,
+      refreshOnResume: code != null,
+      content: (context, info) => _content(context, info, code),
       onPull: () {
         if (!ref.read(shareLinkProvider).isLoading) ref.invalidate(shareLinkProvider);
         if (!ref.read(commissionRecordsProvider).isLoading) ref.invalidate(commissionRecordsProvider);
@@ -76,7 +80,7 @@ class _InviteBody extends ConsumerWidget {
     );
   }
 
-  Widget _content(BuildContext context, XbInviteInfo info) {
+  Widget _content(BuildContext context, XbInviteInfo info, String? code) {
     return LayoutBuilder(
       builder: (context, c) {
         // 桌面双栏（原型屏29）：左=余额卡+统计+确认中提示+返佣记录入口；右=分享链接+邀请码+返佣流程。
@@ -107,9 +111,9 @@ class _InviteBody extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _ShareLinksSection(code: info.code),
+                      _ShareLinksSection(code: code),
                       const SizedBox(height: 4),
-                      _InviteCodeCard(code: info.code),
+                      _InviteCodeCard(code: code),
                       const SizedBox(height: 4),
                       _FlowSection(rate: info.commissionRate),
                     ],
@@ -128,9 +132,9 @@ class _InviteBody extends ConsumerWidget {
             _StatsGrid(info: info),
             const _PendingTip(),
             const SizedBox(height: 4),
-            _ShareLinksSection(code: info.code),
+            _ShareLinksSection(code: code),
             const SizedBox(height: 4),
-            _InviteCodeCard(code: info.code),
+            _InviteCodeCard(code: code),
             const SizedBox(height: 4),
             _FlowSection(rate: info.commissionRate),
             const SizedBox(height: 14),
@@ -702,6 +706,8 @@ class _InviteCodeCard extends ConsumerWidget {
     final brand = Theme.of(context).colorScheme.primary;
     final code = this.code?.trim() ?? '';
     final hasCode = code.isNotEmpty;
+    final info = ref.watch(inviteInfoProvider);
+    final queryOnly = hasCode || info.hasError;
     return XbCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -803,18 +809,18 @@ class _InviteCodeCard extends ConsumerWidget {
                 ),
               ),
               const SizedBox(height: 11),
-              if (!hasCode)
-                TextButton(
-                  onPressed: ref.watch(inviteInfoProvider).isLoading ? null : () {
-                    final session = ref.read(commissionSessionProvider);
-                    if (session.busy || ref.read(inviteInfoProvider).isLoading) return;
-                    session.allowCodeGeneration = !session.codeUnconfirmed;
-                    ref.invalidate(inviteInfoProvider);
-                  },
-                  child: Text(ref.watch(inviteInfoProvider).isLoading ? '正在获取邀请码…'
-                      : ref.watch(commissionSessionProvider).codeUnconfirmed
-                      ? '生成结果未确认，查询邀请码' : '重新获取邀请码'),
-                ),
+              TextButton(
+                onPressed: info.isLoading ? null : () {
+                  final session = ref.read(commissionSessionProvider);
+                  if (session.busy || ref.read(inviteInfoProvider).isLoading) return;
+                  session.allowCodeGeneration = !queryOnly && !session.codeUnconfirmed;
+                  ref.invalidate(inviteInfoProvider);
+                },
+                child: Text(info.isLoading ? '正在获取邀请码…'
+                    : queryOnly ? '刷新邀请码'
+                    : ref.watch(commissionSessionProvider).codeUnconfirmed
+                    ? '生成结果未确认，查询邀请码' : '重新获取邀请码'),
+              ),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -826,7 +832,7 @@ class _InviteCodeCard extends ConsumerWidget {
                   const SizedBox(width: 5),
                   Expanded(
                     child: Text(
-                      hasCode ? '该邀请码可以无限次使用' : '请在取得有效邀请码后再分享。',
+                      hasCode ? '邀请码可能仅限使用一次，再次分享前请刷新。' : '请在取得有效邀请码后再分享。',
                       style: TextStyle(
                         fontSize: 11.5,
                         height: 1.6,

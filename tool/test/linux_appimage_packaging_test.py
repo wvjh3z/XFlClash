@@ -23,6 +23,7 @@ import unittest
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from distributor_graph import resolved_packages
+from verify_linux_packages import APPIMAGE_APPRUN, verify_appimage_desktop
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -327,7 +328,7 @@ def elf_header(machine=62, *, endian="<", elf_class=2):
 
 
 FAKE_TOOL = r'''#!{python}
-import base64, json, os, pathlib, struct, subprocess, sys
+import base64, json, os, pathlib, shutil, struct, subprocess, sys
 request = json.loads(pathlib.Path(os.environ['XFL_FAKE_REQUEST']).read_text())
 tool = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
@@ -373,6 +374,8 @@ elif tool == 'appimagetool':
         print('real appimagetool failure', file=sys.stderr)
         sys.exit(8)
     libraries = pathlib.Path(args[0]) / 'usr/lib'
+    if request.get('snapshot'):
+        shutil.copytree(args[0], request['snapshot'], symlinks=True)
     pathlib.Path(args[1]).write_text(json.dumps({{
         'ARCH': os.environ.get('ARCH'),
         'app_run': (pathlib.Path(args[0]) / 'AppRun').read_text(encoding='utf-8'),
@@ -380,6 +383,7 @@ elif tool == 'appimagetool':
         'executor_parent': os.readlink('/proc/' + str(os.getppid()) + '/exe'),
         'executor_parent_comm': pathlib.Path('/proc/' + str(os.getppid()) + '/comm').read_text().strip(),
         'executor_parent_argv': pathlib.Path('/proc/' + str(os.getppid()) + '/cmdline').read_bytes().decode().strip('\0').split('\0'),
+        'shell_executable_marker': os.environ.get('_'),
         'libraries': {{p.name: base64.b64encode(p.read_bytes()).decode() for p in libraries.iterdir()}},
     }}))
 elif tool == 'flutter':
@@ -441,6 +445,10 @@ class LinuxAppImageMakerTest(unittest.TestCase):
         (self.work / "icon.png").write_text("icon fixture")
         (self.work / "pubspec.yaml").write_text("name: fixture\nversion: 1.0.0+1\n")
         (self.work / "linux/packaging/appimage").mkdir(parents=True)
+        shutil.copyfile(REPO / 'linux/CMakeLists.txt', self.work / 'linux/CMakeLists.txt')
+        runner = self.work / 'bundle/FlClash'
+        runner.write_text('#!/bin/sh\nexit 0\n')
+        runner.chmod(0o755)
         self.bin = self.work / "bin"
         self.bin.mkdir()
         script = FAKE_TOOL.format(python=sys.executable, cp=repr(shutil.which("cp")))
@@ -460,11 +468,14 @@ class LinuxAppImageMakerTest(unittest.TestCase):
         process_umask = request.pop("umask", -1)
         request["dependencies"] = dependencies or {}
         config = {"display_name": "Fixture", "icon": "icon.png", "include": list((include or {}).keys())}
+        if 'actions' in request:
+            config['actions'] = request['actions']
         (self.work / "linux/packaging/appimage/make_config.yaml").write_text(json.dumps(config))
         request["locations"] = include or {}
         request_file = self.work / "request.json"
         request_file.write_text(json.dumps(request))
-        env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"], XFL_FAKE_REQUEST=str(request_file))
+        env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
+                   XFL_FAKE_REQUEST=str(request_file), _='fixture-before-shell')
         process = subprocess.run([self.dart, "--packages=" + str(self.config), str(self.fixture), str(request_file)], cwd=self.work, env=env, umask=process_umask, capture_output=True, text=True, timeout=60)
         results = [line.removeprefix("XFL_RESULT:") for line in process.stdout.splitlines() if line.startswith("XFL_RESULT:")]
         self.assertEqual(len(results), 1, process.stdout + process.stderr)
@@ -474,26 +485,38 @@ class LinuxAppImageMakerTest(unittest.TestCase):
         return self.last_result
 
     def test_generated_apprun_marks_both_brands_and_preserves_host_environment(self):
+        runner = self.work / 'bundle/FlClash'
+        runner.write_text(
+            '#!' + sys.executable + '\nimport os,sys,json\n'
+            'with open(os.environ["CAPTURE"],"w") as f:\n'
+            '    json.dump({"env":dict(os.environ),"args":sys.argv[1:],"cwd":os.getcwd()},f)\n',
+            encoding='utf-8')
+        (self.work/'pubspec.yaml').write_text('name: fl_clash\nversion: 0.9.5+1\n')
         for brand in ('omofly', 'daishu'):
             with self.subTest(brand=brand):
-                (self.work/'pubspec.yaml').write_text(f'name: {brand}\nversion: 1.0.0+1\n',encoding='utf-8')
-                (self.work/'distribute_options.yaml').write_text('app_name: '+brand+'\n',encoding='utf-8')
-                for artifact in (self.work/'dist').glob('*.AppImage'):artifact.unlink()
-                self.assertTrue(self.run_maker()['ok'])
-                # Preserve the actual emitted AppRun before the maker cleans staging.
+                (self.work/'distribute_options.yaml').write_text(
+                    f'app_name: {brand}\nlinux_package_version: 0.0.1+30\n')
                 root = self.work/(brand+" 中文 ' 空格.AppDir")
-                (root/'usr/lib').mkdir(parents=True)
-                script=root/'AppRun';script.write_text(self.artifact()['app_run'],encoding='utf-8');script.chmod(0o755)
+                result = self.run_maker(distributor=True, snapshot=str(root), actions=[
+                    {'name': 'Open', 'label': 'open', 'arguments': ['--open']}])
+                self.assertTrue(result['ok'], result)
+                self.assertFalse((root/brand).exists())
+                script = root/'AppRun'
+                self.assertEqual(script.read_bytes(), APPIMAGE_APPRUN)
+                desktop = (root/(brand+'.desktop')).read_bytes()
+                verify_appimage_desktop(desktop, brand)
+                self.assertIn(b'Exec=AppRun --open %u', desktop)
                 output = self.work/(brand+'-env.json')
-                exe = root/brand
-                exe.write_text('#!'+sys.executable+'\nimport os,sys,json\nwith open(os.environ["CAPTURE"],"w") as f: json.dump({"env":dict(os.environ),"args":sys.argv[1:],"cwd":os.getcwd()},f)\n',encoding='utf-8')
-                exe.chmod(0o755)
+                exe = root/'FlClash'
+                self.assertEqual(exe.read_bytes(), runner.read_bytes())
                 env = {'PATH':os.defpath,'HOME':str(self.work),'CAPTURE':str(output),
                        'LD_LIBRARY_PATH':'relative-host-lib','LANG':'C.UTF-8'}
                 arguments = ['argument with space', "literal'quote", '$not_a_command']
                 result = subprocess.run([str(root/'AppRun'),*arguments],cwd=self.work,env=env,capture_output=True,text=True,encoding='utf-8',timeout=30)
                 self.assertEqual(result.returncode,0,result.stderr)
                 value=json.loads(output.read_text());child=value['env']
+                self.assertEqual(value['cwd'],str(root.resolve()))
+                self.assertEqual(child['XBOARD_APPIMAGE_ENV_SAVED'],'1')
                 self.assertEqual(child['XBOARD_APPIMAGE_ROOT'],str(root.resolve()))
                 self.assertEqual(child['XBOARD_APPIMAGE_EXECUTABLE'],str(exe.resolve()))
                 self.assertEqual(child['APPDIR'],str(root.resolve()))
@@ -507,14 +530,36 @@ class LinuxAppImageMakerTest(unittest.TestCase):
                 self.assertEqual(via_link.returncode,0,via_link.stderr)
                 self.assertEqual(json.loads(output.read_text())['env']['APPDIR'],str(root.resolve()))
 
-                # Negative control: the exact old launcher lacks markers and drops arguments.
-                legacy=root/'OldAppRun';legacy.write_text('#!/bin/bash\ncd "$(dirname "$0")"\nexport LD_LIBRARY_PATH=usr/lib\nexec ./'+brand+'\n',encoding='utf-8')
+                # Restore only the old package-name target in the emitted launcher.
+                output.unlink()
+                legacy=root/'OldAppRun'
+                legacy.write_text(script.read_text().replace("'FlClash'", f"'{brand}'"))
                 result=subprocess.run(['/bin/bash',str(legacy),*arguments],cwd=self.work,env=env,capture_output=True,text=True,encoding='utf-8',timeout=30)
-                self.assertEqual(result.returncode,0,result.stderr)
-                legacy_value=json.loads(output.read_text())
-                self.assertNotIn('APPDIR',legacy_value['env'])
-                self.assertNotIn('XBOARD_APPIMAGE_ROOT',legacy_value['env'])
-                self.assertEqual(legacy_value['args'],[])
+                self.assertEqual(result.returncode,127,result.stderr)
+                self.assertFalse(output.exists())
+
+    def test_missing_linked_or_nonexecutable_runner_cannot_use_package_alias(self):
+        runner = self.work/'bundle/FlClash'
+        for brand in ('omofly', 'daishu'):
+            (self.work/'distribute_options.yaml').write_text(f'app_name: {brand}\n')
+            alias = self.work/'bundle'/brand
+            alias.write_text('#!/bin/sh\nexit 0\n')
+            alias.chmod(0o755)
+            for case in ('missing', 'linked', 'nonexecutable', 'wrong_cmake'):
+                with self.subTest(brand=brand, case=case):
+                    runner.unlink(missing_ok=True)
+                    if case == 'linked':
+                        runner.symlink_to(brand)
+                    if case in ('nonexecutable', 'wrong_cmake'):
+                        runner.write_text('#!/bin/sh\nexit 0\n')
+                        runner.chmod(0o644 if case == 'nonexecutable' else 0o755)
+                    if case == 'wrong_cmake':
+                        (self.work/'linux/CMakeLists.txt').write_text(f'set(BINARY_NAME "{brand}")\n')
+                    result = self.run_maker()
+                    self.assertFalse(result['ok'], result)
+                    self.assertIn('Invalid AppImage runner', result['error'])
+                    self.assertFalse(any(tool == 'appimagetool' for tool, _ in self.commands))
+            shutil.copyfile(REPO/'linux/CMakeLists.txt', self.work/'linux/CMakeLists.txt')
 
     def real_ldd_bundle(self):
         """Compile only a tiny public shared object, never the client."""
@@ -724,11 +769,18 @@ class LinuxAppImageMakerTest(unittest.TestCase):
         self.assertEqual(len(audit["elf_files"]), 3)
         self.assertTrue(all(entry["class"] == 2 and entry["endianness"] == 1 and entry["machine"] == 62 for entry in audit["elf_files"]))
         self.assertNotIn(str(self.work), audit_path.read_text())
-        self.assertTrue(is_shell_parent(artifact['executor_parent'],
-                        artifact['executor_parent_comm'], artifact['executor_parent_argv']), artifact)
+        if not is_shell_parent(artifact['executor_parent'],
+                               artifact['executor_parent_comm'], artifact['executor_parent_argv']):
+            # Bash can exec the last command of `sh -c` in place. In this case
+            # its parent is the Dart VM, but Bash still sets _ to the resolved
+            # command path. A direct Process.start must fail this check.
+            self.assertEqual(Path('/bin/sh').resolve().name, 'bash')
+            self.assertIn(Path(artifact['executor_parent']).name, ('dart', 'dartvm'))
+            self.assertEqual(artifact['shell_executable_marker'], str(self.bin / 'appimagetool'))
         executor = (self.tools / "packages/flutter_distributor/lib/src/utils/default_shell_executor.dart").read_text()
         production_class = executor[executor.index("class DefaultShellExecutor extends ShellExecutor {"):]
         self.assertIn(production_class, self.fixture.read_text())
+        self.assertIn("runInShell: true", production_class)
         self.assertIn("ShellExecutor.global = DefaultShellExecutor();", self.fixture.read_text())
 
     def test_mixed_bundle_and_copied_dependency_are_rejected(self):

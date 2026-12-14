@@ -4,6 +4,8 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
+import re
 import sys
 import tarfile
 import tempfile
@@ -23,6 +25,52 @@ def context(platform='windows', arch='amd64', **updates):
             'build_tag':'202610182200','package_prefix':'omo','package_app_name':'OmoFly','targets':targets[platform]}
     result.update(updates)
     return result
+
+
+class MacRunnerConfigTests(unittest.TestCase):
+    macos = Path(__file__).resolve().parents[2] / 'macos'
+
+    def test_direct_build_selects_one_host_slice_with_native_fallback(self):
+        config = (self.macos / 'Runner/Configs/Release.xcconfig').read_text(encoding='utf-8')
+        settings = re.findall(r'(?m)^[ \t]*(\w+)[ \t]*=[ \t]*(.*)$', config)
+        self.assertCountEqual(
+            [(key, value) for key, value in settings if key == 'ARCHS' or key.startswith('FLCLASH_HOST_ARCH_')],
+            [('FLCLASH_HOST_ARCH_arm64e', 'arm64'),
+             ('FLCLASH_HOST_ARCH_arm64', 'arm64'),
+             ('FLCLASH_HOST_ARCH_x86_64', 'x86_64'),
+             ('ARCHS', '$(FLCLASH_HOST_ARCH_$(NATIVE_ARCH_ACTUAL):default=$(NATIVE_ARCH))')])
+        self.assertEqual(dict(settings)['GCC_GENERATE_DEBUGGING_SYMBOLS'], 'YES')
+
+    def test_release_and_profile_share_symbols_but_not_jit_permission(self):
+        project = (self.macos / 'Runner.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+
+        def configuration(owner, mode, filename):
+            # Follow the configuration list, not similarly named RunnerTests or Flutter Assemble blocks.
+            marker = f'Build configuration list for {owner} "Runner" */ = {{'
+            entries = project.split(marker, 1)[1].split(');', 1)[0]
+            identifier, = re.findall(rf'(\w+) /\* {mode} \*/', entries)
+            block = project.split(f'{identifier} /* {mode} */ = {{', 1)[1].split('\n\t\t};', 1)[0]
+            self.assertIn(f'name = {mode};', block)
+            reference, = re.findall(r'baseConfigurationReference = (\w+)', block)
+            self.assertRegex(project, rf'{reference} /\* .*? \*/ = \{{isa = PBXFileReference; .*?path = {re.escape(filename)};')
+            return block
+
+        app_info = (self.macos / 'Runner/Configs/AppInfo.xcconfig').read_text(encoding='utf-8')
+        for mode, plist in [('Release', 'Release'), ('Profile', 'DebugProfile')]:
+            with self.subTest(mode=mode):
+                base = configuration('PBXProject', mode, 'Release.xcconfig')
+                target = configuration('PBXNativeTarget', mode, 'AppInfo.xcconfig')
+                self.assertIn('DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";', base)
+                self.assertIn('COPY_PHASE_STRIP = NO;', base)
+                self.assertNotRegex(base, r'\b(ARCHS|GCC_GENERATE_DEBUGGING_SYMBOLS)\s*=')
+                self.assertNotRegex(target + app_info,
+                                    r'\b(ARCHS|GCC_GENERATE_DEBUGGING_SYMBOLS|DEBUG_INFORMATION_FORMAT|COPY_PHASE_STRIP)\s*=')
+                path = f'Runner/{plist}.entitlements'
+                self.assertIn(f'CODE_SIGN_ENTITLEMENTS = {path};', target)
+                permissions = plistlib.loads((self.macos / path).read_bytes())
+                self.assertEqual(permissions.get('com.apple.security.cs.allow-jit', False), mode == 'Profile')
+                self.assertTrue(permissions['com.apple.security.files.user-selected.read-write'])
+                self.assertTrue(permissions['com.apple.security.personal-information.location'])
 
 
 class PipelineTests(unittest.TestCase):

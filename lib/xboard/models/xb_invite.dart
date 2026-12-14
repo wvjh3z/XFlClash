@@ -2,7 +2,7 @@
 ///
 /// **零 SDK 类型穿透**（conventions §2.1 / Property 2）：UI / Provider 只见这些客户端类型，
 /// 反腐层 `XboardServiceImpl` 负责把 SDK `InviteInfoModel` / `UserModel` / `CommissionDetailModel` /
-/// `ShareLinkModel` 映射成本文件类型（cents → yuan 在反腐层换算）。
+/// `ShareLinkModel` 映射成本文件类型（返佣流水保留整数分）。
 ///
 /// 手写不可变类（无 freezed / 无 codegen）：类型简单、无 copyWith / json 需求，避免 build_runner 依赖。
 library;
@@ -44,22 +44,22 @@ class XbInviteInfo {
   bool get hasCode => code != null && code!.isNotEmpty;
 }
 
-/// 单条返佣记录（数据源：SDK `invite.getCommissionDetails()`；只含已发放成功的流水）。
+/// 单条返佣记录（数据源：`invite/details`；只含已发放成功的流水）。
 ///
 /// ⚠️ 后端 `invite/details` 只返回已发放佣金，无逐条状态、无被邀请人账号 —— 故纯流水。
 class XbCommissionRecord {
   /// 记录 ID。
   final int id;
 
-  /// 返佣金额（元；get_amount cents / 100）。
-  final double getAmountYuan;
+  /// 已发放的原始整数分，避免大额流水经浮点元换算后丢分。
+  final int amountCents;
 
   /// 产生时间。
   final DateTime createdAt;
 
   const XbCommissionRecord({
     required this.id,
-    required this.getAmountYuan,
+    required this.amountCents,
     required this.createdAt,
   });
 }

@@ -1,0 +1,22 @@
+name: xboard_desktop
+description: Desktop window operations for branded clients, independent of Rust initialization.
+version: 0.0.1
+publish_to: none
+
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+  flutter: '>=3.44.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      linux:
+        pluginClass: XboardDesktopPlugin
+      macos:
+        pluginClass: XboardDesktopPlugin
+      windows:
+        pluginClass: XboardDesktopPluginCApi

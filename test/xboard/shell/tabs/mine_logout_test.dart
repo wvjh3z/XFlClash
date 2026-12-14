@@ -14,13 +14,38 @@ import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/shell/tabs/mine/mine_tab.dart';
 import 'package:fl_clash/xboard/util/pii_mask.dart';
+import 'package:fl_clash/xboard/util/subscription_cache.dart';
 import 'package:fl_clash/xboard/widgets/xb_theme.dart' show XbTokens;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
 import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 class _Subscriptions extends Mock implements XboardSubscriptionService {}
+
+class _Sdk extends Mock implements sdk.XBoardSDK {}
+
+class _Invite extends Mock implements sdk.InviteApi {}
+
+class _CacheStore extends InMemorySharedPreferencesStore {
+  _CacheStore(this.cacheKey, this.failRemoval) : super.withData({cacheKey: 'cached'});
+
+  final String cacheKey;
+  final bool failRemoval;
+  int attempts = 0;
+
+  @override
+  Future<bool> remove(String key) async {
+    if (key == cacheKey) {
+      attempts++;
+      if (failRemoval) return false;
+    }
+    return super.remove(key);
+  }
+}
 
 const _warning = '请检查本机的连接、订阅配置及登录状态。';
 
@@ -70,6 +95,7 @@ Future<_Fixture> _pumpMine(
   bool failCleanup = false,
   bool nested = false,
   ThemeData? mineTheme,
+  sdk.XBoardSDK? sessionSdk,
 }) async {
   final f = _Fixture()
     ..delayed = delayed
@@ -97,7 +123,7 @@ Future<_Fixture> _pumpMine(
   );
   f.container = ProviderContainer(
     overrides: [
-      xboardServiceProvider.overrideWithValue(f.service),
+      if (sessionSdk == null) xboardServiceProvider.overrideWithValue(f.service),
       subscriptionServiceProvider.overrideWithValue(f.subscriptions),
       userProfileProvider.overrideWith(
         (ref) async => const XbDomainSubscription(
@@ -122,6 +148,9 @@ Future<_Fixture> _pumpMine(
       ),
     ],
   );
+  if (sessionSdk != null) {
+    f.container.read(xboardSdkProvider.notifier).set(sessionSdk);
+  }
   expect(await f.auth.completeAuthentication(token: 'fixture-token'), isTrue);
   addTearDown(() async {
     f.finishCleanup();
@@ -323,6 +352,49 @@ void main() {
     expect(find.text(_warning), findsOneWidget);
     await _expectGuestWithoutBlocker(tester, f);
   });
+
+  for (final failRemoval in [false, true]) {
+    testWidgets('logout warning follows subscription cache remove result: fail=$failRemoval', (tester) async {
+      final owner = userIdHashFromToken('fixture-token');
+      final key = SubscriptionCache.keyFor(owner);
+      final store = _CacheStore('flutter.$key', failRemoval);
+      final previous = SharedPreferencesStorePlatform.instance;
+      SharedPreferences.resetStatic();
+      SharedPreferencesStorePlatform.instance = store;
+      addTearDown(() {
+        SharedPreferences.resetStatic();
+        SharedPreferencesStorePlatform.instance = previous;
+      });
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.containsKey(key), isTrue);
+
+      final instance = _Sdk();
+      final invite = _Invite();
+      when(() => instance.authSession).thenReturn(
+        const sdk.AuthSessionSnapshot(revision: 1, state: sdk.AuthState.authenticated),
+      );
+      when(instance.getToken).thenAnswer((_) async => 'fixture-token');
+      when(() => instance.clearTokenIfSession(1)).thenAnswer((_) async => true);
+      when(() => instance.invite).thenReturn(invite);
+      when(invite.getInviteInfo).thenAnswer((_) async =>
+          const sdk.InviteInfoModel(codes: [], stat: [0, 0, 0, 0]));
+      final f = await _pumpMine(tester, delayed: false, sessionSdk: instance);
+      await _openConfirmation(tester);
+      await _confirm(tester);
+      await _pumpTransition(tester);
+
+      verify(() => instance.clearTokenIfSession(1)).called(1);
+      expect(f.cleanedOwners, [owner]);
+      expect(store.attempts, 1);
+      expect(prefs.containsKey(key), isFalse);
+      expect((await store.getAll()).containsKey(store.cacheKey), failRemoval);
+      expect(f.container.read(authStateProvider), AuthState.unauthenticated);
+      expect(find.text('未登录'), findsOneWidget);
+      expect(find.text(_warning), failRemoval ? findsOneWidget : findsNothing);
+      expect(f.root.currentState!.canPop(), isFalse);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   for (final relogin in [false, true]) {
     testWidgets('queued deletion fails after logout, relogin=$relogin', (

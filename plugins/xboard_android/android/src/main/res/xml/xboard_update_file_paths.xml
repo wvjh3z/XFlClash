@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <!-- Only update downloads: external cache and the internal-cache fallback. -->
+    <!-- Only the APK download directories, including the internal-cache fallback. -->
     <external-cache-path name="update" path="update/" />
     <cache-path name="internal_update" path="update/" />
 </paths>

@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:fl_clash/common/constant.dart';
-import 'package:fl_clash/common/preferences_store.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/xboard/config/xb_tls_defaults.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
@@ -10,6 +9,7 @@ import 'package:fl_clash/xboard/providers/sentry_reporting_preference_provider.d
 import 'package:fl_clash/xboard/sdk/secure_storage_token_storage.dart';
 import 'package:fl_clash/xboard/services/sentry_bootstrap.dart';
 import 'package:fl_clash/xboard/services/sentry_reporting_preference.dart';
+import 'package:fl_clash/xboard/storage/committed_preferences_store.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -30,7 +30,7 @@ void main() {
   void reopen() {
     SharedPreferences.resetStatic();
     SharedPreferencesStorePlatform.instance =
-        AtomicFilePreferencesStore(Future.value(path));
+        CommittedPreferencesStore(Future.value(path));
   }
 
   Future<Directory> blockWrites() async {

@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:fl_clash/common/preferences_store.dart';
 import 'package:fl_clash/xboard/storage/brand_paths.dart';
+import 'package:fl_clash/xboard/storage/committed_preferences_store.dart';
 import 'package:fl_clash/xboard/storage/legacy_brand_migration.dart';
 import 'package:fl_clash/xboard/widgets/xb_startup_screen.dart';
 import 'package:flutter/widgets.dart';
@@ -38,7 +38,7 @@ void main() {
     await t.runAsync(() async {
       path = Completer<String>();
       SharedPreferences.resetStatic();
-      SharedPreferencesStorePlatform.instance = AtomicFilePreferencesStore(path.future);
+      SharedPreferencesStorePlatform.instance = CommittedPreferencesStore(path.future);
       reading = migrateOwnedDesktopPreference(flavor: 'brand_b').then<void>((_) { finished = true; });
     });
     await t.pump(const Duration(seconds: 6));

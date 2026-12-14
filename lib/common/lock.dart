@@ -1,48 +1,48 @@
 import 'dart:io';
 
-/// Process-lifetime, non-blocking OS lock. The file must never be unlinked:
-/// replacing its inode would allow a second process to lock a different file.
+import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/enum/enum.dart';
+import 'package:flutter/foundation.dart';
+
+/// Keeps two processes off one data directory. Raising the running window is
+/// the platform's job: LaunchServices reopen, GApplication activation, or the
+/// rust_api hand-off in the Windows runner.
 class SingleInstanceLock {
-  SingleInstanceLock({required Future<String> Function() lockFilePath})
-    : _lockFilePath = lockFilePath;
-
-  final Future<String> Function() _lockFilePath;
+  static SingleInstanceLock? _instance;
   RandomAccessFile? _accessFile;
-  Future<bool>? _pending;
 
-  Future<bool> acquire() {
-    if (_accessFile != null) return Future.value(true);
-    return _pending ??= _acquire().whenComplete(() => _pending = null);
+  SingleInstanceLock._internal();
+
+  factory SingleInstanceLock() {
+    _instance ??= SingleInstanceLock._internal();
+    return _instance!;
   }
 
-  Future<bool> _acquire() async {
-    // Opening/path failures are real startup failures, not proof of a duplicate.
-    final file = await File(await _lockFilePath()).open(mode: FileMode.append);
+  @visibleForTesting
+  static Future<String> Function() resolvePath = () => appPath.lockFilePath;
+
+  Future<bool> acquire() async {
     try {
-      await file.lock(FileLock.exclusive);
-    } on FileSystemException catch (error) {
-      await file.close();
-      final code = error.osError?.errorCode;
-      // Windows ERROR_LOCK_VIOLATION; POSIX EAGAIN (or EACCES from fcntl).
-      final busyCode = Platform.isWindows ? 33 : (Platform.isMacOS ? 35 : 11);
-      final occupied = code == busyCode || (!Platform.isWindows && code == 13);
-      if (occupied) return false;
-      rethrow;
-    } catch (_) {
-      await file.close();
-      rethrow;
+      final lockFilePath = await resolvePath();
+      final lockFile = File(lockFilePath);
+      await lockFile.create();
+      _accessFile = await lockFile.open(mode: FileMode.write);
+      await _accessFile?.lock();
+      return true;
+    } catch (e) {
+      commonPrint.log(
+        'single instance lock acquire failed ${e.toString()}',
+        logLevel: LogLevel.warning,
+      );
+      return false;
     }
-    _accessFile = file;
-    return true;
   }
 
-  /// Only call after all work using the protected data has stopped.
-  /// Production keeps the handle until process exit; tests release explicitly.
+  @visibleForTesting
   Future<void> release() async {
-    await _pending;
-    final file = _accessFile;
-    if (file == null) return;
-    await file.close();
+    await _accessFile?.close();
     _accessFile = null;
   }
 }
+
+final singleInstanceLock = SingleInstanceLock();

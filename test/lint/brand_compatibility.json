@@ -153,7 +153,7 @@
     ],
     "lib/xboard/pages/xb_about_page.dart": [
       "version(Icons.desktop_windows, '客户端版本', xbDisplayVersionLabel()),",
-      "version(Icons.memory, '内核版本', result.data?.version ?? ''),",
+      "version(Icons.memory, '内核版本', baseVersion.requireValue),",
       "icon: Icons.check_circle_outline,",
       "XbCenterToast.show(context, mayRecover ? '网络暂不可用，恢复后将重试检查' : '检查失败，请稍后重试', icon: Icons.error_outline);",
       "icon: Icons.gavel,",
@@ -676,7 +676,7 @@
   "typography": {
     "lib/xboard/pages/commission_records_page.dart": [
       "final amount = TextStyle(color: t.onOk, fontWeight: FontWeight.w600);",
-      "Text('+${xbYuan(cents / 100)}', style: amount.copyWith(fontSize: 24)),",
+      "Text(_commissionAmount(cents), style: amount.copyWith(fontSize: 24)),",
       "fontSize: 14,",
       "fontWeight: FontWeight.w600,",
       "style: TextStyle(fontSize: 11.5, color: t.onv)),",

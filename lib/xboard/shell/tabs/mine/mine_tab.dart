@@ -32,6 +32,7 @@ import 'package:fl_clash/xboard/pages/order_list_page.dart';
 import 'package:fl_clash/xboard/pages/share_friend_page.dart';
 import 'package:fl_clash/xboard/pages/tutorial_list_page.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/providers/subscription_expiry.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/services/crisp_support_service.dart';
@@ -48,6 +49,7 @@ import 'package:fl_clash/xboard/widgets/xb_refresh_throttle_guard.dart';
 import 'package:fl_clash/xboard/widgets/xb_theme.dart'
     show xbDialogRoute, xbPush, xbShowDialog, XbTokens;
 import 'package:fl_clash/xboard/pages/xb_about_page.dart';
+import '../../adapters/xb_layout_adapter.dart';
 import '../../widgets/xb_content_header.dart';
 import '../../widgets/xb_login_progress.dart';
 import '../../../sdk/xboard_service.dart' show XboardDisplayReads;
@@ -92,7 +94,7 @@ class MineTab extends ConsumerStatefulWidget {
   final bool active;
 
   /// 测试注入的固定「当前时刻」（透传给账号卡算到期/重置剩余，保证 golden 不随真实日期漂移）。
-  /// 生产为 null → 账号卡用 `DateTime.now()`，行为完全不变。
+  /// 生产为 null，按侧栏共用的到期时钟更新。
   final DateTime? now;
 
   @override
@@ -188,6 +190,8 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
         ? ref.watch(_rebateRateProvider).asData?.value
         : null;
     final profile = isGuest ? null : ref.watch(userProfileProvider);
+    // This may be the first tab opened after login, before Home or Nodes.
+    if (!isGuest) ref.watch(nodeProfileHoldProvider);
     if (widget.active && CrispSupportService.isEnabled && !CrispSupportService.usesExternalBrowser &&
         (isGuest || (profile?.asData != null && !profile!.isLoading && !profile.hasError))) {
       ref.watch(_supportDraftProvider((ref.read(authStateProvider.notifier).sessionRevision,
@@ -288,6 +292,7 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
                                         showSupportAndApp: false,
                                         large: true,
                                       ),
+                                      if (isGuest) const _GuestTermsFooter(),
                                     ],
                                   ),
                                 ),
@@ -321,7 +326,7 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
               accountBlock,
               const SizedBox(height: 16),
               _SettingsSection(isGuest: isGuest, rebateRate: rebateRate),
-              if (isGuest) _GuestTermsFooter(),
+              if (isGuest) const _GuestTermsFooter(),
             ],
           );
         },
@@ -333,9 +338,9 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
   }
 }
 
-/// 「我的」头部：左标题 + 右「刷新信息」按钮（已登录才显示）。
-/// 抽出供移动端单列 / 桌面双栏复用（C-分支）。
 class _GuestTermsFooter extends StatelessWidget {
+  const _GuestTermsFooter();
+
   @override
   Widget build(BuildContext context) {
     final ink = XbTokens.of(context).onv;
@@ -351,6 +356,7 @@ class _GuestTermsFooter extends StatelessWidget {
   }
 }
 
+/// 「我的」头部：左标题 + 右「刷新信息」按钮（已登录才显示）。
 class _MineHeader extends StatelessWidget {
   const _MineHeader({
     required this.isGuest,
@@ -428,7 +434,7 @@ BoxConstraints _accountCardSize(BuildContext context, bool large) => BoxConstrai
 );
 
 /// 账号卡（原型 .plan：品牌渐变卡 + 白字 + 大号流量数字 + 到期/重置两行）。
-class _AccountCard extends StatefulWidget {
+class _AccountCard extends ConsumerStatefulWidget {
   const _AccountCard({
     required this.sub,
     this.active = true,
@@ -445,18 +451,17 @@ class _AccountCard extends StatefulWidget {
   /// 变为可见时播放「流量数字 count-up + 进度条填充」动画（从 0 到终值）。
   final bool active;
 
-  /// 计算「到期/重置剩余」用的当前时刻（测试注入固定值保证 golden 稳定）；
-  /// 生产为 null → 用 `DateTime.now()`，行为不变。
+  /// 测试可固定到期和重置的计算时刻。
   final DateTime? now;
 
   /// 桌面放大态（原型 `.dcol .plan`）：padding 22/24、套餐名 17、流量数字 30、进度条 11。
   final bool large;
 
   @override
-  State<_AccountCard> createState() => _AccountCardState();
+  ConsumerState<_AccountCard> createState() => _AccountCardState();
 }
 
-class _AccountCardState extends State<_AccountCard>
+class _AccountCardState extends ConsumerState<_AccountCard>
     with SingleTickerProviderStateMixin {
   bool _copyingEmail = false;
 
@@ -539,8 +544,8 @@ class _AccountCardState extends State<_AccountCard>
     final status = widget.stale
         ? retry == null ? '正在同步账号资料…' : '当前显示上次资料，请刷新重试。'
         : lines?.title;
-    final reset = _resetText(sub, now: widget.now);
-    final expiry = _expireText(sub, now: widget.now);
+    final reset = sub.hasNoPlan ? null : _resetText(sub, now: widget.now);
+    final expiry = sub.hasNoPlan ? null : _expireText(sub.expiredAt);
 
     return Container(
       key: const ValueKey('mine-account-surface'),
@@ -578,47 +583,44 @@ class _AccountCardState extends State<_AccountCard>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 顶行：套餐名（左，主，优先完整）+ 邮箱(右，次，超长才省略)。去头像（紧凑版）。
-          // ⚠️ 套餐名用 Flexible(flex:0)=按内容占宽、不参与弹性瓜分；邮箱 Expanded 占「套餐名
-          // 之外的真实剩余」。若两者都用 flex=1 会平分空间→套餐名省下的宽被浪费、邮箱被框小过早省略。
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Flexible(
-                flex: 0,
-                child: XbEmojiText(
-                  sub.planName ?? '未订阅套餐',
-                  style: TextStyle(
-                    fontSize: large ? 17 : 15,
-                    fontWeight: FontWeight.w600,
-                    color: white,
+          // 短名按内容占宽，长名为邮箱及复制按钮留出空间。
+          LayoutBuilder(
+            builder: (context, constraints) => Row(
+              children: [
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.6),
+                  child: XbEmojiText(
+                    xbAccountPlanTitle(sub),
+                    style: TextStyle(
+                      fontSize: large ? 17 : 15,
+                      fontWeight: FontWeight.w600,
+                      color: white,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                 ),
-              ),
-              const SizedBox(width: 10),
-              // 邮箱占套餐名之外的剩余空间（Expanded），只有真超长才省略。
-              Expanded(
-                child: Text(
-                  sub.email,
-                  textAlign: TextAlign.right,
-                  style: TextStyle(fontSize: 12, color: white70),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    sub.email,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(fontSize: 12, color: white70),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
-              ),
-              // 复制邮箱（已登录账号卡，原型 .cmpcopy）：点击写剪贴板 + toast。
-              const SizedBox(width: 6),
-              InkWell(
-                onTap: widget.stale ? null : _copyEmail,
-                borderRadius: BorderRadius.circular(6),
-                child: Padding(
-                  padding: const EdgeInsets.all(3),
-                  child: Icon(Icons.content_copy, size: 15, color: white70),
+                const SizedBox(width: 6),
+                InkWell(
+                  onTap: widget.stale ? null : _copyEmail,
+                  borderRadius: BorderRadius.circular(6),
+                  child: Padding(
+                    padding: const EdgeInsets.all(3),
+                    child: Icon(Icons.content_copy, size: 15, color: white70),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           const SizedBox(height: 13),
           // 流量行：数字与总量按可用空间换行，百分比保留在右侧。
@@ -686,7 +688,7 @@ class _AccountCardState extends State<_AccountCard>
               ),
             ),
           ),
-          if (reset != null) ...[
+          if (reset != null && expiry != null) ...[
             const SizedBox(height: 11),
             _InfoRow(icon: Icons.event, text: expiry, color: white70),
           ],
@@ -694,7 +696,7 @@ class _AccountCardState extends State<_AccountCard>
           // display. The transient status never contributes to card height.
           Stack(children: [
             Visibility(
-              visible: status == null,
+              visible: status == null && expiry != null,
               maintainSize: true,
               maintainAnimation: true,
               maintainState: true,
@@ -702,7 +704,7 @@ class _AccountCardState extends State<_AccountCard>
                 padding: EdgeInsets.only(top: reset == null ? 11 : 3, bottom: large ? 22 : 16),
                 child: _InfoRow(
                   icon: reset == null ? Icons.event : Icons.autorenew,
-                  text: reset ?? expiry,
+                  text: reset ?? expiry ?? '',
                   color: white70,
                 ),
               ),
@@ -727,14 +729,14 @@ class _AccountCardState extends State<_AccountCard>
 
   static String _gb(int bytes) => xbGb(bytes);
 
-  static String _expireText(XbDomainSubscription sub, {DateTime? now}) {
-    if (sub.expiredAt == null) return '长期有效';
-    final d = sub.expiredAt!;
-    final ref = now ?? DateTime.now();
-    final ymd = xbDateMinute(d);
-    // 已过期 → 「已过期 日期」（不显示剩余）；未过期 → 「到期 日期（剩余N天/N小时）」。
-    if (!d.isAfter(ref)) return '已过期 $ymd';
-    return '到期 $ymd（${xbRemainLabel(d, now: ref)}）';
+  String _expireText(DateTime? deadline) {
+    final now = widget.now;
+    final expiry = now == null
+        ? ref.watch(subscriptionExpiryProvider(deadline))
+        : homeExpiry(deadline, now);
+    if (deadline == null) return expiry.label;
+    final ymd = xbDateMinute(deadline);
+    return expiry.expired ? '已过期 $ymd' : '到期 $ymd（${expiry.remaining}）';
   }
 
   /// 流量重置行：有重置日才显示（一次性套餐无）。`每月N号HH:mm分（剩余N天）`。
@@ -1059,7 +1061,7 @@ class _SettingsSection extends ConsumerWidget {
           XbListCard(
             rows: [
               // 「设置」入口：仅在无独立设置 Tab 时显示（移动端）。桌面有独立设置 Tab → 隐藏去重。
-              if (!large)
+              if (!large && ref.watch(xbIsMobileViewProvider))
                 XbListRow(
                   plainIcon: true,
                   icon: Icons.settings,

@@ -23,6 +23,15 @@ class BuildExecution {
   final bool rebuilt;
   final List<String> inputs;
   final List<String> outputs;
+
+  // The outer hook must hash runtime and private symbol files, not just
+  // directory entries. The inner cache verifies their SHA256 separately.
+  BuildExecution withOutputsAsInputs() => BuildExecution(
+    primaryOutput: primaryOutput,
+    rebuilt: rebuilt,
+    inputs: {...inputs, ...outputs}.toList(),
+    outputs: outputs,
+  );
 }
 
 class BuildNotice {

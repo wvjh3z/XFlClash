@@ -1,0 +1,2 @@
+# Flutter splits the package name from its notice on a literal "\n\n".
+qr.txt text eol=lf

@@ -199,6 +199,33 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('桌面内核版本失败可重试，获取成功前不提供复制', (tester) async {
+    _setup(tester, 'brand_b', 1100);
+    final retry = Completer<String>();
+    var reads = 0;
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        aboutBaseVersionProvider.overrideWith((_) async {
+          if (++reads == 1) throw StateError('unavailable');
+          return retry.future;
+        }),
+      ],
+      child: const MaterialApp(home: XbAboutPage()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('无法读取内核版本'), findsOneWidget);
+    expect(_action('内核版本'), findsNothing);
+    await tester.ensureVisible(find.text('重试'));
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(find.text('正在读取内核版本…'), findsOneWidget);
+    expect(_action('内核版本'), findsNothing);
+    retry.complete('0.9.5');
+    await tester.pumpAndSettle();
+    expect(reads, 2);
+    expect(tester.widget<XbCopyAction>(_action('内核版本')).text, '0.9.5');
+  });
+
   testWidgets('关于页桌面复制两个实际版本，失败可选取；手机只展示', (tester) async {
     _setup(tester, 'brand_b', 1100);
     PackageInfo.setMockInitialValues(

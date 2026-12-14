@@ -60,6 +60,10 @@ dependencies:
   setup:
     path: plugins/setup
   # Xboard product dependencies (same versions as the stable fork).
+  xboard_desktop:
+    path: plugins/xboard_desktop
+  xboard_android:
+    path: plugins/xboard_android
   flutter_xboard_sdk:
     path: ../Xboard_sdk            # sibling path 依赖（F394）
   cryptography: ^2.7.0             # D58/D59 — AES-256-GCM 解密 Bootstrap JSON
@@ -76,7 +80,6 @@ dependencies:
   desktop_webview_window: 0.4.0   # Crisp desktop transport; keep native navigation fixes reproducible.
   crisp_chat:
     path: plugins/crisp_chat # 3.0.0 mobile SDK + desktop 0.4.0 compatibility
-  qr: ^4.0.0
 dev_dependencies:
   connectivity_plus_platform_interface: 2.1.0 # Native smoke: controlled network events.
   flutter_test:
@@ -107,6 +110,9 @@ dependency_overrides:
 flutter:
   uses-material-design: true
   generate: true
+  # The embedded encoder in lib/ui/qr_matrix.dart retains the Dart QR license.
+  licenses:
+    - lib/xboard/licenses/qr.txt
   assets:
     # xboard-fallback-assets:begin
     - flavors/brand_a/assets/

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../providers/auth_state_provider.dart';
+import '../../providers/subscription_expiry.dart';
 import '../../providers/subscription_sync_status.dart';
 import '../../providers/user_profile_provider.dart';
 import '../../providers/xboard_connectivity_provider.dart';
@@ -29,15 +30,23 @@ typedef _ProgressDetail = ({
 class XbLoginProgress extends InheritedWidget {
   const XbLoginProgress._({
     required this.info,
+    required bool overlayVisible,
     required int? readyRevision,
     required _ProgressDetail? detail,
     required super.child,
-  }) : _detail = detail,
+  }) : _overlayVisible = overlayVisible,
+       _detail = detail,
        _readyRevision = readyRevision;
 
   final LoginLineInfo? info;
+  final bool _overlayVisible;
   final int? _readyRevision;
   final _ProgressDetail? _detail;
+
+  // Read at dispatch time: both pop handlers receive the same blocked pop.
+  static bool handlesBack(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<XbLoginProgress>()?._overlayVisible ??
+      false;
 
   static int? readyRevisionOf(BuildContext context) => context
       .dependOnInheritedWidgetOfExactType<XbLoginProgress>()
@@ -61,6 +70,7 @@ class XbLoginProgress extends InheritedWidget {
   @override
   bool updateShouldNotify(XbLoginProgress oldWidget) =>
       oldWidget.info != info ||
+      oldWidget._overlayVisible != _overlayVisible ||
       oldWidget._detail != _detail ||
       oldWidget._readyRevision != _readyRevision;
 }
@@ -206,26 +216,14 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
       final status = ref.watch(subscriptionSyncStatusProvider);
       final outcome = status?.revision == revision ? status?.outcome : null;
       final profile = ref.watch(userProfileProvider);
-      final account = profile.isLoading || profile.hasError
-          ? null
-          : profile.asData?.value;
-      final denied = switch (outcome) {
+      final restriction = ref.watch(nodeSubscriptionProvider);
+      final expired = ref.watch(subscriptionExpiryProvider(restriction.deadline)).expired;
+      final denied = switch (restriction.denial) {
         XbSyncOutcome.subscriptionExpired => '套餐已到期',
         XbSyncOutcome.noSubscription => '暂无可用套餐',
-        XbSyncOutcome.trafficExhausted => '套餐流量已用尽',
         XbSyncOutcome.authExpired => '登录已过期',
-        _ when account?.expiredAt?.isAfter(DateTime.now()) == false => '套餐已到期',
-        _
-            when account != null &&
-                account.planId == null &&
-                account.totalBytes == 0 =>
-          '暂无可用套餐',
-        _
-            when account != null &&
-                account.planId != null &&
-                account.totalBytes > 0 &&
-                account.usedBytes >= account.totalBytes =>
-          '套餐流量已用尽',
+        _ when expired => '套餐已到期',
+        XbSyncOutcome.trafficExhausted => '套餐流量已用尽',
         _ => null,
       };
       if (denied != null) {
@@ -340,6 +338,7 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
     );
     return XbLoginProgress._(
       info: info,
+      overlayVisible: show,
       readyRevision: _readyRevision,
       detail: _folded && lineStatus.isNotEmpty ? detail : null,
       child: XbNoticeVisibility(

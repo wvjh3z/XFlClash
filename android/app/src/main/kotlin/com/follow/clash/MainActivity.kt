@@ -1,6 +1,5 @@
 package com.follow.clash
 
-import com.follow.clash.plugins.ApkInstallerPlugin
 import com.follow.clash.plugins.AppPlugin
 import com.follow.clash.plugins.BatteryPlugin
 import com.follow.clash.plugins.LinkPlugin
@@ -18,7 +17,6 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(LinkPlugin())
         flutterEngine.plugins.add(ServicePlugin())
         flutterEngine.plugins.add(TilePlugin())
-        flutterEngine.plugins.add(ApkInstallerPlugin())
         flutterEngine.plugins.add(WifiSsidPlugin())
         ServiceState.attachFlutterEngine(flutterEngine)
     }

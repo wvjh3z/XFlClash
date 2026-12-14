@@ -37,9 +37,13 @@ void main() {
     if (oldPlatform != null) InAppWebViewPlatform.instance = oldPlatform;
   });
 
-  Future<void> pumpReader(WidgetTester tester, String html) async {
+  Future<void> pumpReader(WidgetTester tester, String html, {
+    Future<bool> Function(Uri)? openBrowser,
+  }) async {
     await tester.pumpWidget(
-      ProviderScope(child: MaterialApp(
+      ProviderScope(overrides: [
+        if (openBrowser != null) tutorialBrowserProvider.overrideWithValue(openBrowser),
+      ], child: MaterialApp(
         home: TutorialWebView(
           html: html,
           resourceBase: Uri.parse('https://docs.example.invalid/'),
@@ -50,6 +54,29 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 1));
+  }
+
+  for (final download in [true, false]) {
+    testWidgets(
+      'Windows 外部打开失败可见，下载运行时=$download',
+      (tester) async {
+        Uri? opened;
+        await pumpReader(tester, '<p>教程</p>', openBrowser: (url) async {
+          opened = url;
+          if (download) throw PlatformException(code: 'no_handler');
+          return false;
+        });
+        await tester.tap(find.text(download ? '下载 WebView2' : '在浏览器中查看'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(opened?.host, download ? 'developer.microsoft.com' : 'docs.example.invalid');
+        expect(find.textContaining('无法打开浏览器'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('无法打开浏览器'), findsNothing);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
   }
 
   testWidgets(

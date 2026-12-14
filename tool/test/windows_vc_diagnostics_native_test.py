@@ -354,9 +354,36 @@ Name: "{app}\app"; Filename: "{app}\client.exe"
     # Wait for the harmless marker so result assertions do not race the process.
     assert ' nowait postinstall' in launch_entry
     entries += '[Run]\n' + launch_entry.replace(' nowait postinstall', ' waituntilterminated postinstall')
-    stubs = r'''
+    # Exercise the real path predicates in the existing non-admin harness.
+    # Do not import process/service control, even for the positive cases.
+    predicates = template[template.index('function XbCompareOrdinal('):template.index('function XbCheckProcess(')]
+    assert predicates.count('external ') == 1 and 'CompareStringOrdinal@kernel32.dll' in predicates
+    stubs = predicates + r'''
+procedure CheckInstallationPaths;
+var
+  Root, Image, Helper: String;
+begin
+  Root := 'C:\中文 O''Brien & [test] $`(1)\';
+  Image := Root + 'client.exe';
+  Helper := Root + 'clientHelperService.exe';
+  if not XbSamePath(Root + 'CLIENT.EXE', Image) or
+     XbSamePath('', Image) or
+     XbSamePath('D:\other\client.exe', Image) or
+     XbSamePath(Root + 'nested\client.exe', Image) or
+     XbSamePath(Image + '.bak', Image) or
+     XbSamePath(Root + 'clientCore.exe', Image) then
+    RaiseException('Installer process path isolation failed');
+  if not XbHelperCommandMatches('"' + Helper + '" --owner-sid S-1-5-21', Helper) or
+     not XbHelperCommandMatches('C:\old\helper.exe', 'C:\old\helper.exe') or
+     XbHelperCommandMatches(Helper, Helper) or
+     XbHelperCommandMatches('"' + Helper + '".bad', Helper) or
+     XbHelperCommandMatches('C:\old\helper.exe2', 'C:\old\helper.exe') or
+     XbHelperCommandMatches('"D:\other\clientHelperService.exe" "' + Helper + '"', Helper) then
+    RaiseException('Installer helper ownership failed');
+end;
 procedure InitializeWizard;
 begin
+  CheckInstallationPaths;
   FixtureVcState := 'absent';
   if GetEnv('XB_VC_FIXTURE_CODE') = 'ready' then FixtureVcState := 'ready';
 end;

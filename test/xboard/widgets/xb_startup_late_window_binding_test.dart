@@ -38,11 +38,11 @@ void main() {
     AppPath.cacheDirectory = () async => Directory.systemTemp;
     final window = _LateWindowsBinding()..install();
     final rust = Completer<void>();
-    const runner = MethodChannel('xboard/startup-window');
+    const runner = MethodChannel('xboard/desktop');
     final messenger = tester.binding.defaultBinaryMessenger;
-    var runnerShows = 0;
-    messenger.setMockMethodCallHandler(runner, (_) async {
-      runnerShows++;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(runner, (call) async {
+      calls.add(call);
       return window.visible = true;
     });
     try {
@@ -51,12 +51,14 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(seconds: 5));
       await tester.pump(const Duration(seconds: 2));
+      expect(calls.single.method, 'showStartupWindow');
+      expect(calls.single.arguments, isFalse);
       expect(window.visible, isTrue);
       rust.complete();
       await tester.pump();
       await tester.pump(const Duration(seconds: 40));
       expect(window.bindings, 1);
-      expect(runnerShows, 1);
+      expect(calls, hasLength(1));
       expect(window.shows, 1);
       expect(window.visible, isTrue);
     } finally {

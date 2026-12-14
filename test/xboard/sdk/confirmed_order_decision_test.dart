@@ -5,6 +5,7 @@ import 'package:fl_clash/xboard/models/xb_domain_error.dart';
 import 'package:fl_clash/xboard/models/xb_domain_types.dart';
 import 'package:fl_clash/xboard/models/xb_result.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service_impl.dart';
+import 'package:fl_clash/xboard/util/error_text.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
 import 'package:flutter_xboard_sdk/src/core/http/http_service.dart';
@@ -192,7 +193,7 @@ void main() {
       }
       when(h.apis.subscriptionApi.getSubscription).thenAnswer((_) {
         subscriptions++;
-        return readOrWrite(sdk.SubscriptionModel(planId: 5, transferEnable: 100));
+        return readOrWrite(const sdk.SubscriptionModel(planId: 5, transferEnable: 100));
       });
       h.catalogRead = (raw) => readOrWrite(raw);
       h.fetch = () => readOrWrite(_success([
@@ -330,7 +331,7 @@ void main() {
     test('reset offer distinguishes absent and zero without using renew flag: $price', () async {
       final h = _Harness()..existing(_wireOrder(plan: 8))..resetPrice = price;
       when(h.apis.subscriptionApi.getSubscription).thenAnswer((_) async =>
-          sdk.SubscriptionModel(planId: 7, transferEnable: 100));
+          const sdk.SubscriptionModel(planId: 7, transferEnable: 100));
       h.cancel = () async { h.existing(_wireOrder(plan: 8, status: 2)); return true; };
       h.create = () async { h.detail = (_) async => _success(_wireOrder(no: 'NEW', period: 'reset_price', amount: 0)); return 'NEW'; };
       final result = await h.submit(quote: ConfirmedOrderQuote(planId: 7, planName: 'reset',
@@ -344,7 +345,7 @@ void main() {
     test('verify renewal after dialog, before replacing old order ($enabled)', () async {
       final h = _Harness()..existing(_wireOrder(plan: 8));
       when(h.apis.subscriptionApi.getSubscription).thenAnswer((_) async =>
-          sdk.SubscriptionModel(planId: 7, transferEnable: 100));
+          const sdk.SubscriptionModel(planId: 7, transferEnable: 100));
       h.accept = () async { h.renewable = enabled; return true; };
       h.cancel = () async { h.existing(_wireOrder(plan: 8, status: 2)); return true; };
       h.create = () async { h.detail = (_) async => _success(_wireOrder(no: 'NEW')); return 'NEW'; };
@@ -448,7 +449,7 @@ void main() {
   for (final credit in <int?>[null, 0, 700]) {
     test('old order confirmation distinguishes applied value from excess ($credit)', () async {
       final row = {..._wireOrder(amount: 0), 'surplus_amount': 2000,
-        if (credit != null) 'surplus_credit': credit};
+        'surplus_credit': ?credit};
       final h = _Harness()..existing(row)..accept = (() async => false);
       await h.submit();
       expect(h.conflicts.single.existingBalanceCents, 0);
@@ -637,21 +638,44 @@ void main() {
     });
   }
 
-  test('lost save after a true cancellation only reads, even after service replacement', () async {
-    final h = _Harness()..existing(_wireOrder(plan: 5));
-    h.cancel = () async {
-      h.existing(_wireOrder(plan: 5, status: 2));
-      return true;
-    };
-    h.create = () async => throw sdk.NetworkException('lost creation response');
-    _expectReview(await h.submit());
-    final before = h.calls.length;
-    // Absence is not proof the previous save failed.
-    h.fetch = () async => _success([]);
-    _expectReview(await h.submit(via: XboardServiceImpl(sdk: h.instance)));
-    expect(h.calls.skip(before), ['fetch']);
-    expect(h.calls.where((e) => e == 'create'), hasLength(1));
-  });
+  for (final replace in [false, true]) {
+    test('lost save preserves cancellation context across read-only recovery: replace=$replace', () async {
+      final h = _Harness();
+      if (replace) {
+        h.existing(_wireOrder(plan: 5));
+        h.cancel = () async {
+          h.existing(_wireOrder(plan: 5, status: 2));
+          return true;
+        };
+      }
+      h.create = () async => throw sdk.NetworkException('lost creation response');
+      void expectUnknown(XbResult<String?> result) {
+        _expectReview(result);
+        final error = result.errorOrNull! as XbUnconfirmed;
+        expect(error.operation, 'createOrder');
+        expect(
+          resolveErrorText(error),
+          replace
+              ? '旧单已取消，新单结果尚未确认，请核对“我的订单”，不要重复下单。'
+              : '下单结果尚未确认，请核对“我的订单”，不要重复下单。',
+        );
+      }
+
+      expectUnknown(await h.submit());
+      expect(h.calls, [
+        if (replace) ...[
+          'fetch', 'detail:OLD', 'confirm', 'fetch', 'detail:OLD',
+          'quote-check', 'cancel:OLD', 'detail:OLD',
+        ],
+        'fetch', 'quote-check', 'create', 'fetch',
+      ]);
+      final before = h.calls.length;
+      // Absence is not proof the previous save failed.
+      h.fetch = () async => _success([]);
+      expectUnknown(await h.submit(via: XboardServiceImpl(sdk: h.instance)));
+      expect(h.calls.skip(before), ['fetch']);
+    });
+  }
 
   for (final recoveredStatus in [0, 2, 3]) {
     test('known save with delayed detail recovers read-only: $recoveredStatus', () async {

@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:fl_clash/common/preferences_store.dart';
+import 'package:fl_clash/xboard/storage/committed_preferences_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:shared_preferences_platform_interface/types.dart';
 
-class _DelayedReplyStore extends AtomicFilePreferencesStore {
+class _DelayedReplyStore extends CommittedPreferencesStore {
   _DelayedReplyStore(super.path);
   Completer<void>? release;
   Completer<void>? captured;

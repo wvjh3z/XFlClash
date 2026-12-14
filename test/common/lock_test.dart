@@ -1,61 +1,72 @@
 import 'dart:io';
 
 import 'package:fl_clash/common/lock.dart';
+import 'package:fl_clash/common/path.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart';
 
 void main() {
-  late Directory directory;
-  late SingleInstanceLock lock;
+  late Directory home;
 
   setUp(() {
-    directory = Directory.systemTemp.createTempSync('flclash-lock-');
-    lock = SingleInstanceLock(
-      lockFilePath: () async => join(directory.path, 'FlClash.lock'),
-    );
+    home = Directory.systemTemp.createTempSync('flclash-lock-');
+    SingleInstanceLock.resolvePath = () async =>
+        join(home.path, 'FlClash.lock');
   });
 
   tearDown(() async {
-    await lock.release();
-    if (directory.existsSync()) directory.deleteSync(recursive: true);
+    SingleInstanceLock.resolvePath = () => appPath.lockFilePath;
+    await SingleInstanceLock().release();
+    if (home.existsSync()) home.deleteSync(recursive: true);
+  });
+
+  test('SingleInstanceLock is a singleton', () {
+    expect(SingleInstanceLock(), same(singleInstanceLock));
   });
 
   test(
-    'acquiring creates the persistent inode used by other processes',
+    'acquiring holds the lock file the second instance would test',
     () async {
-      final file = File(join(directory.path, 'FlClash.lock'));
-      expect(file.existsSync(), isFalse);
-      expect(await lock.acquire(), isTrue);
-      expect(await lock.acquire(), isTrue);
-      expect(file.existsSync(), isTrue);
-      await lock.release();
-      expect(file.existsSync(), isTrue);
+      final path = join(home.path, 'FlClash.lock');
+      expect(File(path).existsSync(), isFalse);
+
+      expect(await SingleInstanceLock().acquire(), isTrue);
+
+      expect(
+        File(path).existsSync(),
+        isTrue,
+        reason:
+            'the file is what a second process locks against; without it every '
+            'launch would start another core.',
+      );
     },
   );
 
-  test('an unusable path is a startup failure, not another instance', () async {
-    final missing = SingleInstanceLock(
-      lockFilePath: () async => join(directory.path, 'missing', 'FlClash.lock'),
+  test('an unusable lock path is reported, not thrown', () async {
+    SingleInstanceLock.resolvePath = () async =>
+        join(home.path, 'missing-dir', 'FlClash.lock');
+
+    expect(
+      await SingleInstanceLock().acquire(),
+      isFalse,
+      reason:
+          'acquire runs before the window exists, so a broken path has to come '
+          'back as false rather than take the launch down.',
     );
-    await expectLater(missing.acquire(), throwsA(isA<FileSystemException>()));
   });
 
-  test('a directory at the lock path reports an I/O error', () async {
-    Directory(join(directory.path, 'FlClash.lock')).createSync();
-    await expectLater(lock.acquire(), throwsA(isA<FileSystemException>()));
+  test('a path that is a directory is reported, not thrown', () async {
+    final directory = Directory(join(home.path, 'FlClash.lock'))
+      ..createSync(recursive: true);
+    SingleInstanceLock.resolvePath = () async => directory.path;
+
+    expect(await SingleInstanceLock().acquire(), isFalse);
   });
 
-  test(
-    'path-resolution failure is not mistaken for an occupied lock',
-    () async {
-      final unavailable = SingleInstanceLock(
-        lockFilePath: () async =>
-            throw const FileSystemException('no data directory'),
-      );
-      await expectLater(
-        unavailable.acquire(),
-        throwsA(isA<FileSystemException>()),
-      );
-    },
-  );
+  test('a failure to resolve the path is reported, not thrown', () async {
+    SingleInstanceLock.resolvePath = () async =>
+        throw const FileSystemException('no home directory');
+
+    expect(await SingleInstanceLock().acquire(), isFalse);
+  });
 }

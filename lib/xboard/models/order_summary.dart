@@ -25,8 +25,18 @@ abstract class OrderSummary with _$OrderSummary {
       _$OrderSummaryFromJson(json);
 }
 
+final _orderIdentifier = RegExp(r'^[a-zA-Z0-9_-]+$');
+
+/// 列表与严格交易核验共用原始订单号，不裁剪或改写标识。
+String? validatedOrderTradeNo(Object? value) =>
+    value is String && _orderIdentifier.hasMatch(value) ? value : null;
+
 extension OrderListReadiness on OrderSummary {
-  bool get needsVerification => status == null || period == null || totalAmountYuan == null || tradeNo.trim().isEmpty;
+  bool get needsVerification =>
+      status == null ||
+      period == null ||
+      totalAmountYuan == null ||
+      validatedOrderTradeNo(tradeNo) == null;
   bool get canContinuePayment => !needsVerification && status == XbOrderStatus.pending;
 }
 

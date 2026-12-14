@@ -95,6 +95,8 @@ class XbTokens {
   static const double rCard = rMd; // --rc:16 / .card
   static const double rCardSmall = rMd; // .metric（--r-md:16）
   static const double rChip = rSm; // .loginbar .lb / .modeseg .s（--r-sm:10）
+  static const double rGroupMenuItem = 11;
+  static const double rPolicyBadge = 5;
   static const double rSheet = 30; // .sheet 顶圆角（原型保持 30）
   static const double rPill = rMd; // .guestlogin（原型 --r-md:16）
 

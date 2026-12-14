@@ -610,22 +610,6 @@ pub fn focus() -> Result<(), String> {
     })
 }
 
-pub fn focus_borrowed(handle: usize) -> Result<(), String> {
-    on_main(move |_, mtm| {
-        let app = NSApplication::sharedApplication(mtm);
-        let window = app.windows().iter()
-            .find(|window| Retained::as_ptr(window) as usize == handle)
-            .ok_or("Borrowed window is no longer available")?;
-        if window.isMiniaturized() {
-            window.deminiaturize(None);
-        }
-        window.makeKeyAndOrderFront(None);
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
-        Ok(())
-    })
-}
-
 pub fn close() -> Result<(), String> {
     on_main(|state, _| {
         state.require_window()?.performClose(None);

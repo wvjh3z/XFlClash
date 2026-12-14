@@ -150,8 +150,15 @@ class HookBoundaryTests(unittest.TestCase):
             with self.subTest(platform=platform):
                 first=self.fixture('helper',platform)
                 self.assertTrue(first['rebuilt'])
-                self.assertFalse(self.fixture('helper',platform)['rebuilt'])
+                hit=self.fixture('helper',platform)
+                self.assertFalse(hit['rebuilt'])
                 files=[Path(p) for p in first['outputs']]
+                expected={p.as_uri() for p in files}
+                expected.add((self.root/'services/helper/Cargo.toml').as_uri())
+                for result in (first,hit):
+                    self.assertEqual(result['outputs'],first['outputs'])
+                    self.assertLessEqual(expected,set(result['dependencies']))
+                    self.assertEqual(len(result['dependencies']),len(set(result['dependencies'])))
                 private=next(p for p in files if p.suffix=='.pdb') if platform=='windows' else next(p for p in files if 'target' in p.parts)
                 private.unlink()
                 self.assertTrue(self.fixture('helper',platform)['rebuilt'])
@@ -191,6 +198,10 @@ class HookBoundaryTests(unittest.TestCase):
                 def run():
                     started=time.time_ns()//1000
                     data=self.fixture('go',platform)
+                    # The manifest is added by buildPlatform after both builders.
+                    files={Path(p).as_uri() for p in data['outputs'] if Path(p).name!='manifest.json'}
+                    self.assertLessEqual(files,set(data['dependencies']))
+                    self.assertIn((self.root/'core/cmd/core/main.go').as_uri(),data['dependencies'])
                     data['started_us']=started
                     deps.write_text(json.dumps(data),encoding='utf-8')
                     self.probe('record',deps,hashes)

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
 
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart'
@@ -23,8 +24,12 @@ import 'package:fl_clash/providers/providers.dart'
         currentSSIDProvider,
         currentGroupsStateProvider;
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/models/xb_domain_error.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
+import 'package:fl_clash/xboard/models/xb_result.dart';
+import 'package:fl_clash/xboard/providers/subscription_expiry.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
+import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/home_tab.dart';
@@ -33,6 +38,8 @@ import 'package:fl_clash/xboard/shell/tabs/home/xb_home_quota.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_line_card.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_speed_card.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_mode_segment.dart';
+import 'package:fl_clash/xboard/shell/tabs/mine/mine_tab.dart';
+import 'package:fl_clash/xboard/shell/widgets/xb_tab_refresh_indicator.dart';
 import '../_net_detection_stub.dart';
 import '../_fixture_delay_core.dart';
 import 'package:fl_clash/core/controller.dart';
@@ -40,6 +47,13 @@ import 'package:fl_clash/common/constant.dart' show renderThrottleDuration;
 import 'package:fl_clash/providers/core.dart';
 import 'package:fl_clash/xboard/providers/home_latency_provider.dart';
 import 'package:fl_clash/xboard/providers/subscription_sync_status.dart';
+
+class _AccountApi extends Mock implements XboardService, XboardDisplayReads {}
+
+const _activePlan = XbDomainSubscription(
+  email: 'fixture@example.invalid', uuid: 'fixture', planId: 7,
+  totalBytes: 100, usedBytes: 50,
+);
 
 class _FakeAuth extends AuthStateNotifier {
   _FakeAuth(this._initial);
@@ -73,6 +87,8 @@ Future<void> pumpHome(
   required AuthState auth,
   ProxiesTabState? tab,
   XbDomainSubscription? profile,
+  XboardService? service,
+  DateTime Function()? clock,
   void Function(String?, String?)? onTapToNodes,
   SetupAction? setup,
   bool running = false,
@@ -85,6 +101,8 @@ Future<void> pumpHome(
     overrides: [
       authStateProvider.overrideWith(() => _FakeAuth(auth)),
       if (profile != null) userProfileProvider.overrideWith((_) async => profile),
+      if (service != null) xboardServiceProvider.overrideWithValue(service),
+      if (clock != null) expiryClockProvider.overrideWithValue(clock),
       isStartProvider.overrideWith((ref) => runningNow?.call() ?? running),
       coreHandlerProvider.overrideWithValue(CoreController.scoped(delayCore ?? FixtureDelayCore())),
       proxiesTabStateProvider.overrideWith((ref) => tab ?? _tab()),
@@ -365,7 +383,141 @@ void main() {
   });
 
   group('连接拦截', () {
+    for (final (name, type, usable) in [
+      ('REJECT-DROP', 'RejectDrop', false),
+      ('PASS-RULE', 'PassRule', false),
+      ('REJECT-DROP', 'Reject', false),
+      ('PASS-RULE', 'Reject', false),
+      ('REJECT-DROP', 'ss', true),
+      ('PASS-RULE', 'Vmess', true),
+    ]) {
+      testWidgets('仅有 $name ($type) 时按实际代理类型判断线路', (tester) async {
+        final setup = _RecordingSetup();
+        await pumpHome(
+          tester,
+          auth: AuthState.authenticated,
+          setup: setup,
+          profile: _activePlan,
+          tab: _tab().copyWith(groups: [
+            Group(type: GroupType.Selector, name: '智能优选', all: [
+              Proxy(name: name, type: type),
+            ]),
+          ]),
+        );
+        await tester.tap(find.byType(XbConnectOrb));
+        await tester.pump();
+        expect(setup.calls, usable ? [true] : <bool>[]);
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+
     for (final width in [390.0, 1280.0]) {
+      for (final scenario in [
+        '过期', '用尽', '无套餐', '缺套餐编号', '零总额', '刷新后到期',
+        '有效', '续费成功', '服务端仍拒绝', '换号',
+      ]) {
+        testWidgets('我的刷新后回到首页：$scenario width=$width', (tester) async {
+          tester.view.physicalSize = Size(width, 1000);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+          final setup = _RecordingSetup();
+          final api = _AccountApi();
+          var now = DateTime(2026);
+          final deadline = now.add(const Duration(hours: 1));
+          final first = switch (scenario) {
+            '有效' => _activePlan,
+            '用尽' => _activePlan.copyWith(usedBytes: 100),
+            '无套餐' => _activePlan.copyWith(planId: null, totalBytes: 0, usedBytes: 0),
+            '缺套餐编号' => _activePlan.copyWith(planId: null),
+            '零总额' => _activePlan.copyWith(totalBytes: 0, usedBytes: 0),
+            '刷新后到期' => _activePlan.copyWith(expiredAt: deadline),
+            _ => _activePlan.copyWith(expiredAt: DateTime(2000)),
+          };
+          final renewed = scenario == '续费成功' || scenario == '服务端仍拒绝';
+          var reads = 0;
+          when(api.getCommissionRate).thenAnswer((_) async => const XbSuccess(10));
+          when(api.getDisplaySubscription).thenAnswer((_) async {
+            if (++reads == 1) return XbSuccess(first);
+            if (renewed) return const XbSuccess(_activePlan);
+            return const XbFailure(XbNetwork(XbNetworkKind.unknown, 'fixture'));
+          });
+          await pumpHome(tester, auth: AuthState.authenticated, setup: setup,
+              service: api, clock: () => now);
+          final c = ProviderScope.containerOf(tester.element(find.byType(HomeTab)), listen: false);
+          expect(c.read(userProfileProvider).requireValue, first);
+          final auth = c.read(authStateProvider.notifier);
+          if (scenario == '服务端仍拒绝') {
+            c.read(subscriptionSyncStatusProvider.notifier).publish(
+              XbSyncOutcome.trafficExhausted, auth.sessionRevision,
+            );
+          }
+          Future<void> switchTo(Widget tab) async {
+            await tester.pumpWidget(UncontrolledProviderScope(
+              container: c, child: MaterialApp(home: Scaffold(body: tab)),
+            ));
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 500));
+          }
+
+          await switchTo(const MineTab());
+          await tester.widget<XbTabRefreshIndicator>(find.byType(XbTabRefreshIndicator)).onRefresh();
+          await tester.pump();
+          expect(reads, 2);
+          expect(c.read(userProfileProvider).hasError, !renewed);
+          if (scenario == '刷新后到期') now = deadline;
+          if (scenario == '换号') {
+            auth.markUnauthenticated();
+            await tester.pump();
+            c.invalidate(userProfileProvider);
+            auth.markAuthenticated();
+          }
+          await switchTo(const HomeTab());
+          await tester.tap(find.byType(XbConnectOrb));
+          await tester.pump();
+          final allowed = ['有效', '续费成功', '换号'].contains(scenario);
+          expect(setup.calls, allowed ? [true] : <bool>[]);
+          if (first.hasNoPlan) {
+            expect(find.text('暂无可用套餐，去节点页查看'), findsOneWidget);
+          }
+          await tester.pump(const Duration(seconds: 3));
+          await tester.pumpWidget(const SizedBox.shrink());
+        });
+      }
+
+      for (final server in [false, true]) {
+        testWidgets('流量用尽不再提示保护，保留主动断开 server=$server width=$width', (tester) async {
+          tester.view.physicalSize = Size(width, 1000);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+          final setup = _RecordingSetup();
+          await pumpHome(tester, auth: AuthState.authenticated, setup: setup,
+              running: true, profile: server ? _activePlan : _activePlan.copyWith(usedBytes: 100));
+          if (server) {
+            expect(find.text('数据已加密保护'), findsOneWidget);
+            final c = ProviderScope.containerOf(tester.element(find.byType(HomeTab)), listen: false);
+            c.read(subscriptionSyncStatusProvider.notifier).publish(
+              XbSyncOutcome.trafficExhausted, c.read(authStateProvider.notifier).sessionRevision,
+            );
+            await tester.pump();
+          }
+          expect(find.text('已连接'), findsOneWidget);
+          expect(find.text('数据已加密保护'), findsNothing);
+          expect(find.descendant(
+            of: find.byType(XbConnectOrb),
+            matching: find.text(width == 390 ? '流量已用尽' : '流量已用尽，连接尚未断开'),
+          ), findsOneWidget);
+          expect(setup.calls, isEmpty);
+          await tester.tap(find.byType(XbConnectOrb));
+          await tester.pump();
+          expect(setup.calls, [false]);
+          await tester.pump(const Duration(seconds: 3));
+          await tester.pumpWidget(const SizedBox.shrink());
+        });
+      }
+
       for (final scenario in ['过期', '过期断开', '服务端过期', '空分组']) {
         testWidgets('线路门槛 $scenario width=$width', (tester) async {
           tester.view.physicalSize = Size(width, 1000);
@@ -436,7 +588,7 @@ void main() {
       await pumpHome(tester, auth: AuthState.authenticated, setup: setup, profile: current);
       final c = ProviderScope.containerOf(tester.element(find.byType(HomeTab)));
       final hold = c.read(nodeProfileHoldProvider.notifier);
-      hold.hold(current.copyWith(usedBytes: 100));
+      hold.acceptFresh(c.read(authStateProvider.notifier).sessionRevision, current.copyWith(usedBytes: 100));
       await tester.tap(find.byType(XbConnectOrb));
       await tester.pump();
       expect(setup.calls, isEmpty);

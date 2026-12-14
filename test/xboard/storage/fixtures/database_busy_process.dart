@@ -41,8 +41,9 @@ Future<void> main() async {
 
   try {
     await holder.ensureOpen(_Schema());
-    // Force a schema write from the second connection while the first holds
-    // RESERVED. This is a real engine, independent of flutter_tester timing.
+    // Measure the schema write, not a DELETE -> WAL lock upgrade, which
+    // SQLite may reject immediately without invoking the busy handler.
+    await holder.runCustom('PRAGMA journal_mode = WAL');
     await holder.runCustom('DROP TABLE profiles');
     await hold();
     final clock = Stopwatch()..start();

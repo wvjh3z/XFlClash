@@ -21,9 +21,13 @@ import 'tutorial_html_fallback.dart';
 import 'tutorial_download_dialog.dart';
 import '../models/tutorial_package.dart';
 import 'xb_theme.dart' show xbShowDialog;
-import 'xb_feedback.dart' show xbBrandColor;
+import 'xb_feedback.dart' show xbBrandColor, xbRefreshFailure;
 import 'xb_components.dart';
 import 'xb_network_read_recovery.dart';
+
+final tutorialBrowserProvider = Provider<Future<bool> Function(Uri)>(
+  (_) => (uri) => launchUrl(uri, mode: LaunchMode.externalApplication),
+);
 
 class TutorialWebView extends ConsumerStatefulWidget {
   const TutorialWebView({
@@ -242,9 +246,21 @@ class _TutorialWebViewState extends ConsumerState<TutorialWebView> {
       }
     }
     try {
-      return await launchUrl(uri, mode: LaunchMode.externalApplication);
+      return await ref.read(tutorialBrowserProvider)(uri);
     } catch (_) {
       return false;
+    }
+  }
+
+  Future<void> _openInBrowser(Uri uri) async {
+    final generation = _generation;
+    try {
+      if (await ref.read(tutorialBrowserProvider)(uri)) return;
+    } catch (_) {
+      // Rejection and a missing platform handler have the same recovery.
+    }
+    if (mounted && generation == _generation) {
+      xbRefreshFailure(context, '无法打开浏览器，请检查默认浏览器设置后重试');
     }
   }
 
@@ -277,21 +293,13 @@ class _TutorialWebViewState extends ConsumerState<TutorialWebView> {
           XbErrorRetry(message: error, onRetry: _retry),
           if (_missingRuntime)
             TextButton(
-              onPressed: () => _open(
-                'https://developer.microsoft.com/microsoft-edge/webview2/',
-                _generation,
+              onPressed: () => _openInBrowser(
+                Uri.parse('https://developer.microsoft.com/microsoft-edge/webview2/'),
               ),
               child: const Text('下载 WebView2'),
             ),
           TextButton(
-            onPressed: () async {
-              try {
-                await launchUrl(
-                  widget.articleUrl,
-                  mode: LaunchMode.externalApplication,
-                );
-              } catch (_) {}
-            },
+            onPressed: () => _openInBrowser(widget.articleUrl),
             child: const Text('在浏览器中查看'),
           ),
         ],

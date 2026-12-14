@@ -30,6 +30,16 @@ def runtime_header(machine=62):
     return bytes(data)
 
 
+def desktop_entry(app):
+    return f'[Desktop Entry]\nType=Application\nName=Fixture\nExec=AppRun %u\nIcon={app}\n'.encode()
+
+
+def fixture_context(brand, arch):
+    app, prefix = ('omofly', 'omo') if brand == 'brand_a' else ('daishu', 'ds')
+    return context('linux', arch, flavor=brand, package_prefix=prefix, package_app_name=app,
+                   targets=['appimage'])
+
+
 class ContainerHeaderTests(unittest.TestCase):
     def test_both_architectures_and_corrupt_or_plain_squashfs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -67,6 +77,60 @@ class ContainerHeaderTests(unittest.TestCase):
         self.assertIn('build/linux-package-audit.json',evidence)
 
 
+class LauncherReadbackTests(unittest.TestCase):
+    def test_read_only_launcher_contract_and_mutations_with_identical_native_bytes(self):
+        for brand in ('brand_a', 'brand_b'):
+            for arch, machine in [('amd64', 62), ('arm64', 183)]:
+                with self.subTest(brand=brand, arch=arch), tempfile.TemporaryDirectory() as tmp:
+                    c = fixture_context(brand, arch)
+                    app = c['package_app_name']
+                    desktop = app + '.desktop'
+                    package = Path(tmp)/'fixture.AppImage'
+                    package.write_bytes(runtime_header(machine) + b'hsqs' + bytes(92))
+                    files = {'FlClash': b'\x7fELFpublic', 'AppRun': checker.APPIMAGE_APPRUN,
+                             desktop: desktop_entry(app)}
+                    expected = {'FlClash': hashlib.sha256(files['FlClash']).hexdigest()}
+                    modes = {'FlClash': '-rwxr-xr-x', 'AppRun': '-rwxr-xr-x', desktop: '-rw-r--r--'}
+
+                    def reader(args, stdout):
+                        self.assertEqual(args[:4], ['unsquashfs', '-offset', '128', '-no-wildcards'])
+                        self.assertEqual(args[5], package)
+                        if args[4] == '-lln':
+                            self.assertEqual(set(args[6:]), set(files))
+                            data = ''.join(f'{mode} 1000/1000 123 2026-01-01 12:00 squashfs-root/{name}\n'
+                                           for name, mode in modes.items()).encode()
+                        else:
+                            self.assertEqual(args[4], '-cat')
+                            data = files[args[6]]
+                        return subprocess.CompletedProcess(args, 0, stdout=data)
+
+                    with mock.patch.object(checker, 'run', side_effect=reader):
+                        self.assertEqual(checker.verify_appimage(package, expected, arch, app), 128)
+                        for name in ('FlClash', 'AppRun', desktop):
+                            for mode in ('lrwxrwxrwx', None, *(['-rw-r--r--'] if name != desktop else [])):
+                                changed = dict(modes)
+                                if mode is None:
+                                    del changed[name]
+                                else:
+                                    changed[name] = mode
+                                with mock.patch.dict(modes, changed, clear=True), self.assertRaisesRegex(
+                                        checker.PackageError, 'invalid_appimage_launcher'):
+                                    checker.verify_appimage(package, expected, arch, app)
+                        for original, wrong in ((b'FlClash', app.encode()), (b' "$@"', b''),
+                                                (b'XBOARD_APPIMAGE_ROOT', b'WRONG_ROOT'),
+                                                (b'XBOARD_APPIMAGE_ORIGINAL_LD_SET', b'WRONG_LD')):
+                            script = checker.APPIMAGE_APPRUN.replace(original, wrong)
+                            with mock.patch.dict(files, AppRun=script), self.assertRaisesRegex(
+                                    checker.PackageError, 'invalid_appimage_launcher'):
+                                checker.verify_appimage(package, expected, arch, app)
+                        for entry in (desktop_entry('other'), desktop_entry(app).replace(b'AppRun', app.encode()),
+                                      desktop_entry(app) + b'Exec=FlClash\n',
+                                      desktop_entry(app) + b'[Desktop Action open]\nExec=FlClash %u\n'):
+                            with mock.patch.dict(files, {desktop: entry}), self.assertRaisesRegex(
+                                    checker.PackageError, 'invalid_appimage_desktop'):
+                                checker.verify_appimage(package, expected, arch, app)
+
+
 @unittest.skipUnless(sys.platform=='linux','Real SquashFS reader uses Linux tools')
 class RealSquashFSReadbackTests(unittest.TestCase):
     def setUp(self):
@@ -80,12 +144,18 @@ class RealSquashFSReadbackTests(unittest.TestCase):
         bundle.mkdir(parents=True);(root/'dist').mkdir()
         for name in ('FlClash','FlClashCore','FlClashHelperService'):
             (bundle/name).write_bytes(b'\x7fELF'+(brand+arch+name).encode());(bundle/name).chmod(0o755)
+        c=fixture_context(brand,arch)
+        app=c['package_app_name']
+        appdir=root/(app+'.AppDir')
+        shutil.copytree(bundle,appdir)
+        (appdir/'AppRun').write_bytes(checker.APPIMAGE_APPRUN)
+        (appdir/'AppRun').chmod(0o755)
+        (appdir/(app+'.desktop')).write_bytes(desktop_entry(app))
         payload=root/'payload.squashfs'
-        subprocess.run(['mksquashfs',str(bundle),str(payload),'-noappend','-quiet','-processors','1'],
+        subprocess.run(['mksquashfs',str(appdir),str(payload),'-noappend','-quiet','-processors','1'],
                        check=True,capture_output=True,timeout=30)
         package=root/'dist/fixture.AppImage'
         package.write_bytes(runtime_header(62 if arch=='amd64' else 183)+payload.read_bytes())
-        c=context('linux',arch,flavor=brand,package_prefix='omo' if brand=='brand_a' else 'ds',targets=['appimage'])
         return root,bundle,payload,package,c
 
     def test_real_reader_both_brands_architectures_and_old_offset_negative(self):
@@ -109,6 +179,23 @@ class RealSquashFSReadbackTests(unittest.TestCase):
                     with self.assertRaisesRegex(checker.PackageError,'invalid_appimage_container'):
                         checker.verify(c,root/'dist',root/'build')
 
+    def test_real_reader_rejects_old_target_even_when_all_native_bytes_match(self):
+        for brand in ('brand_a', 'brand_b'):
+            with self.subTest(brand=brand):
+                root, _, payload, package, c = self.fixture(brand, 'amd64')
+                app = c['package_app_name']
+                appdir = root/(app+'.AppDir')
+                (appdir/'AppRun').write_bytes(checker.APPIMAGE_APPRUN.replace(b'FlClash', app.encode()))
+                subprocess.run(['mksquashfs', str(appdir), str(payload), '-noappend', '-quiet',
+                                '-processors', '1'], check=True, capture_output=True, timeout=30)
+                package.write_bytes(runtime_header() + payload.read_bytes())
+                with self.assertRaisesRegex(checker.PackageError, 'invalid_appimage_launcher'):
+                    checker.verify(c, root/'dist', root/'build')
+                audit = json.loads((root/'build/linux-package-audit.json').read_text())
+                self.assertFalse(audit['passed'])
+                self.assertEqual(audit['stage'], 'appimage_readback')
+                self.assertEqual(audit['error']['code'], 'invalid_appimage_launcher')
+
     def test_formal_normalize_verify_and_upload_stop_with_diagnostic(self):
         root,bundle,payload,package,c=self.fixture('brand_a','amd64')
         c['targets']=['deb','appimage']
@@ -116,7 +203,7 @@ class RealSquashFSReadbackTests(unittest.TestCase):
         control.chmod(0o755)
         (control/'control').write_text('Package: fixture\nVersion: 1:0.0.1+30\nArchitecture: amd64\n'
             'Maintainer: Fixture <fixture@example.invalid>\nDescription: public readback fixture\n',encoding='utf-8')
-        shutil.copytree(bundle,debroot/'usr/share/OmoFly')
+        shutil.copytree(bundle,debroot/'usr/share'/c['package_app_name'])
         subprocess.run(['dpkg-deb','--build',str(debroot),str(root/'dist/fixture.deb')],
                        check=True,capture_output=True,timeout=30)
         (root/'build/release-context.json').write_text(json.dumps(c),encoding='utf-8')

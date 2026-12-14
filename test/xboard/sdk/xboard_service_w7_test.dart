@@ -126,7 +126,7 @@ void main() {
     });
   });
 
-  group('checkout CheckoutOutcome 5 分支映射（Property 2 零穿透）', () {
+  group('checkout 两种链接归一到外部支付（Property 2 零穿透）', () {
     Future<ui.CheckoutOutcomeUi> checkoutWith(CheckoutOutcome o) async {
       when(() => apis.orderApi.checkoutOrder(any(), any()))
           .thenAnswer((_) async => o);
@@ -139,10 +139,20 @@ void main() {
       expect(r, isA<ui.CheckoutRedirect>());
       expect((r as ui.CheckoutRedirect).url, 'https://pay');
     });
-    test('QrCode → ui.CheckoutQrCode', () async {
-      final r = await checkoutWith(const CheckoutQrCode(qrCodeUrl: 'https://qr'));
-      expect((r as ui.CheckoutQrCode).qrCodeUrl, 'https://qr');
-    });
+    for (final url in ['https://pay.example/abc?sig=a%2Bb', 'alipays://platformapi/startapp?appId=123']) {
+      test('旧通道的支付链接仍由系统打开：$url', () async {
+        final r = await checkoutWith(CheckoutQrCode(qrCodeUrl: url));
+        expect((r as ui.CheckoutRedirect).destination.toString(), url);
+      });
+    }
+
+    for (final value in ['opaque-data', 'javascript:alert(1)', 'file:///tmp/pay', 'https://user@pay.invalid']) {
+      test('不可跳转的返回值不作支付成功或重复提交：$value', () async {
+        final r = await checkoutWith(CheckoutQrCode(qrCodeUrl: value));
+        expect((r as ui.CheckoutRedirect).destination, isNull);
+        verify(() => apis.orderApi.checkoutOrder('T', 'alipay')).called(1);
+      });
+    }
     test('Paid → ui.CheckoutPaid', () async {
       expect(await checkoutWith(const CheckoutPaid()), isA<ui.CheckoutPaid>());
     });

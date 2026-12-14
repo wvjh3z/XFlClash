@@ -255,6 +255,28 @@ void main() {
   final third = _order('TRADE-PROC', '第三条记录', XbOrderStatus.processing);
 
   for (final width in [390.0, 1000.0]) {
+    testWidgets('非法订单号只进待核实分组，点击不打开详情 $width', (tester) async {
+      final service = _serviceWith([
+        _order('A/B', '异常待付单', XbOrderStatus.pending),
+        _order(' A ', '异常历史单', XbOrderStatus.completed),
+      ]);
+      await _pumpOrders(tester, service, width: width);
+      expect(find.text('待核实订单'), findsOneWidget);
+      expect(find.text('状态待核实'), findsNWidgets(2));
+      expect(find.text('需要处理'), findsNothing);
+      expect(find.text('继续支付'), findsNothing);
+      expect(find.text('历史订单'), findsNothing);
+      for (final label in ['异常待付单', '异常历史单']) {
+        final row = find.text(label, findRichText: true);
+        final card = find.ancestor(of: row, matching: find.byType(XbCard));
+        expect(tester.widget<XbCard>(card).onTap, isNull);
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        expect(find.byType(OrderPaymentPage), findsNothing);
+      }
+      verifyNever(() => service.getOrder(any()));
+    });
+
     testWidgets('跨页待付置顶，历史列表大幅跳滚后仍打开正确原单 $width', (tester) async {
       final service = _MockService();
       final rows = [

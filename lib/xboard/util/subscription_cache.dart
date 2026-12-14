@@ -91,7 +91,10 @@ class SubscriptionCache {
   Future<void> clearForOwner(String userIdHash) async {
     await _serialize(userIdHash, () async {
       final prefs = await _prefs;
-      await prefs.remove(keyFor(userIdHash));
+      // remove 先移除内存值，持久层失败时仍须通知退出编排。
+      if (!await prefs.remove(keyFor(userIdHash))) {
+        throw StateError('Failed to remove subscription cache');
+      }
     });
   }
 }

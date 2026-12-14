@@ -813,32 +813,6 @@ pub fn focus() -> Result<(), String> {
     })
 }
 
-pub fn focus_borrowed(handle: usize) -> Result<(), String> {
-    on_main(move |_| focus_live_window(handle))
-}
-
-fn focus_live_window(handle: usize) -> Result<(), String> {
-    unsafe {
-        // Compare addresses against GTK's live windows before dereferencing.
-        let windows = gtk_sys::gtk_window_list_toplevels();
-        let mut node = windows;
-        let mut found = None;
-        while !node.is_null() {
-            let object = (*node).data;
-            if !object.is_null() && object as usize == handle {
-                found = Some(object.cast::<GtkWindow>());
-                break;
-            }
-            node = (*node).next;
-        }
-        glib_sys::g_list_free(windows);
-        let window = found.ok_or("Borrowed window is no longer available")?;
-        gtk_sys::gtk_window_deiconify(window);
-        gtk_sys::gtk_window_present(window);
-        Ok(())
-    }
-}
-
 pub fn close() -> Result<(), String> {
     on_main(|state| {
         unsafe { gtk_sys::gtk_window_close(state.require_window()?) };
@@ -1108,24 +1082,4 @@ pub fn start_dragging() -> Result<(), String> {
         }
         Ok(())
     })
-}
-
-#[cfg(test)]
-mod borrowed_window_tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "needs a GTK display"]
-    fn live_and_destroyed_handles() {
-        unsafe {
-            assert_ne!(gtk_sys::gtk_init_check(null_mut(), null_mut()), GFALSE);
-            assert!(focus_live_window(0).is_err());
-            assert!(focus_live_window(1).is_err());
-            let widget = gtk_sys::gtk_window_new(gtk_sys::GTK_WINDOW_TOPLEVEL);
-            let handle = widget as usize;
-            assert!(focus_live_window(handle).is_ok());
-            gtk_sys::gtk_widget_destroy(widget);
-            assert!(focus_live_window(handle).is_err());
-        }
-    }
 }

@@ -21,11 +21,11 @@ import tempfile
 REPO = Path(__file__).resolve().parents[1]
 PINNED_REVISION = "cdeeef2d8f8325bb6ae0bc86b39f56e4325d1a58"
 PATCH = REPO / "tool/patches/flutter_distributor_appimage.patch"
-PATCH_SHA256 = "81ecdfc3a997195a5b06a051fad92c7652b919dd8d3703c9e816372646fb3d2f"
+PATCH_SHA256 = "e82c517da7e054b4369f38924931486cd8348569184d2862e95290e19df6cb0b"
 OUTPUT = REPO / "build/packaging-tools/flutter_distributor"
 # Both sides are intentional: reject changed upstream input and changed patch
 # output, including an accidentally partial or already applied patch.
-SOURCE_HASHES = {'packages/flutter_app_packager/lib/src/makers/appimage/make_appimage_config.dart': ('50de5e7340123c45c1230578b6558dc80358bd330122311ca52e6062f2e676bc', 'c4fcb184a1d2fada58cdca6d5e9a66f26f25cd4aefb9ac7787e75c0951dc96cf'),
+SOURCE_HASHES = {'packages/flutter_app_packager/lib/src/makers/appimage/make_appimage_config.dart': ('50de5e7340123c45c1230578b6558dc80358bd330122311ca52e6062f2e676bc', '9e33b02a2daaf301cfb36dc5b6e47650899dac27343138ccfdd3d165cfc7cb40'),
  'packages/flutter_app_builder/lib/src/builders/app_builder.dart': ('39340543d89e6b9f5b98ea35bb6575dc355becf45365866c567fe1708b7c6581',
                                                                     '606fdd052397852b20b0ad076ce77c08bc9e79bf5b5c6ce969e58642c5807fa3'),
  'packages/flutter_app_builder/lib/src/builders/linux/build_linux_result.dart': ('154150d8ce1de02f466789825996967a3a537ffa1e5d49d1cb10e5a115323cd4',
@@ -37,7 +37,7 @@ SOURCE_HASHES = {'packages/flutter_app_packager/lib/src/makers/appimage/make_app
  'packages/flutter_app_packager/lib/src/api/make_config.dart': ('68bb37f1805dae3a26b4fdb0afe3803ab0c433b84a27d1d65e720a706c7381c9',
                                                                 '0ed58bc958cc0369447e371569ba3d9cdf8fd3ae72cdef1ce6ef59a7e14eab4b'),
  'packages/flutter_app_packager/lib/src/makers/appimage/app_package_maker_appimage.dart': ('3ff1a24f3496d1f885ba69b57fbba7fbe77be4ba1a21383c264aab5a79608cdd',
-                                                                                           '10247cc4e69f88f2bfd36b0e221cac9f22b3efa6d9869f005e59ad059637086b'),
+                                                                                           'f3460555a9f2286839ba86d6d58249e6f05140b2af25642c44adfebd0aadc723'),
  'packages/flutter_app_packager/lib/src/makers/deb/app_package_maker_deb.dart': ('d8d497fbb25f4fe132a442e3ae8bc04282222ecd2c737cf0c4d22941f8121678',
                                                                                  '5dd313d14e98e7c8dc12c1ff8bbf2239822b81d621cde62e14feb2b2331759e1'),
  'packages/flutter_app_packager/lib/src/makers/deb/make_deb_config.dart': ('bd4308391d84087937b66febd0623050ec0ceb248480814999275b53e153d22f',

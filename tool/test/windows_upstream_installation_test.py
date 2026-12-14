@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def body(source, name):
-    match = re.search(r'(?:function|procedure)\s+' + name + r'\b[^\n]*\n(?:var\n[^;]+;\n)?begin\n(.*?)\nend;', source, re.S)
+    match = re.search(r'(?:function|procedure)\s+' + name + r'\b[^\n]*\n(?:var\n(?:  [^\n]+;\n)+)?begin\n(.*?)\nend;', source, re.S)
     assert match, name
     return re.sub(r'//[^\n]*\n\s*', '', match[1].strip())
 
@@ -47,9 +47,10 @@ class InstallerTests(unittest.TestCase):
 
     def test_identity_and_upstream_launch_contract(self):
         source = (ROOT / 'windows/packaging/exe/inno_setup.iss').read_text(encoding='utf-8')
-        self.assertIn("Exec('taskkill', '/f /im ' + Processes[i], '', SW_HIDE, ewWaitUntilTerminated, ResultCode)", source)
-        self.assertIn("ChangeFileExt('{{EXECUTABLE_NAME}}', '') + 'Core.exe', '{#XbServiceName}.exe'", source)
-        self.assertIn("Exec(HelperPath, 'uninstall', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)", source)
+        self.assertNotIn('updatefrom', source.lower())
+        self.assertEqual(source.split('[Run]\n')[1].count('Filename:'), 1)
+        self.assertIn('nowait postinstall skipifsilent', source)
+        self.assertIn('RestartApplications=no', source)
         self.assertIn("Exec(AppPath, '--clear-stale-proxy', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)", source)
         self.assertNotIn('FlClash.exe', source)
         self.assertNotIn('FlClashHelperService', source)
@@ -57,6 +58,45 @@ class InstallerTests(unittest.TestCase):
         self.assertLess(native.index('--clear-stale-proxy'), native.index('FlutterWindow'))
         self.assertIn('RustApiFunction<bool (*)()>("flclash_clear_stale_proxy")', native)
         self.assertIn('return ClearStaleProxy() ? EXIT_SUCCESS : EXIT_FAILURE;', native)
+
+    def test_only_verified_images_are_stopped(self):
+        source = (ROOT / 'windows/packaging/exe/inno_setup.iss').read_text(encoding='utf-8')
+        self.assertNotRegex(source, r'(?i)taskkill|stop-process|/f /im')
+        stop = body(source, 'KillProcesses')
+        self.assertIn("AppDir := AddBackslash(ExpandConstant('{app}'));", stop)
+        self.assertIn("Processes := ['{{EXECUTABLE_NAME}}',\n"
+                      "    ChangeFileExt('{{EXECUTABLE_NAME}}', '') + 'Core.exe', '{#XbServiceName}.exe'];", stop)
+        self.assertIn('for j := 0 to Rows.Count-1 do', stop)
+        self.assertIn('XbCheckProcess(Row.ProcessId, AppDir + Processes[i], True);', stop)
+        self.assertNotIn('Exec(', stop)
+        self.assertIn('QueryFullProcessImageNameW@kernel32.dll', source)
+        self.assertIn('CompareStringOrdinal@kernel32.dll', source)
+        self.assertIn('XbCompareOrdinal(A, Length(A), B, Length(B), True) = 2', body(source, 'XbSamePath'))
+        self.assertEqual(source.count('XbTerminateProcess('), 2)  # declaration and one guarded call
+        check = body(source, 'XbCheckProcess')
+        self.assertIn('Handle := XbOpenProcess(Access, False, Pid);\n  if Handle = 0 then exit;', check)
+        self.assertIn('if not XbQueryImage(Handle, 0, Image, Size) then exit;\n'
+                      '    SetLength(Image, Size);\n'
+                      '    Result := XbSamePath(Image, Expected);\n'
+                      '    if Result and Stop then\n'
+                      '    begin\n'
+                      '      Result := XbTerminateProcess(Handle, 1);', check)
+        self.assertIn('finally\n    XbCloseHandle(Handle);', check)
+
+    def test_helper_uninstall_checks_registered_and_running_image(self):
+        source = (ROOT / 'windows/packaging/exe/inno_setup.iss').read_text(encoding='utf-8')
+        unregister = body(source, 'UnregisterHelperService')
+        self.assertIn(r"HelperPath := ExpandConstant('{app}\{#XbServiceName}.exe');", unregister)
+        self.assertIn("if FileExists(HelperPath) and XbOwnsHelperService(HelperPath) then\n"
+                      "    Exec(HelperPath, 'uninstall', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)", unregister)
+        owner = body(source, 'XbOwnsHelperService')
+        self.assertIn('Win32_Service.Name="{#XbServiceName}"', owner)
+        self.assertIn('if not XbHelperCommandMatches(Service.PathName, HelperPath) then exit;\n'
+                      '    Pid := Service.ProcessId;\n'
+                      '    if Pid = 0 then\n'
+                      "      Result := Service.State = 'Stopped'\n"
+                      '    else\n'
+                      '      Result := XbCheckProcess(Pid, HelperPath, False);', owner)
 
     def test_retired_script_and_formal_entry(self):
         self.assertFalse((ROOT / 'tool/windows/stop_brand_installation.ps1').exists())

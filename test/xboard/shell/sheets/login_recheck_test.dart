@@ -8,6 +8,7 @@ import 'package:fl_clash/xboard/models/bootstrap_payload.dart';
 import 'package:fl_clash/xboard/models/xb_domain_error.dart';
 import 'package:fl_clash/xboard/models/xb_result.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/providers/network_recovery_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/services/endpoint_race_controller.dart';
@@ -31,6 +32,7 @@ void main() {
     ]) {
       for (final change in [
         'success',
+        'recovery',
         'failure',
         'timeout',
         'bootstrap',
@@ -118,6 +120,15 @@ void main() {
           await t.tap(find.text('登录').last);
           await t.pumpAndSettle();
           expect(find.text('暂时连不上登录服务'), findsOneWidget);
+          if (change == 'recovery') {
+            c.read(networkRecoveryProvider.notifier).publish();
+            await t.pump();
+            expect(find.text('暂时连不上登录服务'), findsNothing);
+            expect(find.text('已找到可用线路'), findsOneWidget);
+            expect(find.text('网络已恢复，请重新登录。'), findsOneWidget);
+            expect(calls, 0);
+            expect(c.read(authStateProvider), AuthState.unauthenticated);
+          }
           final action = t
               .widget<TextButton>(
                 find.ancestor(
@@ -196,7 +207,7 @@ void main() {
           if (change == 'timeout') await t.pump(const Duration(seconds: 11));
           probe.complete(change != 'failure');
           await t.pumpAndSettle();
-          if (change == 'success' || change == 'authrebuild') {
+          if (['success', 'authrebuild', 'recovery'].contains(change)) {
             expect(find.text('已找到可用线路'), findsOneWidget);
             expect(selected, ['https://fixture.test']);
           } else {

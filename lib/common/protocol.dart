@@ -24,9 +24,7 @@ class LinuxProtocolRegistrationPlan {
     required this.applicationsDir,
   });
 
-  String get desktopId => _brandScheme == ''
-      ? 'flclash-url-handler.desktop'
-      : '$nativePackageName-url-handler.desktop';
+  String get desktopId => 'flclash-url-handler.desktop';
 
   String get desktopPath => '$applicationsDir/$desktopId';
 

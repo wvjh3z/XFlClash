@@ -38,7 +38,7 @@ class XbHomeQuota extends ConsumerWidget {
     final sub = stale
         ? ref.watch(staleAccountDisplayProvider)
         : profile?.asData?.value;
-    final hasPlan = sub != null && sub.planId != null;
+    final hasPlan = sub != null && !sub.hasNoPlan;
     final valid = hasPlan && sub.totalBytes > 0 && sub.usedBytes >= 0;
     final expiry = ref.watch(
       subscriptionExpiryProvider(hasPlan ? sub.expiredAt : null),

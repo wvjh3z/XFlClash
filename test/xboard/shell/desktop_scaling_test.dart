@@ -30,6 +30,7 @@ import 'package:fl_clash/xboard/shell/widgets/xb_nav_rail.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_connect_orb.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_line_card.dart';
 import 'package:fl_clash/xboard/shell/tabs/mine/mine_tab.dart';
+import 'package:fl_clash/xboard/shell/tabs/mine/xb_settings_page.dart';
 
 import '_net_detection_stub.dart';
 import '_fixture_delay_core.dart';
@@ -176,6 +177,45 @@ void responsiveShellTest(
 }
 
 void main() {
+  responsiveShellTest('单列我的：有侧栏仅保留可搜索设置，底栏模式打开无搜索整页', (tester) async {
+    final container = await pumpAt(
+      tester,
+      const Size(900, 800),
+      useWidthGate: true,
+    );
+    await selectShellTab(tester, '我的');
+    final mineSettings = find.descendant(
+      of: find.byType(MineTab),
+      matching: find.text('设置'),
+    );
+    final page = find.byType(XbSettingsPage);
+    final search = find.descendant(of: page, matching: find.byType(TextField));
+    for (final width in [601.0, 900.0, 1039.0]) {
+      await resizeShell(tester, container, width);
+      expect(find.byType(MineTab), findsOneWidget);
+      expect(find.descendant(
+        of: find.byType(XbNavRail), matching: find.text('设置'),
+      ).hitTestable(), findsOneWidget);
+      expect(mineSettings, findsNothing);
+      await selectShellTab(tester, '设置');
+      expect(tester.widget<XbSettingsPage>(page).embedded, isTrue);
+      expect(search.hitTestable(), findsOneWidget);
+      await selectShellTab(tester, '我的');
+    }
+
+    await resizeShell(tester, container, 600);
+    expect(find.byType(XbNavRail), findsNothing);
+    expect(mineSettings, findsOneWidget);
+    await tester.ensureVisible(mineSettings);
+    await tester.tap(mineSettings);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.widget<XbSettingsPage>(page).embedded, isFalse);
+    expect(Navigator.of(tester.element(page)).canPop(), isTrue);
+    expect(search, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   responsiveShellTest('真实宽度 gate：600/601 缩放切换导航并保留当前 Tab', (tester) async {
     final container = await pumpAt(
       tester,

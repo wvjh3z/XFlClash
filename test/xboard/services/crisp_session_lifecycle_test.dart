@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:crisp_chat/crisp_chat.dart';
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rust_api/rust_api.dart' show RustLib, RustLibApi;
+import 'package:flutter/services.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
@@ -162,22 +162,20 @@ class DesktopWindowHarness {
   }
 }
 
-class _WindowApi extends Mock implements RustLibApi {
-  @override
-  Future<void> crateApiWindowWindowFocusBorrowed({required BigInt handle}) async {
-    final harness = DesktopWindowHarness.instances[handle.toInt()]!;
-    harness.foregroundCalls++;
-    await harness.pendingForeground?.future;
-  }
-}
-
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('xboard/desktop');
   registerFallbackValue((String _) => false);
-  setUpAll(() => RustLib.initMock(api: _WindowApi()));
-  tearDownAll(RustLib.dispose);
   late FakeDriver driver;
   setUp(() async {
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'focusBorrowedWindow');
+      final harness = DesktopWindowHarness.instances[call.arguments as int]!;
+      harness.foregroundCalls++;
+      await harness.pendingForeground?.future;
+      return true;
+    });
+    addTearDown(() => binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
     SharedPreferences.setMockInitialValues({});
     XboardConfig.bind(
       const XboardConfig(

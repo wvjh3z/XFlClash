@@ -10,11 +10,7 @@
 #   接缝点 + 锚点是上游 sync 的命脉。若有人改了 FlClash 既有文件（接缝点上下文）
 #   或锚点清单却没同步行号，会埋下 sync 时才爆的雷。pre-commit 在提交时拦截。
 #
-# 性能优化（只在相关文件变动时校验，不拖慢日常 lib/xboard/ commit）:
-#   仅当本次 staged 改动触及以下任一时才跑校验：
-#     - 任何接缝点 / 锚点指向的 FlClash 既有文件（lib/main.dart, lib/common/,
-#       lib/state.dart, lib/providers/, lib/models/, lib/enum/, android gradle）
-#     - 校验器 tool/check-line-anchors.dart 本身
+# 所有非空提交都校验，避免漏掉删除、测试、平台与插件入口。
 #   Docs 是独立仓库；只改文档需在 Docs/DEVELOPMENT.md 所列流程中手动跑守卫。
 #
 # 跳过（仅紧急，不推荐）:
@@ -29,29 +25,14 @@ REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 VALIDATOR="$REPO_ROOT/tool/check-line-anchors.dart"
 
-# 校验器不存在（老 working copy）则跳过，向后兼容
-if [[ ! -f "$VALIDATOR" ]]; then
+if git diff --cached --quiet --; then
     exit 0
 fi
 
-# staged 文件列表（仅 Added/Copied/Modified/Renamed，不含删除）
-STAGED="$(git diff --cached --name-only --diff-filter=ACMR || true)"
-if [[ -z "$STAGED" ]]; then
-    exit 0
-fi
-
-# 触发校验的路径前缀 / 文件（接缝点 + 锚点指向的 FlClash 既有文件 + 锚点/校验器资产本身）
-TRIGGER_REGEX='^(lib/main\.dart|lib/state\.dart|lib/common/|lib/providers/|lib/models/|lib/enum/|android/app/build\.gradle\.kts|build\.yaml|pubspec\.yaml|tool/check-line-anchors\.dart|tool/check-seam-whitelist\.dart)|flclash-anchors\.md$'
-
-if ! echo "$STAGED" | grep -qE "$TRIGGER_REGEX"; then
-    # 本次 commit 未触及接缝点/锚点相关文件，跳过校验（日常 lib/xboard/ 改动走这里）
-    exit 0
-fi
-
-echo "[pre-commit] 检测到接缝点/锚点相关文件变动 → 跑 DD-21 行号锚点 + 接缝点白名单校验…"
+echo "[pre-commit] 校验暂存锚点及接缝白名单…"
 
 # (a) DD-21 行号锚点校验（已登记接缝点行号是否漂移）
-if ! dart --packages="$REPO_ROOT/.dart_tool/package_config.json" "$VALIDATOR" 2>&1; then
+if ! dart --packages="$REPO_ROOT/.dart_tool/package_config.json" "$VALIDATOR" --cached 2>&1; then
     cat >&2 <<'EOF'
 
 [pre-commit] ✗ 行号锚点校验未通过 —— FlClash 引用已漂移/丢失。
@@ -69,7 +50,10 @@ fi
 
 # (b) 接缝点白名单完整性校验（改了 FlClash 既有文件却没登记 PATCHES.md）
 SEAM_VALIDATOR="$REPO_ROOT/tool/check-seam-whitelist.dart"
-if [[ -f "$SEAM_VALIDATOR" ]]; then
+if [[ ! -f "$SEAM_VALIDATOR" ]]; then
+    echo "[pre-commit] 缺少接缝白名单校验器" >&2
+    exit 1
+else
     # 克隆不一定有 upstream/main；允许显式选择经核对的真实上游提交。
     # 不退回 HEAD，否则会把只检查本次改动误写成完整 fork 检查。
     SEAM_BASELINE="$(git config --get xflclash.seamBaseline || true)"
@@ -81,7 +65,7 @@ if [[ -f "$SEAM_VALIDATOR" ]]; then
 
 修复（Docs/CONVENTIONS.md）：
   - 有意接缝点 → 核对任务授权，未授权时确认范围 → PATCHES.md 加接缝点段（diff + 锚点）
-  - 误改 upstream → git checkout 还原
+  - 对照真实上游审阅索引和工作树，不自动覆盖已有改动
 
 紧急跳过（不推荐）: git commit --no-verify -m "..."
 EOF

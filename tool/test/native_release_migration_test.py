@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -108,6 +109,12 @@ class NativeInputTests(unittest.TestCase):
     def test_arm_flutter_source_ref_and_macos_pods_follow_pinned_baseline(self):
         text=(ROOT/'.github/workflows/release-package.yml').read_text(encoding='utf-8')
         self.assertIn(native.PINS['flutter_revision'],text)
+        # The retired upstream workflow is no longer the brand's Flutter pin.
+        versions = re.findall(r"(?m)^\s*flutter-version:.*\|\| '(\d+\.\d+\.\d+)'", text)
+        self.assertEqual(len(versions), 1)
+        self.assertGreaterEqual(tuple(map(int, versions[0].split('.'))), (3, 50, 1))
+        golden = json.loads((ROOT/'test/xboard/golden/environment.json').read_text(encoding='utf-8'))
+        self.assertEqual(versions[0], golden['runtime']['frameworkVersion'])
         self.assertIn("(matrix.platform == 'linux' || matrix.platform == 'windows') && matrix.arch == 'arm64' && 'master' || 'stable'",text)
         self.assertIn("platform :osx, '12.0'",(ROOT/'macos/Podfile').read_text(encoding='utf-8'))
         for mode in ('Debug','Release'):

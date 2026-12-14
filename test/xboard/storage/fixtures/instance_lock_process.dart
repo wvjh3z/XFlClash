@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:fl_clash/common/lock.dart';
+import 'package:fl_clash/xboard/storage/data_directory_lock.dart';
 
 Future<void> main(List<String> args) async {
-  final lock = SingleInstanceLock(lockFilePath: () async => args[0]);
+  final lock = DataDirectoryLock(lockFilePath: () async => args[0]);
   try {
     // Same object, concurrent/repeated acquisition must keep the original handle.
     final acquired = await Future.wait([lock.acquire(), lock.acquire()]);

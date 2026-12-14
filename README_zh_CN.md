@@ -12,11 +12,13 @@ XFlclash 是 [FlClash](https://github.com/chen08209/FlClash) 的二次开发，�
 
 从[客户端维护入口](docs/README.md)查看当前状态、访问条件、工作区准备、任务流程和验收。SDK与共享Docs是私有平级仓库，访问与准备方法统一见该入口。
 
+获授权后，按 [Release Package 流程](docs/maintainers/WORKFLOWS.md#github正式构建需单独授权)构建 XFlclash 品牌客户端。
+
 [协作规则](AGENTS.md) · [产品变更](CHANGELOG_XBOARD.md) · [安全决定](SECURITY.md)
 
 ## FlClash 上游参考
 
-下方保留上游介绍、截图、下载和构建资料，适用对象为 FlClash。上游下载链接安装 FlClash，品牌 XFlclash 应按上面的 fork 流程构建。保留 FlClash 原作者归属及 [GPL-3.0 许可证](LICENSE)。
+下方预览和下载链接均属于上游 FlClash，不适用于 XFlclash 品牌客户端。保留 FlClash 原作者归属及 [GPL-3.0 许可证](LICENSE)。
 
 [![Downloads](https://img.shields.io/github/downloads/chen08209/FlClash/total?style=flat-square&logo=github)](https://github.com/chen08209/FlClash/releases/)[![Last Version](https://img.shields.io/github/release/chen08209/FlClash/all.svg?style=flat-square)](https://github.com/chen08209/FlClash/releases/)[![License](https://img.shields.io/github/license/chen08209/FlClash?style=flat-square)](LICENSE)
 
@@ -24,14 +26,11 @@ XFlclash 是 [FlClash](https://github.com/chen08209/FlClash) 的二次开发，�
 
 基于ClashMeta的多平台代理客户端，简单易用，开源无广告。
 
-on Desktop:
-<p style="text-align: center;">
-    <img alt="desktop" src="snapshots/desktop.gif">
-</p>
-
-on Mobile:
-<p style="text-align: center;">
-    <img alt="mobile" src="snapshots/mobile.gif">
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="snapshots/preview-dark.png">
+    <img alt="上游 FlClash 桌面端与移动端预览" src="snapshots/preview.png" width="92%">
+  </picture>
 </p>
 
 ## Features
@@ -69,69 +68,13 @@ on Mobile:
     com.follow.clash.action.TOGGLE
    ```
 
-## Download
+## 下载上游 FlClash
 
 <a href="https://chen08209.github.io/FlClash-fdroid-repo/repo?fingerprint=789D6D32668712EF7672F9E58DEEB15FBD6DCEEC5AE7A4371EA72F2AAE8A12FD"><img alt="Get it on F-Droid" src="snapshots/get-it-on-fdroid.svg" width="200px"/></a> <a href="https://github.com/chen08209/FlClash/releases"><img alt="Get it on GitHub" src="snapshots/get-it-on-github.svg" width="200px"/></a>
 
-## Build
+## 构建上游 FlClash
 
-1. 更新 submodules
-   ```bash
-   git submodule update --init --recursive
-   ```
-
-2. 安装 `Flutter` 以及 `Golang` 环境
-
-3. 构建应用
-
-    - android
-
-        1. 安装  `Android SDK` ,  `Android NDK`
-
-        2. 设置 `ANDROID_NDK` 环境变量
-
-        3. 运行构建脚本
-
-           ```bash
-           dart setup.dart android
-           ```
-
-    - windows
-
-        1. 你需要一个windows客户端
-
-        2. 安装 `GCC`，`Inno Setup`
-
-        3. 运行构建脚本
-
-           ```bash
-           dart setup.dart windows
-           ```
-
-    - linux
-
-        1. 你需要一个linux客户端
-
-        2. 依赖会由 setup 脚本自动安装，也可以手动安装：
-           ```bash
-           sudo apt-get install -y libayatana-appindicator3-dev libkeybinder-3.0-dev
-           ```
-
-        3. 运行构建脚本
-
-           ```bash
-           dart setup.dart linux
-           ```
-
-    - macOS
-
-        1. 你需要一个macOS客户端
-
-        2. 运行构建脚本
-
-           ```bash
-           dart setup.dart macos
-           ```
+[FlClash v0.9.5 构建说明](https://github.com/chen08209/FlClash/blob/deba70d80d2af509171f9c6465de9d14719f0399/README_zh_CN.md#从源码构建)仅适用于单独检出的上游仓库。构建 XFlclash 请从[客户端维护入口](docs/README.md)开始。
 
 ## Star
 

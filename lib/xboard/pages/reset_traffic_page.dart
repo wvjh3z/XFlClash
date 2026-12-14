@@ -587,12 +587,8 @@ class _ResetTrafficPageState extends ConsumerState<ResetTrafficPage> {
     );
   }
 
-  String _usedPercent(XbDomainSubscription subscription) {
-    final percent = subscription.usedBytes >= subscription.totalBytes
-        ? 100.0
-        : (subscription.usedBytes * 1000 ~/ subscription.totalBytes) / 10;
-    return percent.toStringAsFixed(1);
-  }
+  String _usedPercent(XbDomainSubscription subscription) =>
+      xbUsagePercent(subscription.usedBytes, subscription.totalBytes);
 
   Widget _subscriptionDetails(XbDomainSubscription subscription) {
     final expiry = subscription.expiredAt;

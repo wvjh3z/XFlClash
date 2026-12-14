@@ -35,8 +35,9 @@ void main() {
         final value = await retryProfileDatabaseWrite(
           () async {
             attempts++;
-            if (attempts < 3)
+            if (attempts < 3) {
               throw SqliteException(extendedResultCode: code, message: 'busy');
+            }
             return 42;
           },
           ensureCurrent: () => checks++,
@@ -118,6 +119,7 @@ void main() {
       final file = File('${temp.path}/database.sqlite');
       final raw = NativeDatabase(file);
       await raw.ensureOpen(_UnmigratedDatabase());
+      await raw.runCustom('PRAGMA journal_mode = WAL');
       await raw.runCustom('BEGIN IMMEDIATE');
       final client = Database(openProfileDatabase(file));
       try {
@@ -200,7 +202,7 @@ void main() {
     );
 
     test(
-      'actual worker uses the brand busy handler, rollback journal and v0.9.5 schema',
+      'actual worker uses the brand busy handler, WAL and v0.9.5 schema',
       () async {
         expect(
           (await client.customSelect('PRAGMA busy_timeout').getSingle())
@@ -214,7 +216,7 @@ void main() {
               .data
               .values
               .single,
-          'delete',
+          'wal',
         );
         expect(
           (await client.customSelect('PRAGMA user_version').getSingle())

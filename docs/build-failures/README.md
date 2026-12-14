@@ -2,13 +2,45 @@
 
 <a id="构建失败经验索引"></a>
 
+### v0.9.5 · 桌面插件迁移：延迟绑定的通道断言
+
+2026-12-14，Linux x64 / Flutter 3.50.1。启用 `XB_FORM_A=true` 时，`xb_startup_late_window_binding_test.dart` 在第 7 秒检查可见性得到 false，启动组 2 通过、1 失败。原测试在受保护的启动区间内执行通道回调断言，异常可被平台通道转成启动重试，掩盖实际调用。改为回调只记录 `MethodCall` 并模拟显窗，在测试区间断言方法名、非激活参数、绑定前后可见性和调用次数；未调整生产超时或放宽断言。相同入口 3/3 通过，覆盖 Rust 未就绪、失败和迟到后首次隐藏再显窗。通道缺失、原生拒绝和错误句柄另见 `desktop_window_bridge_test.dart`。这不是 Windows 实机验收。
+
+```bash
+python3 tool/flutter_check.py --no-pub --dart-define=XB_FORM_A=true test/xboard/widgets/xb_startup_window_entry_test.dart test/xboard/widgets/xb_startup_runner_fallback_test.dart test/xboard/widgets/xb_startup_late_window_binding_test.dart
+```
+
+使用同一隔离副本时，准备、分析和测试串行执行；本轮并行尝试在等待独占锁时退出，未进入测试。恢复上游窗口 API 后，编辑器测试库须与 Dart 桥哈希 `279494019` 匹配，不能沿用迁移前的 `2057839429` 或跳过加载校验。
+
+**隔离资产前置**：品牌 B 托盘测试在 `tool/system_icon_assets.dart` 的 `_safeFile` 失败。隔离目录已有 `system_icons`，但漏了 `flavors/brand_b/assets/icons/brand_b.png`。补齐跟踪的原图后双品牌密度与状态检查通过。扩展执行 `tool/test/inject_system_icons_cli_test.dart` 时若在 `setUp` 复制文件失败，还要从仓库提供两品牌公开的 `windows_installer.yaml`。CLI 自行生成合成 `flavor.yaml`，勿拷入真实配置；不要通过跳过路径、哈希检查或重新生成图标来处理副本缺件。
+
+补齐后用 `python3 tool/flutter_check.py --no-pub test/xboard/config/xb_macos_tray_assets_test.dart test/common/tray_menu_test.dart tool/test/inject_system_icons_cli_test.dart` 复验，40/40 通过，含错误输入拒绝和 A/B/A 重注入。
+
+### v0.9.5 · 接缝复核：文件库日志模式与 AppImage 入口（源码已处理，成品待验）
+
+复核后，`openProfileDatabase` 先设 1000ms 再启 WAL。上游原断言保留，新旧库、并发写锁及含 WAL 已提交数据的备份恢复通过；受锁的旧 DELETE 库可能先返回 BUSY，释放后可重新打开。AppRun 改为使用 CMake 识别的实际程序名，双品牌模拟 AppDir 通过，回退短名均 127。完整矩阵及设备边界见下方审计。以下为修复前证据。
+
+2026-12-14，`4f0c74a7` 含工作区。`test/database/read_apart_test.dart:59` 在新库要求 `wal`，品牌主库默认得到 `delete`。与品牌数据库访问和迁移测试合跑 20 通过、1 失败。临时库新建、预设 DELETE、预设 WAL 三组分别得到 delete/delete/wal，均为 1000ms，读、监听和快照回读通过。当前 `openProfileDatabase` 只设忙等待，主库备份已用 `VACUUM INTO`。未调整策略，不能用对照结果掩盖原断言失败。
+
+固定 distributor 的 AppRun 模板使用包短名，Linux CMake 安装名为 `FlClash`。用无业务逻辑的模拟 AppDir 检验两品牌：仅有安装名时均退出 127，加入匹配别名后均为 0。未运行正式打包器或成品；须以真实解包布局、启动及参数传递复核。详见[接缝审计](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/seam-review-20261214/README.md)。
+
+**测试环境复盘**：首次合跑隔离副本缺 Android `Components.kt`、独立 Dart 进程的 SQLite 临时动态库路径也不可用。补齐四个原生通道源和 Components，数据库进程与会启动 Dart 的工具夹具分批，原等待预算和重试断言未改弱。原版发布契约还需要站点脚本、Homebrew 模板及五份平台配置；在准备好的无 Git 副本补齐后 26 项通过。Linux 默认 `/bin/sh` 为 Bash 时可原地执行最后一条命令，测试仅检查父进程名会在新旧补丁都失败；现在同时核验执行器代码及 Bash 写入的命令路径，直接执行反例仍失败。
+
+**移除 qr 依赖**：初次直接移除导致 Flutter 收集结果丢失上游内置编码器对应的 Dart QR 许可。使用 `flutter.licenses` 和仅该声明文件的 LF 规则补齐后，旧版与当前收集内容一致，独立 `LicenseRegistry` 断言仅一份。首次隔离二维码测试漏带 Prism 锁定版本的 `models.freezed.dart`，补齐后通过。直接用缺少 SDK 生成文件的工作树分析会报 ConfigModel 等属性不存在；应在完成双仓生成的隔离副本核验，勿按缺失的生成字段改写协议。
+
 ### v0.9.5 · 上游 lint 与品牌兼容边界
+
+返佣页切换原始整数分后，`typography_test.dart` 同时报合计行新增命中和旧 `xbYuan(cents / 100)` 行过期。确认 `amount.copyWith(fontSize: 24)` 未变，仅在 `brand_compatibility.json` 同一规则和文件下替换该行，次数不变。复验需同时跑 `brand_compatibility_test.dart` 和 `typography_test.dart`，不扩大字号豁免。
 
 2026-12-14，Linux x64 / Flutter 3.50.1，`6802b8a3` 含工作区。最初 14 类失败中，`internal_marks` 在无 Git 的导出目录退出 128，并未扫描实际内容。使用隔离依赖、在真实 Git 根复核后，发现资料目录写法及坐标变量被误识别；文档改为已核实的链接或明确的相对地址，图标夹具按几何含义重命名。迁移测试 `show rsFeature` 和直接在断言里使用该开关均不属于裁剪器支持的形式，改用受支持条件并保留关闭前提。输入法、分层、导入、过期断点按源码修复，不修改对应检查条件。
 
 八项品牌兼容检查按规则、文件、原命中行及次数复核，清单与检查工具必须一起提供。独立反例首次漏带上游已有白名单的三个文件，原有字段有效性检查如期失败；补齐原始文件后 9 个对照通过。副本重复命中与新增代码分别触发全部八类失败，移除已登记声明也触发过期错误。真实 Git 检出纯 Dart 39 通过，动态本地化在授权隔离副本 4 通过。完整范围及后续升级要求见 [Docs 登记](https://github.com/wvjh3z/proxy-suite-docs/blob/main/PATCHES.md#v095-品牌-lint-兼容登记2026-12-14)。不将目录排除或重新采集全部失败作为修复方式。
 
 ### v0.9.5 · 逐屏复查后的交易和大字回归
+
+2026-12-14 对 `4f0c74a7` 再审，原组件与截图回归 4281 通过、12 跳过，新增隔离探针 33 通过、36 失败。历史查单用例没有覆盖断网后二维码仍在前台，也没有覆盖首卡已移出列表缓存；过期拦截用例没有从“我的”真实刷新回调进入资料错误态。两宽对照分别显示正常联网会查单、明确同步拒绝仍能拦截。另有发码提交竞态、嵌套返回双退、长套餐名溢出等。详见平级 Docs `../Docs/evidence/brand-ui-20261214/screen-audit.md` 的 R1–R12，内含输入、正负控与适用范围。
+
+后续工作区修复：前台扫码遮罩使常规路由恢复被跳过，改为核对活动码的只读恢复；手查直接跳顶后，8/24 渠道首卡重建会使滚动位置再偏移 181 个逻辑像素，下一帧按状态键二次校正，单渠道和后台轮询为对照。仅在请求函数内缓存限制时，直接替换资料来源的 6 例仍失败；现按会话观察已验证的资料成功结果，刷新失败保留拒绝，展示缓存不参与。发码请求号延后到实际提交，进度窗与内层导航分开处理返回。测试需等待导航退场、按 inactive→hidden→inactive→resumed 模拟前后台，宽窗设置入口需限定侧栏和我的区域，不把保活页标题算作入口。复测 69 个探针全部通过。游客桌面新增协议入口造成 999 像素差异，最终按用户批准的单张实际候选及摘要更新；其他基线未改。均为隔离检查，未打包或验证真实业务。
 
 2026-12-14，Linux x64 / Flutter 3.50.1，`6802b8a3` 含工作区。标准截图未覆盖 640×320 横屏及两倍字号：首启和普通更新原先只有中段能滚或内容固定，按钮落出视口；连接球、底栏固定空间与双列返佣标题也会溢出。改成整窗可滚、操作区可增长、球内大字紧凑排布、标题可换行。用实际拖动和命中检查按钮，不只判断存在。复用旧登录截图夹具时曾因新 `pumpShell` 已支持字号和亮度而重复注入 `brightness`；移除临时重复参数后登录及账户 32 例、交易 41 例通过。
 

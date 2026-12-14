@@ -17,7 +17,9 @@ import 'package:fl_clash/xboard/models/xb_domain_error.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/models/xb_invite.dart';
 import 'package:fl_clash/xboard/models/xb_result.dart';
+import 'package:fl_clash/xboard/pages/legal_pages.dart' show PrivacyPage, TermsPage;
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/providers/subscription_expiry.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
@@ -543,6 +545,26 @@ void main() {
     expect(find.text('退出登录'), findsNothing);
   });
 
+  for (final width in [320.0, 1280.0]) {
+    for (final (label, page) in [('服务条款', TermsPage), ('隐私政策', PrivacyPage)]) {
+      testWidgets('游客协议页脚只出现一次，$width 可打开$label', (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width, 1000);
+        addTearDown(tester.view.reset);
+        await pumpMine(tester, auth: AuthState.unauthenticated);
+        expect(find.text('登录即同意'), findsOneWidget);
+        expect(find.text('服务条款'), findsOneWidget);
+        expect(find.text('隐私政策'), findsOneWidget);
+        final link = find.text(label);
+        await tester.ensureVisible(link);
+        await tester.tap(link);
+        await tester.pumpAndSettle();
+        expect(find.byType(page), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
   testWidgets('手机三组菜单依次展示，退出位于应用卡外', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 1400);
@@ -574,6 +596,121 @@ void main() {
     expect(find.text('退出登录'), findsOneWidget);
     // 邮箱后有复制按钮（已登录账号卡）。
     expect(find.byIcon(Icons.content_copy), findsOneWidget);
+  });
+
+  for (final width in [320.0, 390.0, 1280.0]) {
+    for (final name in [null, '套餐', '测试套餐' * 5]) {
+      testWidgets('$width 无到期日：${name ?? '无套餐'}，邮箱复制可达', (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width, 1000);
+        addTearDown(tester.view.reset);
+        final sub = _sub(total: name == null ? 0 : gb, used: 0).copyWith(
+          planName: name,
+          planId: name == null ? null : 1,
+          expiredAt: null,
+        );
+        await pumpMine(tester, auth: AuthState.authenticated, sub: sub);
+        expect(find.text(name ?? '未订阅套餐', findRichText: true), findsOneWidget);
+        expect(find.text('长期有效'), name == null ? findsNothing : findsOneWidget);
+        expect(find.text('登录即同意'), findsNothing);
+        expect(tester.getSize(find.text(sub.email)).width, greaterThan(0));
+        expect(find.byIcon(Icons.content_copy).hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
+  for (final (planId, total, freshName) in [(1, 0, '专业版'), (null, gb, null)]) {
+    testWidgets('桌面账号卡与侧栏在刷新前后忽略无套餐残留信息 id=$planId total=$total', (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final previous = _sub(total: total, used: 0).copyWith(
+        planId: planId,
+        expiredAt: DateTime(2030, 6, 1),
+        resetDay: 3,
+      );
+      final service = _MockService();
+      final refresh = Completer<XbResult<XbDomainSubscription>>();
+      when(service.getInviteInfo).thenAnswer((_) async => XbSuccess(_inviteInfo(10)));
+      when(service.getSubscription).thenAnswer((_) async => XbSuccess(previous));
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          authStateProvider.overrideWith(() => _FakeAuth(AuthState.authenticated)),
+          expiryClockProvider.overrideWithValue(() => DateTime(2030, 5, 1)),
+          xboardServiceProvider.overrideWithValue(service),
+        ],
+        child: MaterialApp(home: Scaffold(body: Row(children: [
+          XbNavRail(currentIndex: 3, onTap: (_) {}, onTapAccount: () {}),
+          const Expanded(child: MineTab()),
+        ]))),
+      ));
+      await tester.pumpAndSettle();
+
+      void expectNoPlan() {
+        expect(find.text('未订阅套餐', findRichText: true), findsNWidgets(2));
+        expect(find.text('专业版', findRichText: true), findsNothing);
+        expect(find.textContaining('06-01'), findsNothing);
+        expect(find.textContaining('流量重置'), findsNothing);
+        expect(find.text('长期有效'), findsNothing);
+      }
+
+      expect(find.text(previous.email), findsNWidgets(2));
+      expectNoPlan();
+      when(service.getSubscription).thenAnswer((_) => refresh.future);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(MineTab)),
+        listen: false,
+      );
+      container.invalidate(userProfileProvider);
+      await tester.pump();
+      expect(find.text('正在同步账号信息'), findsOneWidget);
+      expect(find.text('正在同步账号资料…'), findsOneWidget);
+      expectNoPlan();
+
+      refresh.complete(XbSuccess(previous.copyWith(
+        planId: 1,
+        totalBytes: gb,
+        planName: freshName,
+      )));
+      await tester.pumpAndSettle();
+      expect(find.text(freshName ?? '套餐', findRichText: true), findsNWidgets(2));
+      expect(find.textContaining('06-01'), findsNWidgets(2));
+      expect(find.textContaining('流量重置'), findsOneWidget);
+    });
+  }
+
+  testWidgets('资料同步完成后，账号卡与侧栏同时跨过到期时刻', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final deadline = DateTime(2030, 6, 1, 12);
+    const step = Duration(minutes: 1);
+    var now = deadline.subtract(step);
+    final sub = _sub(total: gb, used: 0).copyWith(expiredAt: deadline);
+    final service = _MockService();
+    when(service.getInviteInfo).thenAnswer((_) async => XbSuccess(_inviteInfo(10)));
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        authStateProvider.overrideWith(() => _FakeAuth(AuthState.authenticated)),
+        expiryClockProvider.overrideWithValue(() => now),
+        userProfileProvider.overrideWith((_) async => sub),
+        xboardServiceProvider.overrideWithValue(service),
+      ],
+      child: MaterialApp(home: Scaffold(body: Row(children: [
+        XbNavRail(currentIndex: 3, onTap: (_) {}, onTapAccount: () {}),
+        const Expanded(child: MineTab()),
+      ]))),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('剩余1小时'), findsOneWidget);
+    expect(find.text('到期 2030-06-01 12:00（剩余1小时）'), findsOneWidget);
+    now = deadline;
+    await tester.pump(step);
+    await tester.pump();
+    expect(find.textContaining('剩余1小时'), findsNothing);
+    expect(find.text('已过期'), findsOneWidget);
+    expect(find.text('已过期 2030-06-01 12:00'), findsOneWidget);
   });
 
   testWidgets('点复制按钮 → 邮箱写入剪贴板 + toast', (tester) async {

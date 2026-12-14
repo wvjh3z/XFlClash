@@ -16,6 +16,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/xb_invite.dart';
 import '../shell/widgets/xb_responsive.dart';
 import '../providers/invite_provider.dart';
+import '../services/withdraw_eligibility.dart' show commissionPageCents;
 import '../util/format.dart';
 import 'commission_read_view.dart';
 import '../widgets/xb_components.dart';
@@ -35,13 +36,22 @@ class CommissionRecordsPage extends ConsumerWidget {
   }
 }
 
+typedef _LedgerPage = ({List<XbCommissionRecord> rows, int cents});
+
+String _commissionAmount(int cents) =>
+    '+¥${cents ~/ 100}.${(cents % 100).toString().padLeft(2, '0')}';
+
 class _RecordsBody extends ConsumerWidget {
   const _RecordsBody();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final async = ref.watch(commissionRecordsProvider);
-    return CommissionReadView<List<XbCommissionRecord>>(
+    final async = ref.watch(commissionRecordsProvider).whenData((rows) {
+      final cents = commissionPageCents(rows);
+      if (cents == null) throw const FormatException('返佣记录异常');
+      return (rows: rows, cents: cents);
+    });
+    return CommissionReadView<_LedgerPage>(
       data: async, errorText: '加载返佣记录失败', skeleton: XbSkeletonKind.list,
       content: _content,
       reload: () async {
@@ -51,7 +61,8 @@ class _RecordsBody extends ConsumerWidget {
     );
   }
 
-  Widget _content(BuildContext context, List<XbCommissionRecord> records) {
+  Widget _content(BuildContext context, _LedgerPage page) {
+    final records = page.rows;
     if (records.isEmpty) {
       return const XbEmptyState(
         icon: Icons.receipt_long,
@@ -61,17 +72,14 @@ class _RecordsBody extends ConsumerWidget {
     }
     return LayoutBuilder(builder: (context, constraints) {
       if (xbIsDesktopWidth(constraints.maxWidth)) {
-        return _ledger(context, records);
+        return _ledger(context, records, page.cents);
       }
       return _list(context, records);
     });
   }
 
-  Widget _ledger(BuildContext context, List<XbCommissionRecord> records) {
+  Widget _ledger(BuildContext context, List<XbCommissionRecord> records, int cents) {
     final t = XbTokens.of(context);
-    final cents = records.fold<int>(
-      0, (sum, row) => sum + (row.getAmountYuan * 100).round(),
-    );
     final amount = TextStyle(color: t.onOk, fontWeight: FontWeight.w600);
     Widget row(String source, String time, String value, {bool header = false}) {
       return Padding(
@@ -93,7 +101,7 @@ class _RecordsBody extends ConsumerWidget {
           spacing: XbTokens.s3,
           children: [
             Text('本页返佣 · ${records.length} 条记录'),
-            Text('+${xbYuan(cents / 100)}', style: amount.copyWith(fontSize: 24)),
+            Text(_commissionAmount(cents), style: amount.copyWith(fontSize: 24)),
           ],
         )),
         const SizedBox(height: XbTokens.s4),
@@ -101,7 +109,7 @@ class _RecordsBody extends ConsumerWidget {
           row('返佣来源', '时间', '金额', header: true),
           for (final item in records) ...[
             const XbHairline(margin: 0),
-            row('套餐订单返佣', xbDateMinute(item.createdAt), '+${xbYuan(item.getAmountYuan)}'),
+            row('套餐订单返佣', xbDateMinute(item.createdAt), _commissionAmount(item.amountCents)),
           ],
         ])),
       ],
@@ -173,7 +181,7 @@ class _RecordRow extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           Text(
-            '+${xbYuan(record.getAmountYuan)}',
+            _commissionAmount(record.amountCents),
             style: const TextStyle(
               fontSize: 15,
               fontWeight: FontWeight.w700,

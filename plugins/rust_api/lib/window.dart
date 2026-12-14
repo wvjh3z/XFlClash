@@ -223,10 +223,6 @@ abstract class DesktopWindow {
 
 DesktopWindow get desktopWindow => DesktopWindow.instance;
 
-/// The caller borrows a platform window handle only for this request.
-Future<void> focusBorrowedWindow(int handle) =>
-    native.windowFocusBorrowed(handle: BigInt.from(handle));
-
 /// The lifecycle state a signal reports, or null for a [WindowEvent] of the
 /// same name.
 @visibleForTesting

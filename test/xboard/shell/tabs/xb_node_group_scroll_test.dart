@@ -73,6 +73,15 @@ double _rowCenterInViewport(WidgetTester tester, String nodeName) {
 }
 
 void main() {
+  testWidgets('远超首屏缓存的单列目标仍可居中，且不常驻全部节点', (tester) async {
+    const target = '🇸🇬 节点 837';
+    final group = _group(1000, selected: target);
+    final ctrl = await _pump(tester, group: group, scrollTo: target);
+    expect(ctrl.offset, greaterThan(5000));
+    expect(find.text(group.nodes.first.name, findRichText: true), findsNothing);
+    expect(_rowCenterInViewport(tester, target), closeTo(350, 45));
+  });
+
   testWidgets('中部选中节点 → 滚动到视口尽量居中', (tester) async {
     final group = _group(40, selected: '🇸🇬 节点 20');
     final ctrl = await _pump(tester, group: group, scrollTo: '🇸🇬 节点 20');

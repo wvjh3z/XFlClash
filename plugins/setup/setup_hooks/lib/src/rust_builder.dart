@@ -118,14 +118,7 @@ class RustBuilder {
         return [destPath, ...privateOutputs];
       },
     );
-    // The outer Flutter hook cache must also observe private file contents;
-    // directory-name dependencies alone miss in-place symbol replacement.
-    return BuildExecution(
-      primaryOutput: result.primaryOutput,
-      rebuilt: result.rebuilt,
-      inputs: {...result.inputs, ...result.outputs}.toList(),
-      outputs: result.outputs,
-    );
+    return result.withOutputsAsInputs();
   }
 
   Future<Fingerprint> _calculateFingerprint({

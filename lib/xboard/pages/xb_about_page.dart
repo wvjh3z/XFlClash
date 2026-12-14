@@ -23,6 +23,7 @@ import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbBrandScaffold, Xb
 import 'package:fl_clash/xboard/widgets/xb_update_dialog.dart';
 import 'legal_pages.dart';
 import '../providers/auth_state_provider.dart';
+import '../widgets/xb_async_view.dart';
 import '../widgets/xb_copy_action.dart';
 import '../widgets/xb_network_read_recovery.dart';
 
@@ -36,13 +37,19 @@ class XbAboutPage extends ConsumerWidget {
   }
 }
 
+final aboutBaseVersionProvider = FutureProvider.autoDispose<String>((ref) async {
+  final version = (await PackageInfo.fromPlatform()).version.trim();
+  if (version.isEmpty) throw const FormatException('Missing package version');
+  return version;
+}, retry: (_, _) => null);
+
 class _DesktopVersions extends ConsumerWidget {
-  const _DesktopVersions({required this.package});
-  final Future<PackageInfo> package;
+  const _DesktopVersions();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     ref.watch(authStateProvider);
+    final baseVersion = ref.watch(aboutBaseVersionProvider);
     final revision = ref.read(authStateProvider.notifier).sessionRevision;
     Widget version(IconData icon, String label, String value) => XbCopyAction(
       key: ValueKey((revision, label)),
@@ -66,10 +73,14 @@ class _DesktopVersions extends ConsumerWidget {
       children: [
         version(Icons.desktop_windows, '客户端版本', xbDisplayVersionLabel()),
         const SizedBox(height: 4),
-        FutureBuilder<PackageInfo>(
-          future: package,
-          builder: (_, result) =>
-              version(Icons.memory, '内核版本', result.data?.version ?? ''),
+        XbAsyncView(
+          loading: baseVersion.isLoading,
+          loadingWidget: const Text('正在读取内核版本…'),
+          error: baseVersion.error,
+          errorFallback: '无法读取内核版本',
+          onRetry: () => ref.invalidate(aboutBaseVersionProvider),
+          builder: (_) =>
+              version(Icons.memory, '内核版本', baseVersion.requireValue),
         ),
       ],
     );
@@ -82,7 +93,6 @@ class _AboutBody extends ConsumerStatefulWidget {
 }
 
 class _AboutBodyState extends ConsumerState<_AboutBody> {
-  late final _package = PackageInfo.fromPlatform();
   bool _checking = false;
   bool _pendingNetworkCheck = false;
 
@@ -189,7 +199,7 @@ class _AboutBodyState extends ConsumerState<_AboutBody> {
               ),
               const SizedBox(height: 4),
               if (MediaQuery.sizeOf(context).width >= 600)
-                _DesktopVersions(package: _package)
+                const _DesktopVersions()
               else ...[
                 Text(
                   xbDisplayVersionLabel(),

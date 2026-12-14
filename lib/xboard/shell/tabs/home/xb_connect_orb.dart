@@ -48,6 +48,7 @@ class XbConnectOrb extends ConsumerStatefulWidget {
     this.showLock = false,
     this.guest = false,
     this.expired = false,
+    this.connectedWarning,
     this.blockedWithoutNodes = false,
     this.onBlocked,
     this.statusBelow = false,
@@ -62,6 +63,7 @@ class XbConnectOrb extends ConsumerStatefulWidget {
   /// 游客态：登录操作在球下方，球内只说明状态。
   final bool guest;
   final bool expired;
+  final String? connectedWarning;
   final bool blockedWithoutNodes;
 
   /// 连接拦截回调（HomeTab 注入）：返回拦截原因则**不连接**、走该回调（弹居中提示）；
@@ -149,17 +151,20 @@ class _XbConnectOrbState extends ConsumerState<XbConnectOrb>
     final waiting = progress == null ? null : progress.busy ? '等待线路就绪'
         : progress.retry != null ? '请先重试获取线路' : progress.title;
     final enabled = state != XbConnState.booting && waiting == null;
-    final hint = waiting ?? (state != XbConnState.disconnected
-        ? null
-        : widget.expired ? '续费后可连接'
-        : widget.blockedWithoutNodes ? '暂无可用线路' : null);
+    final hint = waiting ?? switch (state) {
+      XbConnState.connected => widget.connectedWarning ?? (widget.expired ? '套餐已过期' : null),
+      XbConnState.disconnected when widget.expired => '续费后可连接',
+      XbConnState.disconnected when widget.blockedWithoutNodes => '暂无可用线路',
+      _ => null,
+    };
     final connecting = state == XbConnState.connecting;
     final pressScale = (_pressed && !reduced) ? 0.96 : 1.0;
 
     final Widget orb = Semantics(
       button: true,
       enabled: enabled,
-      label: hint ?? _semanticLabel(state),
+      label: state == XbConnState.connected && hint != null
+          ? '${_semanticLabel(state)}，$hint' : hint ?? _semanticLabel(state),
       child: GestureDetector(
         onTap: enabled ? () => _handleTap(ref) : null,
         onTapDown: enabled ? (_) => _set(true) : null,

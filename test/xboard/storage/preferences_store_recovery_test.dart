@@ -3,10 +3,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:fl_clash/common/preferences_store.dart';
+import 'package:fl_clash/xboard/storage/committed_preferences_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+import 'package:shared_preferences_platform_interface/types.dart';
 
 // Real facade and files: a rejected platform write must not enter a later save.
 void main() {
@@ -16,8 +18,8 @@ void main() {
   late String path;
   late SharedPreferencesStorePlatform previousStore;
 
-  AtomicFilePreferencesStore openStore() =>
-      AtomicFilePreferencesStore(Future.value(path));
+  CommittedPreferencesStore openStore() =>
+      CommittedPreferencesStore(Future.value(path));
 
   Future<Map<String, dynamic>> readDisk() async =>
       jsonDecode(await File(path).readAsString()) as Map<String, dynamic>;
@@ -186,7 +188,7 @@ void main() {
 
   test('queued same-key writes and reads observe operation order', () async {
     final ready = Completer<String>();
-    final store = AtomicFilePreferencesStore(ready.future);
+    final store = CommittedPreferencesStore(ready.future);
     final first = store.setValue('String', 'flutter.config', 'first');
     final middle = store.getAll();
     final last = store.setValue('String', 'flutter.config', 'last');
@@ -200,7 +202,7 @@ void main() {
   test('list input is captured before queueing and read snapshots are detached',
       () async {
     final ready = Completer<String>();
-    final store = AtomicFilePreferencesStore(ready.future);
+    final store = CommittedPreferencesStore(ready.future);
     final values = ['original'];
     final writing = store.setValue('StringList', 'flutter.list', values);
     values.add('caller-change');
@@ -211,6 +213,37 @@ void main() {
     (read['flutter.list'] as List).add('reader-change');
     expect(await store.setValue('Bool', 'flutter.later', true), isTrue);
     expect((await readDisk())['flutter.list'], ['original']);
+  });
+
+  test('legacy keys round-trip with queued filters and a committed cache', () async {
+    final legacy = AtomicFilePreferencesStore(Future.value(path));
+    expect(await legacy.setValue('Int', 'flutter.version', 7), isTrue);
+    expect(await legacy.setValue('StringList', 'flutter.list', ['v1']), isTrue);
+    final ready = Completer<String>();
+    final store = CommittedPreferencesStore(ready.future);
+    final filter = PreferencesFilter(
+      prefix: 'flutter.',
+      allowList: {'flutter.list', 'other'},
+    );
+    final read = store.getAllWithParameters(GetAllParameters(filter: filter));
+    final clear = store.clearWithParameters(ClearParameters(filter: filter));
+    filter.allowList!.add('flutter.version');
+    filter.prefix = '';
+    ready.complete(path);
+    expect(await read, {
+      'flutter.list': ['v1'],
+    });
+    expect(await clear, isTrue);
+    expect(await readDisk(), {
+      'flutter.config': 'old',
+      'flutter.version': 7,
+      'other': 'untouched',
+    });
+    final reopened = AtomicFilePreferencesStore(Future.value(path));
+    expect(await reopened.getAll(), {'flutter.config': 'old', 'flutter.version': 7});
+    await File(path).writeAsString('{}');
+    expect(await store.getAll(), {'flutter.config': 'old', 'flutter.version': 7});
+    expect(await openStore().getAll(), isEmpty);
   });
 
   test('initial load errors do not poison the operation queue', () async {

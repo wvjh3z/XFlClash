@@ -20,6 +20,7 @@ import 'subscription_sync_status.dart';
 import 'network_recovery_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart' show NotifierProvider, Notifier, Provider, FutureProvider;
 import '../sdk/xboard_service.dart';
+import '../services/xboard_subscription_service.dart' show XbSyncOutcome;
 import '../util/subscription_cache.dart';
 
 part '../generated/providers/user_profile_provider.g.dart';
@@ -50,13 +51,88 @@ Future<XbDomainSubscription> userProfile(Ref ref) async {
   switch (result) {
     case XbSuccess(:final data):
       ref.read(lastAccountDisplayProvider.notifier).remember(revision, service, data);
-      ref.read(nodeProfileHoldProvider.notifier).acceptFresh(revision, data);
       return data;
     case XbFailure(:final error):
       recovery(error);
       throw error;
   }
 }
+
+/// Only negative evidence from the online profile. A future deadline may pass
+/// during a failed refresh; it is never evidence that a connection is allowed.
+typedef NodeProfileRestriction = ({DateTime? deadline, XbSyncOutcome? denial});
+
+final nodeProfileHoldProvider =
+    NotifierProvider<NodeProfileHold, NodeProfileRestriction?>(NodeProfileHold.new);
+
+class NodeProfileHold extends Notifier<NodeProfileRestriction?> {
+  int? _revision;
+
+  @override
+  NodeProfileRestriction? build() {
+    _revision = null;
+    if (ref.watch(authStateProvider) != AuthState.authenticated) return null;
+    final revision = ref.read(authStateProvider.notifier).sessionRevision;
+    _revision = revision;
+    // Observe successful online reads without starting requests on login.
+    // A loading/error value can still carry the previous account's profile.
+    final alreadyLoaded = ref.exists(userProfileProvider);
+    ref.listen(userProfileProvider, (_, next) {
+      if (!next.isLoading && !next.hasError && next.asData != null) {
+        acceptFresh(revision, next.requireValue);
+      }
+    }, weak: true);
+    if (!alreadyLoaded) return null;
+    final current = ref.read(userProfileProvider);
+    if (current.isLoading || current.hasError) return null;
+    return _restriction(current.asData?.value);
+  }
+
+  NodeProfileRestriction? _restriction(XbDomainSubscription? sub) {
+    if (sub == null) return null;
+    final denial = sub.hasNoPlan
+        ? XbSyncOutcome.noSubscription
+        : sub.totalBytes > 0 && sub.usedBytes >= sub.totalBytes
+        ? XbSyncOutcome.trafficExhausted
+        : null;
+    if (denial == null && sub.expiredAt == null) return null;
+    return (deadline: sub.expiredAt, denial: denial);
+  }
+
+  void acceptFresh(int revision, XbDomainSubscription fresh) {
+    if (ref.read(authStateProvider) != AuthState.authenticated ||
+        _revision != revision ||
+        ref.read(authStateProvider.notifier).sessionRevision != revision) {
+      return;
+    }
+    state = _restriction(fresh);
+  }
+
+  NodeProfileRestriction? forRevision(int revision) =>
+      revision == _revision ? state : null;
+}
+
+/// Both tabs use the same session-scoped restrictions. Neither display cache
+/// nor a successful node sync can clear an account restriction.
+final nodeSubscriptionProvider = Provider.autoDispose<NodeProfileRestriction>((ref) {
+  if (ref.watch(authStateProvider) != AuthState.authenticated) {
+    return (deadline: null, denial: null);
+  }
+  final revision = ref.read(authStateProvider.notifier).sessionRevision;
+  ref.watch(userProfileProvider);
+  ref.watch(nodeProfileHoldProvider);
+  final local = ref.read(nodeProfileHoldProvider.notifier).forRevision(revision) ??
+      (deadline: null, denial: null);
+  final status = ref.watch(subscriptionSyncStatusProvider);
+  final outcome = status?.revision == revision ? status?.outcome : null;
+  return switch (outcome) {
+    XbSyncOutcome.authExpired ||
+    XbSyncOutcome.subscriptionExpired ||
+    XbSyncOutcome.noSubscription ||
+    XbSyncOutcome.trafficExhausted => (deadline: null, denial: outcome),
+    _ => local,
+  };
+});
 
 /// Display only. Never use this snapshot for connection, ordering or renewal.
 typedef AccountDisplay = ({int revision, XboardService service, XbDomainSubscription data});

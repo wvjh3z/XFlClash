@@ -18,7 +18,7 @@ import 'package:fl_clash/models/models.dart'
 import 'package:fl_clash/core/method.dart'
     show CoreMethodException, isUnansweredCoreError;
 import 'package:fl_clash/providers/providers.dart';
-import 'package:fl_clash/enum/enum.dart' show CoreStatus, GroupType, GroupName, Mode;
+import 'package:fl_clash/enum/enum.dart' show CoreStatus, GroupType, GroupName, Mode, RuleTarget;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show mapEquals;
 import '../../providers/auth_state_provider.dart';
@@ -28,8 +28,30 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../tabs/home/home_latency_provider.dart';
 import '../../util/pooled_concurrent.dart';
 
-/// 内置代理名（非真实节点）：选中解析 / 测速目标判定时跳过（单一来源，原在 3 个方法内各写一份）。
-const _kBuiltinProxies = {'DIRECT', 'REJECT', 'GLOBAL', 'PASS', 'COMPATIBLE'};
+/// Mihomo reports RejectDrop / PassRule as adapter types. A provider can
+/// supply a real transport with the same display name as a rule target.
+bool _isBuiltin(Proxy proxy) {
+  if (proxy.name == GroupName.GLOBAL.name) return true;
+  return switch (proxy.type.toLowerCase()) {
+    'direct' || 'reject' || 'rejectdrop' || 'reject-drop' ||
+    'pass' || 'passrule' || 'pass-rule' || 'compatible' => true,
+    '' => RuleTarget.baseTargetNames.contains(proxy.name),
+    _ => false,
+  };
+}
+
+/// Name-only selections may outlive their group. Look up reserved names
+/// before falling back to the rule target when metadata is missing.
+bool _isBuiltinName(String name, Iterable<Group> groups) {
+  if (name == GroupName.GLOBAL.name) return true;
+  if (!RuleTarget.baseTargetNames.contains(name)) return false;
+  for (final group in groups) {
+    for (final proxy in group.all) {
+      if (proxy.name == name) return _isBuiltin(proxy);
+    }
+  }
+  return true;
+}
 
 final _nodesOwnerAliveProvider = Provider<bool Function()>((ref) => () => ref.mounted);
 
@@ -199,7 +221,7 @@ class XbNodesAdapter {
     bool usable(Group group) {
       if (!visited.add(group.name)) return false;
       for (final proxy in group.all) {
-        if (proxy.name.isEmpty || _kBuiltinProxies.contains(proxy.name)) continue;
+        if (proxy.name.isEmpty || _isBuiltin(proxy)) continue;
         final child = byName[proxy.name];
         if (child == null || usable(child)) return true;
       }
@@ -264,7 +286,6 @@ class XbNodesAdapter {
             orElse: () => groups.first,
           );
 
-    const builtin = _kBuiltinProxies;
     String? leaf;
     String? parentGroup;
     final seen = <String>{}; // 防环。
@@ -278,35 +299,25 @@ class XbNodesAdapter {
       // ③ 若①②落空或解析到内置项(DIRECT 等) 且非用户显式 → 回退首个真实节点
       //    （不默认直连：用户用 VPN 不会想只直连）。
       var selected = cur.getCurrentSelectedName(selectedMap[cur.name] ?? '');
-      if (selected.isEmpty || (!hasExplicit && builtin.contains(selected))) {
-        final real = _firstRealNode(cur);
-        if (real.isNotEmpty) selected = real;
+      if (selected.isEmpty || (!hasExplicit && _isBuiltinName(selected, [cur]))) {
+        selected = _firstRealNode(cur);
+        if (selected.isEmpty) return (node: null, group: null);
       }
-      if (selected.isEmpty) break;
       leaf = selected;
       parentGroup = cur.name;
       final next = byName(selected); // 仍是分组 → 继续下钻；否则就是叶子节点。
       if (next == null) break;
       cur = next;
     }
-    // 最终仍落在内置项（如整组只有 DIRECT 且非用户显式）→ 视为未选。
-    if (leaf != null && builtin.contains(leaf)) {
-      final rootExplicit =
-          parentGroup != null &&
-          selectedMap[parentGroup]?.isNotEmpty == true &&
-          builtin.contains(selectedMap[parentGroup]);
-      if (!rootExplicit) return (node: null, group: null);
-    }
     return (node: leaf, group: parentGroup);
   }
 
-  /// 取分组首个「真实可用」候选：第一个非内置(DIRECT/REJECT/GLOBAL/PASS/COMPATIBLE)项
+  /// 取分组首个「真实可用」候选：第一个非内置项
   /// （子组名也算候选，下钻会继续解析）。**不兜底 all.first** —— 避免在用户未选时
   /// 默认落到 DIRECT（直连违背用 VPN 的初衷）。无真实候选 → 返回 ''（视为未选）。
   String _firstRealNode(Group group) {
-    const builtin = _kBuiltinProxies;
     for (final p in group.all) {
-      if (builtin.contains(p.name)) continue;
+      if (p.name.isEmpty || _isBuiltin(p)) continue;
       return p.name;
     }
     return '';
@@ -499,21 +510,19 @@ class XbNodesAdapter {
     WidgetRef ref, {
     String? explicitNode,
   }) {
-    const builtin = _kBuiltinProxies;
     final selNode = (explicitNode != null && explicitNode.isNotEmpty)
         ? explicitNode
         : currentSelection(ref).node;
-    if (selNode == null || selNode.isEmpty || builtin.contains(selNode)) {
-      return null;
-    }
+    if (selNode == null || selNode.isEmpty) return null;
     final groups = ref.read(groupsProvider);
+    if (_isBuiltinName(selNode, groups)) return null;
     final selectedMap = ref.read(selectedMapProvider);
     final state = computeRealSelectedProxyState(
       selNode,
       groups: groups,
       selectedMap: selectedMap,
     );
-    if (state.proxyName.isEmpty || builtin.contains(state.proxyName)) {
+    if (state.proxyName.isEmpty || _isBuiltinName(state.proxyName, groups)) {
       return null;
     }
     final groupUrl = state.testUrl;

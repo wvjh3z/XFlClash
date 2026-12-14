@@ -6,11 +6,12 @@
 library;
 
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:fl_clash/ui/qr_code.dart';
+import 'package:prism_ui/inherited.dart' show sheetScrollController;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/checkout_outcome_ui.dart';
@@ -31,7 +32,7 @@ import '../util/format.dart';
 import '../util/period_label.dart';
 import '../widgets/xb_feedback.dart' show xbBrandColor, XbStateToast;
 import '../widgets/xb_submit_guard.dart';
-import '../widgets/xb_theme.dart' show xbDialogRoute, xbShowDialog, XbTokens;
+import '../widgets/xb_theme.dart' show xbShowDialog, XbTokens;
 import '../widgets/xb_async_view.dart';
 import '../widgets/xb_ui_kit.dart';
 import '../widgets/xb_emoji_text.dart';
@@ -65,6 +66,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   final _methodsFocus = FocusNode(skipTraversal: true);
   final _retryLabel = GlobalKey();
   final _statusKey = GlobalKey();
+  late final ScrollController _mobileScroll;
   bool _methodsReloading = false;
   Future<void>? _channelRead;
   Future<void>? _initialRead;
@@ -87,8 +89,6 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   bool _checkFailed = false;
   bool _requiresNetworkCheck = false;
   bool _completionTriggered = false;
-  DialogRoute<void>? _qrRoute;
-  bool get _qrVisible => _qrRoute != null;
   bool _launchingPayment = false;
   bool _returnedDuringLaunch = false;
   bool _redirectNeedsCheck = false;
@@ -112,6 +112,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   @override
   void initState() {
     super.initState();
+    _mobileScroll = sheetScrollController(context);
     WidgetsBinding.instance.addObserver(this);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
@@ -133,11 +134,11 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   @override
   void dispose() {
     ++_contextVersion;
-    _dismissQr();
     WidgetsBinding.instance.removeObserver(this);
     _authSubscription?.close();
     _serviceSubscription?.close();
     _pollTimer?.cancel();
+    _mobileScroll.dispose();
     _firstMethodFocus.dispose();
     _methodsFocus.dispose();
     super.dispose();
@@ -160,21 +161,18 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       return;
     }
     if (ref.read(isOfflineProvider)) return;
-    if (ModalRoute.of(context)?.isCurrent == false && !_qrVisible) return;
+    if (ModalRoute.of(context)?.isCurrent == false) return;
     if (_detail != null && !_isTerminal(_detail!.summary.status)) {
       if (_launchingPayment) {
         _returnedDuringLaunch = true;
       } else if (!submitting && !_checking) {
         unawaited(_checkOnReturn());
-      } else if (_qrVisible) {
-        unawaited(_refreshStatus());
       }
       _maybeStartPolling();
     }
   }
 
   void _resetContext({Object? error}) {
-    _dismissQr();
     _channelRead = null;
     _initialRead = null;
     ++_contextVersion;
@@ -275,7 +273,6 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
 
   void _observeCompletion() {
     final status = _detail?.summary.status;
-    if (status != XbOrderStatus.pending) _dismissQr();
     if (_completionTriggered ||
         (status != XbOrderStatus.completed &&
             status != XbOrderStatus.discounted)) {
@@ -348,7 +345,12 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       });
       return;
     }
-    if (_actionsBusy || _detail?.summary.status != XbOrderStatus.pending) return;
+    // A previous order can still hold the write lock after didUpdateWidget.
+    // Only the current order's work can block its initial channel read.
+    if (_loading || _methodsReloading || _paying || _cancelling ||
+        _detail?.summary.status != XbOrderStatus.pending) {
+      return;
+    }
     final owner = _contextVersion;
     final label = _retryLabel.currentContext;
     final restoreFocus = label != null && Focus.of(label).hasPrimaryFocus;
@@ -475,15 +477,24 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
     });
     // The result is above the fold after a manual check on narrow screens.
     // Background polling must never move the user's scroll position.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || owner != _contextVersion || !_foreground ||
-          ModalRoute.isCurrentOf(context) == false) {
-        return;
-      }
-      final target = _statusKey.currentContext;
-      if (target != null) {
+    bool current() => mounted && owner == _contextVersion && _foreground &&
+        ModalRoute.isCurrentOf(context) != false;
+    void revealStatus(Duration _) {
+      if (!current()) return;
+      if (_statusKey.currentContext case final target?) {
         unawaited(Scrollable.ensureVisible(target,
             alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart));
+      }
+    }
+    WidgetsBinding.instance.addPostFrameCallback((time) {
+      if (!current()) return;
+      if (_statusKey.currentContext == null && _mobileScroll.hasClients) {
+        // Rebuild the evicted first card, then account for the scroll
+        // correction applied when the newly inserted header is measured.
+        _mobileScroll.jumpTo(_mobileScroll.position.minScrollExtent);
+        WidgetsBinding.instance.addPostFrameCallback(revealStatus);
+      } else {
+        revealStatus(time);
       }
     });
   }
@@ -497,8 +508,8 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
         (status == XbOrderStatus.pending && _paymentAttempted || status == XbOrderStatus.processing);
     if (shouldPoll && (_pollTimer == null || !_pollTimer!.isActive)) {
       _pollTimer = Timer.periodic(_kPollInterval, (_) {
-        if (!_loading && !_autoChecking && (ModalRoute.of(context)?.isCurrent != false || _qrVisible) &&
-            (!submitting || _paying || _qrVisible) && !_methodsReloading &&
+        if (!_loading && !_autoChecking && ModalRoute.of(context)?.isCurrent != false &&
+            (!submitting || _paying) && !_methodsReloading &&
             !_checking && !_checkingReturn &&
             !ref.read(isOfflineProvider) && _orderRead == null) {
           unawaited(_pollOnce());
@@ -695,7 +706,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       compact: !wide,
       title: '订单信息',
       children: [
-        _CopyableRow(label: '订单号', value: s.tradeNo, compact: !wide),
+        _CopyableRow(label: '订单号', value: s.tradeNo, compact: !wide, onTap: _copyTradeNo),
         _InfoRow(label: '创建时间', value: _fmtDateTime(s.createdAt), compact: !wide),
         ..._amountRows(detail, netCents, compact: !wide),
       ],
@@ -744,6 +755,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
 
     // 手机：单列。开通中仍可检测，但不能重复支付或取消。
     return ListView(
+      controller: _mobileScroll,
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
       children: [
         productCard,
@@ -1024,10 +1036,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
           return;
         }
         final outcome = (result as XbSuccess<CheckoutOutcomeUi>).data;
-        if ((outcome is CheckoutRedirect || outcome is CheckoutQrCode) &&
-            !_canPresentPayment) {
-          return;
-        }
+        if (outcome is CheckoutRedirect && !_canPresentPayment) return;
         await _handleOutcome(outcome);
       } finally {
         if (mounted && owner == _contextVersion) setState(() => _paying = false);
@@ -1040,16 +1049,22 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       _detail?.summary.status == XbOrderStatus.pending &&
       !_checkFailed && !_requiresNetworkCheck && !ref.read(isOfflineProvider);
 
-  Future<void> _openExternalPayment(String url) async {
+  Future<void> _openExternalPayment(CheckoutRedirect redirect) async {
+    final uri = redirect.destination;
+    if (uri == null) {
+      xbToastSafe('此支付方式不支持直接跳转，请更换支付方式');
+      return;
+    }
     final owner = _contextVersion;
     bool current() => mounted && owner == _contextVersion;
     _launchingPayment = true;
     _returnedDuringLaunch = false;
     var opened = false;
     try {
-      final uri = Uri.tryParse(url);
-      if (uri != null && uri.hasScheme && await canLaunchUrl(uri) &&
-          current() && _canPresentPayment) {
+      // On mobile, package visibility can hide installed handlers from
+      // canLaunchUrl. Let the OS resolve the approved URI directly.
+      final available = Platform.isAndroid || Platform.isIOS || await canLaunchUrl(uri);
+      if (available && current() && _canPresentPayment) {
         opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
       }
     } on Exception {
@@ -1072,10 +1087,8 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
 
   Future<void> _handleOutcome(CheckoutOutcomeUi outcome) async {
     switch (outcome) {
-      case CheckoutRedirect(:final url):
-        await _openExternalPayment(url);
-      case CheckoutQrCode(:final qrCodeUrl):
-        if (mounted) await _showQrDialog(qrCodeUrl);
+      case CheckoutRedirect():
+        await _openExternalPayment(outcome);
       case CheckoutPaid():
         // 由最新详情确认开通结果，T3 仅由 _observeCompletion 触发一次。
         await _refreshAfterMutation();
@@ -1083,58 +1096,6 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
         xbToastSafe(message ?? '已取消');
       case CheckoutFailed(:final message):
         xbToastSafe('支付失败：$message');
-    }
-  }
-
-  void _dismissQr() {
-    final route = _qrRoute;
-    if (route == null) return;
-    _qrRoute = null;
-    // A session change can arrive while the Navigator is rebuilding.
-    scheduleMicrotask(() {
-      final navigator = route.navigator;
-      if (navigator != null && navigator.mounted && route.isActive) {
-        navigator.removeRoute(route);
-      }
-    });
-  }
-
-  Future<void> _showQrDialog(String qrUrl) async {
-    final owner = _contextVersion;
-    final route = xbDialogRoute<void>(
-        context: context,
-        brandColor: xbBrandColor(),
-        builder: (ctx) => AlertDialog(
-          title: const Text('扫码支付'),
-          scrollable: true,
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox.square(
-                dimension: 220,
-                child: QrCodeView(data: qrUrl, size: 220),
-              ),
-              const SizedBox(height: 12),
-              const Text('请用支付宝 / 微信扫描二维码完成支付', textAlign: TextAlign.center),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('关闭'),
-            ),
-          ],
-        ),
-    );
-    _qrRoute = route;
-    try {
-      await Navigator.of(context, rootNavigator: true).push(route);
-    } finally {
-      if (identical(_qrRoute, route)) _qrRoute = null;
-    }
-    if (mounted && owner == _contextVersion &&
-        _detail?.summary.status == XbOrderStatus.pending) {
-      await _refreshAfterMutation();
     }
   }
 
@@ -1219,6 +1180,22 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   }
 
   // ── helpers ──
+
+  Future<void> _copyTradeNo() async {
+    final owner = _contextVersion;
+    String message;
+    try {
+      await Clipboard.setData(ClipboardData(text: widget.tradeNo));
+      message = '订单号已复制';
+    } on Exception {
+      message = '订单号复制失败，请重试';
+    }
+    if (!mounted || owner != _contextVersion || !_foreground ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
 
   String _fmtDateTime(DateTime d) => xbDateTime(d);
 }
@@ -1336,10 +1313,11 @@ class _InfoRow extends StatelessWidget {
 }
 
 class _CopyableRow extends StatelessWidget {
-  const _CopyableRow({required this.label, required this.value, required this.compact});
+  const _CopyableRow({required this.label, required this.value, required this.compact, required this.onTap});
   final bool compact;
   final String label;
   final String value;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1357,12 +1335,7 @@ class _CopyableRow extends StatelessWidget {
           const SizedBox(width: 12),
           Expanded(
             child: InkWell(
-              onTap: () {
-                Clipboard.setData(ClipboardData(text: value));
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(const SnackBar(content: Text('订单号已复制')));
-              },
+              onTap: onTap,
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [

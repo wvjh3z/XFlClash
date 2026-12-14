@@ -7,7 +7,6 @@ import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/features/editor/editor.dart';
 import 'package:fl_clash/providers/config.dart';
 import 'package:fl_clash/state.dart';
-import 'package:fl_clash/xboard/config/desktop_shortcuts.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
@@ -39,6 +38,17 @@ import 'package:rust_api/rust_api.dart' show isRustLibInitialized;
 export 'package:code_forge/code_forge.dart' show CodeForgeDocument;
 export 'package:fl_clash/features/editor/editor.dart'
     show EditorSchema, readRelaxed;
+
+/// Suppresses save and find commands from the keyboard, not text editing.
+class EditorShortcutsDisabled extends InheritedWidget {
+  const EditorShortcutsDisabled({super.key, required super.child});
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<EditorShortcutsDisabled>() != null;
+
+  @override
+  bool updateShouldNotify(EditorShortcutsDisabled oldWidget) => false;
+}
 
 /// Whether `main` initialised `RustLib`, which a test that needs it missing
 /// cannot undo once another test in its isolate has.
@@ -367,7 +377,7 @@ class _EditorPageState extends ConsumerState<EditorPage>
     return PopGuard(
       onPop: _handlePop,
       child: CallbackShortcuts(
-        bindings: xbDesktopShortcutsDisabled ? const {} : {
+        bindings: EditorShortcutsDisabled.of(context) ? const {} : {
           _saveShortcut: _handleSave,
           _shortcuts.showFindBar: _handleSearch,
           _shortcuts.showFindAndReplaceBar: () => _handleSearch(replace: true),
@@ -918,7 +928,7 @@ class _CodeEditorState extends ConsumerState<_CodeEditor> {
       ..completionSource = widget.readOnly ? null : _completionSource
       ..onClipboardWriteFailed = _showClipboardWriteFailed;
     return CodeForge(
-      findShortcutsEnabled: !xbDesktopShortcutsDisabled,
+      findShortcutsEnabled: !EditorShortcutsDisabled.of(context),
       controller: widget.controller,
       findController: widget.findController,
       undoController: widget.undoController,
@@ -1042,19 +1052,17 @@ class FindPanel extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Widget build(BuildContext context) {
+    final disabled = EditorShortcutsDisabled.of(context);
     // On macOS a focused text field hands Escape to the input method, which
     // comes back as a DismissIntent rather than a key event.
     return Actions(
       actions: {
         DismissIntent: CallbackAction<DismissIntent>(
-          onInvoke: (_) {
-            if (!xbDesktopShortcutsDisabled) controller.hide();
-            return null;
-          },
+          onInvoke: disabled ? (_) => null : (_) => controller.hide(),
         ),
       },
       child: CallbackShortcuts(
-        bindings: xbDesktopShortcutsDisabled ? const {} : {
+        bindings: disabled ? const {} : {
           const SingleActivator(LogicalKeyboardKey.escape): controller.hide,
           const SingleActivator(LogicalKeyboardKey.enter, shift: true):
               controller.previous,
@@ -1281,7 +1289,7 @@ class _FindField extends StatelessWidget {
           hintText: hintText,
           controller: controller,
           focusNode: focusNode,
-          onSubmitted: xbDesktopShortcutsDisabled ? null : onSubmitted,
+          onSubmitted: EditorShortcutsDisabled.of(context) ? null : onSubmitted,
           trailing: trailing,
         ),
       ),

@@ -19,10 +19,13 @@ const browserUa =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 // Engine-local protocol namespace must match the upstream native plugins.
 const packageName = 'com.follow.clash';
-const nativePackageName = String.fromEnvironment(
-  'XB_NATIVE_ID',
-  defaultValue: 'com.follow.clash',
+const _windowsHelperName = String.fromEnvironment(
+  'XB_WINDOWS_HELPER_NAME',
+  defaultValue: appHelperService,
 );
+final helperExecutableName = Platform.isWindows
+    ? '$_windowsHelperName.exe'
+    : appHelperService;
 const helperServiceIdentity = String.fromEnvironment(
   'XB_HELPER_WINDOWS_SERVICE',
   defaultValue: appHelperService,

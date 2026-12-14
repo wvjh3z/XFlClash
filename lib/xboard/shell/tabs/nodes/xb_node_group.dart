@@ -99,10 +99,32 @@ class _XbNodeGroupState extends ConsumerState<XbNodeGroup> {
   }
 
   /// 把目标行滚到视口尽量居中（alignment=0.5）；clamp 到 [0,max] → 靠顶/底则就近。
-  void _centerTarget() {
+  void _centerTarget({int estimatesLeft = 2}) {
     if (!mounted || !_scrollCtrl.hasClients) return;
     final ctx = _targetKey.currentContext;
-    if (ctx == null) return;
+    if (ctx == null) {
+      // 单列是惰性列表。先按当前布局的平均行高跳到目标附近，再用实际行高居中。
+      // 首屏含测速按钮时估计可能偏差较大，允许用第二次布局修正一次。
+      final name = widget.scrollToNode;
+      if (name == null || widget.columns > 1 || estimatesLeft == 0) return;
+      final index = group.nodes.indexWhere((node) => node.name == name);
+      if (index < 0) return;
+      final position = _scrollCtrl.position;
+      final extent = position.maxScrollExtent;
+      if (!extent.isFinite || extent <= 0) return;
+      final header = widget.showDelayAction ? 1 : 0;
+      final fraction = (index + header + 0.5) / (group.nodes.length + header);
+      final offset = (extent + position.viewportDimension) * fraction -
+          position.viewportDimension / 2;
+      final nonce = widget.scrollNonce;
+      _scrollCtrl.jumpTo(offset.clamp(0.0, extent));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.scrollNonce == nonce && widget.scrollToNode == name) {
+          _centerTarget(estimatesLeft: estimatesLeft - 1);
+        }
+      });
+      return;
+    }
     final box = ctx.findRenderObject();
     if (box is! RenderBox) return;
     final viewport = RenderAbstractViewport.of(box);
@@ -153,9 +175,6 @@ class _XbNodeGroupState extends ConsumerState<XbNodeGroup> {
     final desktop = widget.columns > 1;
     return ListView(
       controller: _scrollCtrl,
-      // 定位场景：放大缓存范围，确保目标行（可能在视口外）已 build → GlobalKey 可解析居中。
-      // ignore: deprecated_member_use
-      cacheExtent: widget.scrollToNode != null ? 5000.0 : null,
       padding: EdgeInsets.fromLTRB(desktop ? 20 : 16,
           firstRowHasBadge && !widget.showDelayAction ? _badgeOverhang : 2, desktop ? 20 : 16, 24),
       children: [

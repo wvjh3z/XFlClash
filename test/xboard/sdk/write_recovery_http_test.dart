@@ -5,6 +5,7 @@ import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
 import 'package:flutter_xboard_sdk/src/core/auth/memory_token_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service_impl.dart';
+import 'package:fl_clash/xboard/models/order_summary.dart';
 import 'package:fl_clash/xboard/models/xb_result.dart';
 import 'package:fl_clash/xboard/models/xb_domain_error.dart';
 import 'package:fl_clash/xboard/models/xb_domain_types.dart';
@@ -36,7 +37,7 @@ void main() {
     expect((await service.getPaymentMethods()).dataOrNull!.map((m) => m.id), ['4']);
     expect(requests, everyElement('GET'));
   });
-  test('fractional raw status and absent total remain unknown; explicit zero stays payable', () async {
+  test('list and detail reject invalid identifiers, fractional status and missing total; zero stays payable', () async {
     SharedPreferences.setMockInitialValues({});
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
@@ -45,7 +46,8 @@ void main() {
     final rows = [
       {...common, 'trade_no':'F', 'status':0.5, 'total_amount':100},
       {...common, 'trade_no':'M'},
-      {...common, 'trade_no':'Z', 'total_amount':0},
+      {...common, 'trade_no':'Z_1-a', 'total_amount':0},
+      {...common, 'trade_no':'A/B', 'total_amount':100},
     ];
     server.listen((r) async {
       calls.add(r.method);
@@ -59,11 +61,17 @@ void main() {
     addTearDown(instance.dispose);
     final service = XboardServiceImpl(sdk:instance);
     final items = (await service.getOrders(forceRefresh:true)).dataOrNull!.items;
-    expect(items.map((o) => o.status), [null, XbOrderStatus.pending, XbOrderStatus.pending]);
-    expect(items.map((o) => o.totalAmountYuan), [1.0, null, 0.0]);
+    expect(items.map((o) => o.status), [null, XbOrderStatus.pending, XbOrderStatus.pending, XbOrderStatus.pending]);
+    expect(items.map((o) => o.totalAmountYuan), [1.0, null, 0.0, 1.0]);
+    expect(items.where((o) => o.canContinuePayment).map((o) => o.tradeNo), ['Z_1-a']);
     expect((await service.getOrder('F')).errorOrNull, isNotNull);
     expect((await service.getOrder('M')).errorOrNull, isNotNull);
-    expect((await service.getOrder('Z')).dataOrNull?.summary.totalAmountYuan, 0.0);
+    expect((await service.getOrder('Z_1-a')).dataOrNull?.summary.totalAmountYuan, 0.0);
+    final before = calls.length;
+    expect(items.last.tradeNo, 'A/B');
+    expect(items.last.needsVerification, isTrue);
+    expect((await service.getOrder(items.last.tradeNo)).errorOrNull, isNotNull);
+    expect(calls, hasLength(before), reason: '非法号应在发送详情请求前拒绝');
     expect(calls, everyElement('GET'));
   });
   test('wire fees reach Flutter in yuan without losing sign or channel type', () async {

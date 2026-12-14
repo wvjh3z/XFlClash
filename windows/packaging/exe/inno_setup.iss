@@ -47,16 +47,121 @@ chineseSimplified.XbDataIncomplete=部分数据未清理，可能存在占用、
 english.XbDataIncomplete=Some data was retained because of active files, permissions or unsafe directory links. Check these brand directories; do not delete their parent:
 
 [Code]
-// Brand updater retains interactive hand-off and brand-specific process names.
+function XbOpenProcess(Access: DWORD; Inherit: BOOL; Pid: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function XbQueryImage(Handle: THandle; Flags: DWORD; Buffer: String; var Size: DWORD): BOOL;
+  external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
+function XbTerminateProcess(Handle: THandle; ExitCode: DWORD): BOOL;
+  external 'TerminateProcess@kernel32.dll stdcall';
+function XbWaitForProcess(Handle: THandle; Timeout: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function XbCloseHandle(Handle: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+function XbCompareOrdinal(A: String; ALength: Integer; B: String; BLength: Integer; IgnoreCase: BOOL): Integer;
+  external 'CompareStringOrdinal@kernel32.dll stdcall';
+
+function XbSamePath(A, B: String): Boolean;
+begin
+  Result := XbCompareOrdinal(A, Length(A), B, Length(B), True) = 2; // CSTR_EQUAL
+end;
+
+// The service command may include --owner-sid. Require a whole executable
+// token and reject ambiguous unquoted paths containing spaces.
+function XbHelperCommandMatches(Command, HelperPath: String): Boolean;
+var
+  Expected: String;
+begin
+  Result := False;
+  Expected := HelperPath;
+  if Copy(Command, 1, 1) = '"' then
+    Expected := '"' + HelperPath + '"'
+  else if Pos(' ', HelperPath) > 0 then exit;
+  Result := XbSamePath(Copy(Command + ' ', 1, Length(Expected) + 1), Expected + ' ');
+end;
+
+// Names only narrow the search. Query and terminate through the same handle:
+// neither PID reuse nor shell metacharacters in {app} can redirect the stop.
+function XbCheckProcess(Pid: DWORD; Expected: String; Stop: Boolean): Boolean;
+var
+  Handle: THandle;
+  Access, Size: DWORD;
+  Image: String;
+begin
+  Result := False;
+  Access := $1000; // PROCESS_QUERY_LIMITED_INFORMATION
+  if Stop then Access := Access or $00100001; // SYNCHRONIZE | PROCESS_TERMINATE
+  Handle := XbOpenProcess(Access, False, Pid);
+  if Handle = 0 then exit;
+  try
+    Size := 32768;
+    SetLength(Image, Size);
+    if not XbQueryImage(Handle, 0, Image, Size) then exit;
+    SetLength(Image, Size);
+    Result := XbSamePath(Image, Expected);
+    if Result and Stop then
+    begin
+      Result := XbTerminateProcess(Handle, 1);
+      if Result then XbWaitForProcess(Handle, 5000);
+    end;
+  finally
+    XbCloseHandle(Handle);
+  end;
+end;
+
+function XbWmi: Variant;
+var
+  Locator: Variant;
+begin
+  Locator := CreateOleObject('WbemScripting.SWbemLocator');
+  Result := Locator.ConnectServer('.', 'root\CIMV2');
+end;
+
 procedure KillProcesses;
 var
   Processes: TArrayOfString;
-  i, ResultCode: Integer;
+  Wmi, Rows, Row: Variant;
+  AppDir: String;
+  i, j: Integer;
 begin
+  AppDir := AddBackslash(ExpandConstant('{app}'));
   Processes := ['{{EXECUTABLE_NAME}}',
     ChangeFileExt('{{EXECUTABLE_NAME}}', '') + 'Core.exe', '{#XbServiceName}.exe'];
-  for i := 0 to GetArrayLength(Processes)-1 do
-    Exec('taskkill', '/f /im ' + Processes[i], '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  try
+    Wmi := XbWmi;
+    for i := 0 to GetArrayLength(Processes)-1 do
+    begin
+      Rows := Wmi.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE Name="' + Processes[i] + '"');
+      for j := 0 to Rows.Count-1 do
+      begin
+        Row := Rows.ItemIndex(j);
+        XbCheckProcess(Row.ProcessId, AppDir + Processes[i], True);
+      end;
+    end;
+  except
+    Log('Cannot verify running processes; leaving remaining instances to Inno.');
+  end;
+end;
+
+// Helper uninstall opens the machine-wide service by name. Check both its
+// configured executable and any live PID.
+function XbOwnsHelperService(HelperPath: String): Boolean;
+var
+  Wmi, Service: Variant;
+  Pid: DWORD;
+begin
+  Result := False;
+  try
+    Wmi := XbWmi;
+    Service := Wmi.Get('Win32_Service.Name="{#XbServiceName}"');
+    if not XbHelperCommandMatches(Service.PathName, HelperPath) then exit;
+    Pid := Service.ProcessId;
+    if Pid = 0 then
+      Result := Service.State = 'Stopped'
+    else
+      Result := XbCheckProcess(Pid, HelperPath, False);
+  except
+    Log('Helper service absent or ownership unavailable; skipping unregister.');
+  end;
 end;
 
 procedure UnregisterHelperService;
@@ -65,7 +170,7 @@ var
   ResultCode: Integer;
 begin
   HelperPath := ExpandConstant('{app}\{#XbServiceName}.exe');
-  if FileExists(HelperPath) then
+  if FileExists(HelperPath) and XbOwnsHelperService(HelperPath) then
     Exec(HelperPath, 'uninstall', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 

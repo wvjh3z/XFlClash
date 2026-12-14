@@ -4,7 +4,6 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../frb_generated.dart';
-
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
@@ -23,10 +22,6 @@ Future<bool> windowIsVisible() =>
     RustLib.instance.api.crateApiWindowWindowIsVisible();
 
 Future<void> windowFocus() => RustLib.instance.api.crateApiWindowWindowFocus();
-
-/// Bring an existing desktop WebView window forward without taking ownership.
-Future<void> windowFocusBorrowed({required BigInt handle}) =>
-    RustLib.instance.api.crateApiWindowWindowFocusBorrowed(handle: handle);
 
 Future<void> windowClose() => RustLib.instance.api.crateApiWindowWindowClose();
 

@@ -1,0 +1,19 @@
+name: xboard_android
+description: Android APK installer for the Xboard client.
+version: 0.0.1
+publish_to: none
+
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+  flutter: '>=3.50.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.follow.clash.xboard
+        pluginClass: ApkInstallerPlugin

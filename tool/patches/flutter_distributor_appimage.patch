@@ -338,7 +338,27 @@
          path.join(
            makeConfig.packagingDirectory.path,
            '${makeConfig.appName}.AppDir',
-@@ -183,62 +372,83 @@
+@@ -77,6 +266,19 @@
+         }
+       });
+
++      // Validate the actual staged runner, never a package-name alias.
++      final binary = makeConfig.appBinaryName;
++      final runner = path.join(
++        makeConfig.packagingDirectory.path,
++        '${makeConfig.appName}.AppDir',
++        binary,
++      );
++      if (binary != 'FlClash' ||
++          FileSystemEntity.typeSync(runner, followLinks: false) != FileSystemEntityType.file ||
++          (FileStat.statSync(runner).mode & 0x40) == 0) {
++        throw MakeError('Invalid AppImage runner: $binary');
++      }
++
+       final desktopFile = File(
+         path.join(
+           makeConfig.packagingDirectory.path,
+@@ -183,62 +385,83 @@
          ),
        );
 
@@ -473,7 +493,7 @@
 
        await $(
          'appimagetool',
-@@ -249,9 +459,7 @@
+@@ -249,9 +472,7 @@
            ),
            makeConfig.outputFile.path.replaceAll('.appimage', '.AppImage'),
          ],
@@ -1096,9 +1116,36 @@
    }
 --- a/packages/flutter_app_packager/lib/src/makers/appimage/make_appimage_config.dart
 +++ b/packages/flutter_app_packager/lib/src/makers/appimage/make_appimage_config.dart
-@@ -98,8 +98,19 @@
+@@ -69,11 +69,15 @@
+   final String displayName;
+   final List<String> include;
+
++  // Reuse Linux CMake discovery without changing AppImage version metadata.
++  @override
++  late final String appBinaryName = MakeLinuxPackageConfig().appBinaryName;
++
+   String get desktopFileContent {
+     final fields = {
+       'Name': displayName,
+       'GenericName': genericName,
+-      'Exec': 'LD_LIBRARY_PATH=usr/lib $appName %u',
++      'Exec': 'AppRun %u',
+       'Icon': appName,
+       'Type': 'Application',
+       'StartupNotify': startupNotify ? 'true' : 'false',
+@@ -86,8 +90,7 @@
+     final actions = this.actions.map((action) {
+       final fields = {
+         'Name': action.name,
+-        'Exec':
+-            'LD_LIBRARY_PATH=usr/lib $appName ${action.arguments.join(' ')} %u',
++        'Exec': 'AppRun ${action.arguments.join(' ')} %u',
+       };
+       return '[Desktop Action ${action.label}]\n${fields.entries.map((e) => '${e.key}=${e.value}').join('\n')}';
+     }).join('\n\n');
+@@ -98,8 +101,19 @@
    String get appRunContent {
-+    final escapedName = appName.replaceAll("'", "'\"'\"'");
++    final escapedName = appBinaryName.replaceAll("'", "'\"'\"'");
      return '''
  #!/bin/bash
 -

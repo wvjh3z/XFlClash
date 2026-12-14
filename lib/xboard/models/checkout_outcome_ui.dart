@@ -1,24 +1,28 @@
-/// UI 侧 checkout 结果 sealed 5 分支（映射 SDK CheckoutOutcome；F346/F350）。
-///
-/// 类名 `CheckoutOutcomeUi`（与 SDK `CheckoutOutcome` 区分语义在外层 `*Outcome` vs `*OutcomeUi`）；
-/// 分支类名与 SDK 同名。手写 sealed（无 json/copyWith 需求）。
+/// 结算页面只处理外部跳转、已支付、取消和失败。面板协议在服务层适配。
 library;
 
-/// checkout 5 分支结果。
 sealed class CheckoutOutcomeUi {
   const CheckoutOutcomeUi();
 }
 
-/// 跳系统浏览器（R8.6 / 7 个跳转支付插件）。
+/// 由系统打开第三方支付页面或支付应用。
 final class CheckoutRedirect extends CheckoutOutcomeUi {
   final String url;
   const CheckoutRedirect(this.url);
-}
 
-/// 共享 QrCodeView 渲染 + 轮询订单（AlipayF2f 等）。
-final class CheckoutQrCode extends CheckoutOutcomeUi {
-  final String qrCodeUrl;
-  const CheckoutQrCode(this.qrCodeUrl);
+  /// Never hand opaque payment data or arbitrary OS protocols to the launcher.
+  Uri? get destination {
+    if (url.contains(RegExp(r'[\s\\\x00-\x1f\x7f]'))) return null;
+    final uri = Uri.tryParse(url);
+    if (uri == null || !uri.hasAuthority || uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return null;
+    }
+    return switch (uri.scheme) {
+      'https' || 'http' || 'alipays' || 'alipay' || 'weixin' => uri,
+      _ => null,
+    };
+  }
 }
 
 /// 余额抵扣全额，等价 R8.10 完成。

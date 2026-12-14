@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart' as material;
 import 'package:prism_ui/prism_ui.dart' as prism;
 
+import '../../widgets/xb_theme.dart' show XbTokens;
 import 'xb_nodes_adapter.dart' show XbGroupSummary;
 
 enum XbGroupPolicy {
@@ -895,7 +896,7 @@ class _DesktopGroupMenuState extends State<_DesktopGroupMenu> {
               enabled: enabled,
               selectedColor: colors.primary,
               shape: material.RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(11),
+                borderRadius: BorderRadius.circular(XbTokens.rGroupMenuItem),
                 side: selected
                     ? material.BorderSide(color: colors.primary.withValues(alpha: .21))
                     : material.BorderSide.none,
@@ -931,7 +932,7 @@ class _PolicyBadge extends StatelessWidget {
     decoration: BoxDecoration(
       color: const Color(0xffffedc8),
       border: Border.all(color: const Color(0xffdcb875)),
-      borderRadius: BorderRadius.circular(5),
+      borderRadius: BorderRadius.circular(XbTokens.rPolicyBadge),
     ),
     child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),

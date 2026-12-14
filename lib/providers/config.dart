@@ -85,7 +85,7 @@ class _PatchClashConfig extends _$PatchClashConfig
     with AutoDisposeNotifierMixin {
   @override
   PatchClashConfig build() {
-    return xbNormalizeModeConfig(const PatchClashConfig());
+    return const PatchClashConfig();
   }
 
   // Brand policy applies before listeners/Core see direct, including update().

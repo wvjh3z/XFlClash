@@ -79,14 +79,7 @@ class GoBuilder {
         }
       },
     );
-    // Outer hook hashes must observe the runtime and private symbol bytes, not
-    // just directory entries. The inner cache separately verifies SHA256.
-    return BuildExecution(
-      primaryOutput: result.primaryOutput,
-      rebuilt: result.rebuilt,
-      inputs: {...result.inputs, ...result.outputs}.toList(),
-      outputs: result.outputs,
-    );
+    return result.withOutputsAsInputs();
   }
 
   Map<String, String> _buildEnvironment(Target target) => {

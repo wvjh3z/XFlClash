@@ -10,10 +10,9 @@
 //   - 本脚本管「改了 FlClash 既有文件却没登记 PATCHES.md」—— 防白名单被静默突破
 //
 // 行为：
-//   1. `git diff --name-only <baseline> HEAD` 列出相对 upstream 基线被改的文件
-//   2. 排除我们的新增物（lib/xboard/ / test/ / tool/ / flavors/ / .githooks/ / CHANGELOG_XBOARD.md）
-//      —— 新增文件「加而不改」，不占接缝点配额（conventions §1.1）
-//   3. 剩下的 = 被改的 FlClash 既有文件，必须 ∈（PATCHES.md 登记的接缝点 ∪ pub-get 机械衍生白名单）
+//   1. 相对真实上游检查索引、工作树及未忽略的未跟踪文件，改名按删除和新增检查。
+//   2. 新增物规则仅适用于真正新增，文件名精确匹配，目录以 / 结尾。
+//   3. 登记按 A/M/D 分开；历史记录、注入前模板不放行源码变更。
 //   4. 有任何「改了但没登记」→ exit 1
 //
 // 用法：
@@ -66,11 +65,6 @@ const _ourAdditions = <String>[
   'android/app/src/brand_aDebug/',
   // brand_b 品牌 flavor sourceSet（新增「加而不改」，与 brand_a 对称；PATCHES.md #4.quinquies 登记）。
   'android/app/src/brand_b/',
-  // 应用内更新（档2）Android 原生支撑：新增 plugin/provider/资源（PATCHES.md #4.quater 登记，
-  // MainActivity.kt 注册行为接缝点 modification 单独登记）。
-  'android/app/src/main/kotlin/com/follow/clash/plugins/ApkInstallerPlugin.kt',
-  'android/app/src/main/kotlin/com/follow/clash/UpdateFileProvider.kt',
-  'android/app/src/main/res/xml/update_file_paths.xml',
 ];
 
 /// pub get 机械衍生文件（seam #3 连带，PATCHES.md「seam #3 衍生改动」已登记，不单列接缝点）。
@@ -81,9 +75,39 @@ const _pubGetDerivatives = <String>[
   'macos/Flutter/GeneratedPluginRegistrant.swift',
   'windows/flutter/generated_plugin_registrant.cc',
   'windows/flutter/generated_plugins.cmake',
-  // W8.5 衍生：.gitignore 追加 flavor_config.g.dart（PATCHES.md「衍生」段已登记）。
-  '.gitignore',
 ];
+
+bool _allowedAddition(String file) => _ourAdditions.any(
+  (entry) => entry.endsWith('/') ? file.startsWith(entry) : file == entry,
+);
+
+List<String> _git(List<String> args) {
+  final result = Process.runSync('git', args);
+  if (result.exitCode != 0) {
+    stderr.writeln('[check-seam] git ${args.first} 失败：${result.stderr}');
+    exit(2);
+  }
+  return (result.stdout as String).split('\x00')..removeLast();
+}
+
+// Keep both statuses when a worktree edit masks a staged deletion (or vice
+// versa). A dirty submodule checkout is not a gitlink change.
+Map<String, Set<String>> _changes(String baseline) {
+  final result = <String, Set<String>>{};
+  for (final cached in [false, true]) {
+    final pairs = _git([
+      'diff', '--name-status', '--no-renames', '--ignore-submodules=dirty',
+      '-z', if (cached) '--cached', '--end-of-options', baseline, '--',
+    ]);
+    for (var i = 0; i < pairs.length; i += 2) {
+      (result[pairs[i + 1]] ??= {}).add(pairs[i]);
+    }
+  }
+  for (final file in _git(['ls-files', '-z', '--others', '--exclude-standard'])) {
+    (result[file] ??= {}).add('A');
+  }
+  return result;
+}
 
 void main(List<String> argv) {
   var baseline = _defaultBaseline;
@@ -110,22 +134,12 @@ void main(List<String> argv) {
     exit(2);
   }
   final registered = _parseRegisteredSeams(patchesFile.readAsStringSync());
-  if (registered.isEmpty) {
+  if (!registered.values.any((status) => status != '-')) {
     stderr.writeln('[check-seam] ✗ PATCHES.md 未解析到任何接缝点文件（**文件**：`XFlClash/...`）');
     exit(2);
   }
 
-  // 2. git diff 列出相对 baseline 被改的文件（含工作树 + 已提交，覆盖 CI + pre-commit 两场景）
-  final diff = Process.runSync('git', ['diff', '--name-only', baseline]);
-  if (diff.exitCode != 0) {
-    stderr.writeln('[check-seam] ✗ git diff 失败（baseline=$baseline 不存在？）：\n${diff.stderr}');
-    exit(2);
-  }
-  final changed = (diff.stdout as String)
-      .split('\n')
-      .map((l) => l.trim())
-      .where((l) => l.isNotEmpty)
-      .toList();
+  final changed = _changes(baseline);
 
   // 3. 分类
   final unregistered = <String>[];
@@ -133,15 +147,22 @@ void main(List<String> argv) {
   var derivativeHits = 0;
   var ourAdditionHits = 0;
 
-  for (final f in changed) {
-    if (_ourAdditions.any((p) => f == p || f.startsWith(p))) {
-      ourAdditionHits++;
-    } else if (registered.contains(f)) {
+  for (final entry in changed.entries) {
+    final f = entry.key;
+    final statuses = entry.value;
+    if (statuses.length != 1) {
+      unregistered.add('$f (${statuses.join("/")}: 索引与工作树变更类型不一致)');
+      continue;
+    }
+    final status = statuses.single;
+    if (registered[f] == status) {
       registeredHits++;
-    } else if (_pubGetDerivatives.contains(f)) {
+    } else if (status == 'A' && !registered.containsKey(f) && _allowedAddition(f)) {
+      ourAdditionHits++;
+    } else if (status == 'M' && _pubGetDerivatives.contains(f)) {
       derivativeHits++;
     } else {
-      unregistered.add(f);
+      unregistered.add('$f ($status)');
     }
   }
 
@@ -157,21 +178,29 @@ void main(List<String> argv) {
     }
     stderr.writeln('\n修复（Docs/CONVENTIONS.md）：');
     stderr.writeln('  - 有意接缝点 → 核对任务授权，未授权时确认范围 → 登记 PATCHES.md（含 diff + 锚点）');
-    stderr.writeln('  - 若是误改 upstream → git checkout 还原');
+    stderr.writeln('  - 核对真实上游、索引和工作树；历史路径与注入前模板不授权修改。');
     exit(1);
   }
 
-  stdout.writeln('[check-seam] ✓ 所有 FlClash 既有文件改动均已登记（接缝点 / pub-get 衍生）。');
+  stdout.writeln('[check-seam] ✓ 路径和变更类型匹配；仍需核对具体改动和授权范围。');
   exit(0);
 }
 
-/// 解析 PATCHES.md 的 `**文件**：`XFlClash/path`` 标记 → 登记接缝点文件相对路径集。
-Set<String> _parseRegisteredSeams(String md) {
-  final result = <String>{};
-  // 匹配 **文件**：`XFlClash/lib/main.dart`
-  final re = RegExp(r'\*\*文件\*\*：`XFlClash/([^`]+)`');
+/// 未带状态的旧文件标记只允许修改；历史与模板即使位于新增物目录也不授权。
+Map<String, String> _parseRegisteredSeams(String md) {
+  final result = <String, String>{};
+  final re = RegExp(
+    r'^(?:- )?\*\*(文件|历史文件|注入模板|子模块对照)\*\*：`XFlClash/([^`]+)`(?: \[([AMD])\])?',
+    multiLine: true,
+  );
   for (final m in re.allMatches(md)) {
-    result.add(m.group(1)!.trim());
+    final file = m[2]!;
+    final status = m[1] == '文件' ? m[3] ?? 'M' : '-';
+    if (result.containsKey(file) && result[file] != status) {
+      stderr.writeln('[check-seam] 登记类型冲突：$file');
+      exit(2);
+    }
+    result[file] = status;
   }
   return result;
 }

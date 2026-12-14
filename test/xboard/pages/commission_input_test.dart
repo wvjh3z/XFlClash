@@ -41,7 +41,7 @@ void main() {
       child: MaterialApp(
         theme: ThemeData.dark(),
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(2)),
+          data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(2)),
           child: child!,
         ),
         home: const InviteCommissionPage(),
@@ -61,8 +61,8 @@ void main() {
     await tester.pumpWidget(ProviderScope(
       overrides: [
         commissionRecordsProvider.overrideWith((_) async => [
-          for (final (id, amount) in [(1, 0.1), (2, 0.2), (3, 10.01)])
-            XbCommissionRecord(id: id, getAmountYuan: amount, createdAt: DateTime(2026)),
+          for (final (id, cents) in [(1, 10), (2, 20), (3, 1001)])
+            XbCommissionRecord(id: id, amountCents: cents, createdAt: DateTime(2026)),
         ]),
       ],
       child: const MaterialApp(home: CommissionRecordsPage()),
@@ -75,6 +75,86 @@ void main() {
     expect(find.text('+¥10.31'), findsNothing);
     expect(find.text('套餐订单返佣'), findsNWidgets(3));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('大额返佣逐笔与合计保留原始整数分', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        commissionRecordsProvider.overrideWith((_) async => [
+          XbCommissionRecord(id: 1, amountCents: 9007199254740990, createdAt: DateTime(2026)),
+          XbCommissionRecord(id: 2, amountCents: 1, createdAt: DateTime(2026)),
+        ]),
+      ],
+      child: const MaterialApp(home: CommissionRecordsPage()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('+¥90071992547409.90'), findsOneWidget);
+    expect(find.text('+¥0.01'), findsOneWidget);
+    expect(find.text('+¥90071992547409.91'), findsOneWidget);
+  });
+
+  for (final (id, amount) in [
+    (1, 100), (1, 200), (0, 100), (2, 0), (2, -100),
+    (9007199254740992, 100), (2, 9007199254740991),
+  ]) {
+    testWidgets('异常流水整页拒绝并可重试：$id / $amount', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      var retry = false;
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          commissionRecordsProvider.overrideWith((_) async => [
+            XbCommissionRecord(id: 1, amountCents: 100, createdAt: DateTime(2026)),
+            XbCommissionRecord(id: retry ? 2 : id,
+                amountCents: retry ? 29 : amount, createdAt: DateTime(2026)),
+          ]),
+        ],
+        child: const MaterialApp(home: CommissionRecordsPage()),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('加载返佣记录失败'), findsOneWidget);
+      expect(find.textContaining('本页返佣'), findsNothing);
+      expect(find.textContaining('+¥'), findsNothing);
+      tester.view.physicalSize = const Size(390, 800);
+      await tester.pumpAndSettle();
+      expect(find.text('套餐订单返佣'), findsNothing);
+      expect(find.text('暂无返佣记录'), findsNothing);
+      retry = true;
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(find.text('套餐订单返佣'), findsNWidgets(2));
+      tester.view.physicalSize = const Size(1280, 800);
+      await tester.pumpAndSettle();
+      expect(find.text('+¥1.29'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('返佣刷新遇到重复记录只保留有明确提示的上次合计', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var duplicate = false;
+    final container = ProviderContainer(overrides: [
+      commissionRecordsProvider.overrideWith((_) async => [
+        for (final id in [1, if (duplicate) 1])
+          XbCommissionRecord(id: id, amountCents: 100, createdAt: DateTime(2026)),
+      ]),
+    ]);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(UncontrolledProviderScope(container: container,
+        child: const MaterialApp(home: CommissionRecordsPage())));
+    await tester.pumpAndSettle();
+    duplicate = true;
+    container.invalidate(commissionRecordsProvider);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('当前显示上次数据'), findsOneWidget);
+    expect(find.text('本页返佣 · 1 条记录'), findsOneWidget);
+    expect(find.text('+¥2.00'), findsNothing);
   });
 
   testWidgets('返佣首读失败后只读恢复，慢分享不挡主内容，也不自动生成邀请码', (tester) async {
@@ -105,6 +185,76 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('分享链接加载失败'), findsOneWidget);
     expect(find.text('佣金余额'), findsOneWidget);
+  });
+
+  testWidgets('单次码分享后回到前台只读核验，失败或已使用时不再提供旧码', (tester) async {
+    tester.view.physicalSize = const Size(1100, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final service = _Service();
+    XbInviteInfo info(String? code) => XbInviteInfo(
+      code: code, registeredCount: 1, pendingYuan: 0, totalYuan: 1,
+      commissionRate: 10, commissionBalanceYuan: 1, accountBalanceYuan: 0,
+    );
+    final refresh = Completer<XbResult<XbInviteInfo>>();
+    var reads = 0;
+    when(service.getInviteInfo).thenAnswer((_) async {
+      reads++;
+      if (reads == 1) return XbSuccess(info('SingleUse'));
+      if (reads == 2) return refresh.future;
+      return XbSuccess(info(null));
+    });
+    final writes = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        writes.add(call.arguments['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        authStateProvider.overrideWith(_Auth.new),
+        xboardServiceProvider.overrideWithValue(service),
+        commissionRecordsProvider.overrideWith((_) async => []),
+        shareLinkProvider.overrideWith((_) async => const XbShareLink(
+          enabled: true, primaryUrl: 'https://download.example/', backupUrl: 'https://backup.example/',
+        )),
+      ],
+      child: const MaterialApp(home: InviteCommissionPage()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('无限次'), findsNothing);
+    expect(find.textContaining('再次分享前请刷新'), findsOneWidget);
+    expect(find.text('主要地址'), findsOneWidget);
+    await tester.tap(find.text('复制'));
+    await tester.pump();
+    expect(writes, ['SingleUse']);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump();
+    void expectBlocked() {
+      expect(find.text('佣金余额'), findsOneWidget);
+      expect(find.text('SingleUse'), findsNothing);
+      expect(find.text('已生效'), findsNothing);
+      expect(find.text('主要地址'), findsNothing);
+      expect(find.text('备用地址'), findsNothing);
+      expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '复制')).onPressed, isNull);
+    }
+    expectBlocked();
+    refresh.complete(const XbFailure(XbNetwork(XbNetworkKind.timeout, 'offline')));
+    await tester.pumpAndSettle();
+    expectBlocked();
+    expect(find.textContaining('当前显示上次数据'), findsOneWidget);
+    await tester.tap(find.text('刷新邀请码'));
+    await tester.pumpAndSettle();
+    expectBlocked();
+    expect(find.text('重新获取邀请码'), findsOneWidget);
+    expect(reads, 3);
+    verifyNever(service.generateInviteCode);
+    expect(writes, ['SingleUse']);
   });
 
   test('只读核对与资金操作互斥；核对成功不解除原操作锁', () async {
@@ -158,7 +308,7 @@ void main() {
             if (size < 0) throw StateError('fixture unavailable');
             return [
               for (var i = 1; i <= size; i++)
-                XbCommissionRecord(id: i, getAmountYuan: 1, createdAt: DateTime(2026)),
+                XbCommissionRecord(id: i, amountCents: 100, createdAt: DateTime(2026)),
             ];
           }),
         ],

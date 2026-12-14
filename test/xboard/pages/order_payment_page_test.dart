@@ -1,4 +1,3 @@
-import 'package:fl_clash/ui/qr_code.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'dart:async';
 
@@ -18,6 +17,7 @@ import 'package:fl_clash/xboard/pages/order_payment_page.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/network_recovery_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
+import 'package:fl_clash/xboard/providers/xboard_connectivity_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
@@ -124,9 +124,11 @@ class _Harness {
   final service = _Service();
   final subscription = _Subscription();
   final auth = _Auth();
+  bool offline = false;
   late final ProviderContainer container = ProviderContainer(
     overrides: [
       xboardServiceProvider.overrideWithValue(service),
+      isOfflineProvider.overrideWith((_) => offline),
       subscriptionServiceProvider.overrideWithValue(subscription),
       bootstrapReadyProvider.overrideWith(_Ready.new),
       authStateProvider.overrideWith(() => auth),
@@ -134,6 +136,13 @@ class _Harness {
   );
   ProviderSubscription<AsyncValue<XbDomainSubscription>>? profile;
   bool mounted = false;
+
+  Future<void> setOffline(WidgetTester tester, bool value) async {
+    offline = value;
+    container.invalidate(isOfflineProvider);
+    await tester.pump();
+    expect(container.read(isOfflineProvider), value);
+  }
 
   Future<void> mount(
     WidgetTester tester, {
@@ -210,6 +219,18 @@ void _paymentTest(
       await harness.close(tester);
     }
   });
+}
+
+List<MethodCall> mockExternalPayment(WidgetTester tester) {
+  const channel = MethodChannel('plugins.flutter.io/url_launcher');
+  final calls = <MethodCall>[];
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(channel, (call) async {
+    calls.add(call);
+    return true;
+  });
+  addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  return calls;
 }
 
 Future<void> tap(WidgetTester tester, String label) async {
@@ -1174,6 +1195,28 @@ void main() {
     expect(h.service.trades, contains('T2'));
   });
 
+  _paymentTest('旧单结算未返回时，新单仍加载渠道且不跳转旧单收银台', (t, h) async {
+    final calls = mockExternalPayment(t);
+    final old = Completer<XbResult<CheckoutOutcomeUi>>();
+    h.service.onCheckout = () => old.future;
+    await h.mount(t);
+    await tap(t, '立即支付');
+    await h.mount(t, tradeNo: 'T2');
+    expect(h.service.trades, ['T1', 'T2']);
+    expect(h.service.methodsReads, 2);
+    expect(text('支付宝'), findsOneWidget);
+    final pay = find.widgetWithText(FilledButton, '立即支付');
+    expect(t.widget<FilledButton>(pay).onPressed, isNull);
+    old.complete(const XbSuccess(CheckoutRedirect('https://pay.invalid/old')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(text('T2'), findsOneWidget);
+    expect(calls, isEmpty);
+    expect(t.widget<FilledButton>(pay).onPressed, isNotNull);
+    expect(h.service.checkouts, 1);
+    expect(h.subscription.calls, 0);
+  });
+
   _paymentTest(
     'background pauses polling and resume updates the persistent status',
     (t, h) async {
@@ -1288,7 +1331,7 @@ void main() {
   );
 
   for (final redirect in [false, true]) {
-    _paymentTest('开通中不展示迟到的${redirect ? "收银台" : "付款码"}', (t, h) async {
+    _paymentTest('开通中不跳转迟到的${redirect ? "收银台" : "支付应用"}', (t, h) async {
       const channel = MethodChannel('plugins.flutter.io/url_launcher');
       final messenger = t.binding.defaultBinaryMessenger;
       final attempts = <String>[];
@@ -1307,7 +1350,7 @@ void main() {
       expect(text('正在开通服务'), findsOneWidget);
       gate.complete(XbSuccess<CheckoutOutcomeUi>(redirect
           ? const CheckoutRedirect('https://example.invalid/pay')
-          : const CheckoutQrCode('fixture-payment-qr')));
+          : const CheckoutRedirect('weixin://wxpay/bizpayurl?pr=fixture')));
       await t.pump();
       await t.pump(const Duration(milliseconds: 400));
       expect(attempts, isEmpty);
@@ -1340,59 +1383,201 @@ void main() {
     expect(attempts, ['canLaunch']);
   });
 
-  _paymentTest('换号时仅移除本单付款码，不误关后开的弹窗', (t, h) async {
+  for (final recover in [false, true]) {
+    _paymentTest('${recover ? "断网恢复" : "换号"}时不误关上层弹窗、不后台重放支付', (t, h) async {
+      final calls = mockExternalPayment(t);
+      await h.mount(t);
+      h.service.onCheckout = () async => const XbSuccess(CheckoutRedirect('https://pay.invalid/checkout'));
+      await tap(t, '立即支付');
+      await t.pump(const Duration(milliseconds: 350));
+      final context = t.element(find.byType(OrderPaymentPage));
+      final nav = Navigator.of(context);
+      final cover = DialogRoute<void>(
+        context: context,
+        builder: (_) => const AlertDialog(title: Text('另一弹窗')),
+      );
+      unawaited(nav.push(cover));
+      await t.pumpAndSettle();
+      if (recover) {
+        await h.setOffline(t, true);
+        await h.setOffline(t, false);
+        h.service.onRead = (_) async => XbSuccess(order(XbOrderStatus.completed));
+        h.container.read(networkRecoveryProvider.notifier).publish();
+      } else {
+        h.auth.change(AuthState.unauthenticated);
+      }
+      await t.pump();
+      await t.pumpAndSettle();
+      expect(cover.isCurrent, isTrue);
+      expect(calls.where((call) => call.method == 'launch'), hasLength(1));
+      expect(h.service.reads, 1);
+      expect(h.service.checkouts, 1);
+      expect(h.subscription.calls, 0);
+    });
+  }
+
+  for (final count in [1, 8, 24]) {
+    _paymentTest('窄屏手动查单后结果可见（$count 个渠道）', (t, h) async {
+      h.service.onMethods = () async => XbSuccess([
+        for (var i = 0; i < count; i++) PaymentMethodItem(id: 'channel$i', name: '渠道$i'),
+      ]);
+      await h.mount(t, size: const Size(320, 640), textScale: 2);
+      if (count == 24) {
+        h.service.onCheckout = () async => const XbSuccess(CheckoutCanceled());
+        await tap(t, '立即支付');
+        final position = t.state<ScrollableState>(find.byType(Scrollable).first).position;
+        final offset = position.pixels;
+        expect(offset, greaterThan(0));
+        await t.pump(const Duration(seconds: 5));
+        await t.pump(const Duration(milliseconds: 400));
+        expect(h.service.reads, 2);
+        expect(position.pixels, offset, reason: '静默查单不滚动列表');
+      }
+      final reads = h.service.reads;
+      await tap(t, '检查支付状态');
+      await t.pump(const Duration(milliseconds: 400));
+      expect(h.service.reads, reads + 1);
+      expect(text('订单仍待支付').hitTestable(), findsOneWidget);
+      expect(text('付款后返回此页，可检测订单状态。'), findsNothing);
+    });
+  }
+
+  for (final result in ['成功', '拒写', '换单']) {
+    _paymentTest('订单号复制等待平台回执：$result', (t, h) async {
+      await h.mount(t);
+      final gate = Completer<void>();
+      final writes = <Object?>[];
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          writes.add(call.arguments);
+          await gate.future;
+          if (result == '拒写') throw PlatformException(code: 'denied');
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await t.tap(text('T1'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(writes, [{'text': 'T1'}]);
+      expect(text('订单号已复制'), findsNothing);
+      expect(text('订单号复制失败，请重试'), findsNothing);
+      if (result == '换单') await h.mount(t, tradeNo: 'T2');
+      gate.complete();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(text('订单号已复制'), result == '成功' ? findsOneWidget : findsNothing);
+      expect(text('订单号复制失败，请重试'), result == '拒写' ? findsOneWidget : findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  for (final width in [390.0, 1280.0]) {
+    _paymentTest('外部支付断网恢复后只查本单，待付继续轮询，终态停查 ($width)', (t, h) async {
+      final calls = mockExternalPayment(t);
+      await h.mount(t, size: Size(width, 844));
+      h.service.onCheckout = () async => const XbSuccess(CheckoutRedirect('https://pay.invalid/order'));
+      await tap(t, '立即支付');
+      await t.pump(const Duration(milliseconds: 350));
+      expect(text('扫码支付'), findsNothing);
+      await h.setOffline(t, true);
+      await t.pump(const Duration(seconds: 6));
+      await h.setOffline(t, false);
+      expect(h.service.reads, 1);
+      final pending = Completer<XbResult<OrderDetail?>>();
+      h.service.onRead = (_) => pending.future;
+      final recovery = h.container.read(networkRecoveryProvider.notifier);
+      recovery.publish();
+      recovery.publish();
+      await t.pump(const Duration(seconds: 6));
+      expect(h.service.reads, 2);
+      pending.complete(XbSuccess(order(XbOrderStatus.pending)));
+      await t.pump();
+      expect(text('订单仍待支付'), findsOneWidget);
+      final paid = width == 390;
+      h.service.onRead = (_) async =>
+          XbSuccess(order(paid ? XbOrderStatus.completed : XbOrderStatus.cancelled));
+      await t.pump(const Duration(seconds: 5));
+      await t.pump(const Duration(milliseconds: 400));
+      expect(calls.where((call) => call.method == 'launch'), hasLength(1));
+      expect(text(paid ? '已完成' : '已取消'), findsOneWidget);
+      recovery.publish();
+      await t.pump(const Duration(seconds: 10));
+      expect(h.service.trades, ['T1', 'T1', 'T1']);
+      expect(h.service.methodsReads, 1);
+      expect(h.service.checkouts, 1);
+      expect(h.service.cancellations, 0);
+      expect(h.subscription.calls, paid ? 1 : 0);
+    });
+  }
+
+  _paymentTest('外部支付后台恢复不查单，回前台的迟到响应不能跨账号', (t, h) async {
+    final calls = mockExternalPayment(t);
     await h.mount(t);
-    h.service.onCheckout = () async => const XbSuccess(CheckoutQrCode('demo'));
+    h.service.onCheckout = () async => const XbSuccess(CheckoutRedirect('https://pay.invalid/order'));
     await tap(t, '立即支付');
-    await t.pump(const Duration(milliseconds: 350));
-    final nav = Navigator.of(t.element(find.byType(QrCodeView)));
-    final cover = DialogRoute<void>(
-      context: t.element(find.byType(QrCodeView)),
-      builder: (_) => const AlertDialog(title: Text('另一弹窗')),
-    );
-    unawaited(nav.push(cover));
-    await t.pumpAndSettle();
-    h.auth.change(AuthState.unauthenticated);
-    await t.pump();
-    await t.pumpAndSettle();
-    expect(cover.isCurrent, isTrue);
-    expect(find.byType(QrCodeView, skipOffstage: false), findsNothing);
+    await h.setOffline(t, true);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await h.setOffline(t, false);
+    h.container.read(networkRecoveryProvider.notifier).publish();
+    await t.pump(const Duration(seconds: 6));
     expect(h.service.reads, 1);
+    final gate = Completer<XbResult<OrderDetail?>>();
+    h.service.onRead = (_) => gate.future;
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pump();
+    expect(h.service.reads, 2);
+    h.auth.change(AuthState.unauthenticated);
+    gate.complete(XbSuccess(order(XbOrderStatus.completed)));
+    await t.pump();
+    await t.pump(const Duration(seconds: 6));
+    expect(calls.where((call) => call.method == 'launch'), hasLength(1));
+    expect(h.service.reads, 2);
     expect(h.service.checkouts, 1);
     expect(h.subscription.calls, 0);
   });
 
-  _paymentTest('窄屏手动查单后结果可见', (t, h) async {
-    await h.mount(t, size: const Size(320, 640), textScale: 2);
-    await tap(t, '检查支付状态');
-    await t.pump(const Duration(milliseconds: 400));
-    expect(text('订单仍待支付').hitTestable(), findsOneWidget);
-    expect(text('付款后返回此页，可检测订单状态。'), findsNothing);
-  });
-
-  _paymentTest(
-    'QR is removed on polling completion without triggering completion twice',
-    (t, h) async {
+  for (final url in [
+    'https://pay.invalid/checkout?sig=a%2Bb',
+    'alipays://platformapi/startapp?appId=123',
+    'weixin://wxpay/bizpayurl?pr=fixture',
+  ]) {
+    _paymentTest('系统外部支付仅打开一次，完成只通知一次：$url', (t, h) async {
+      final calls = mockExternalPayment(t);
       await h.mount(t);
-      h.service.onCheckout = () async =>
-          XbResult.success(const CheckoutQrCode('fixture-payment-qr'));
+      h.service.onCheckout = () async => XbSuccess(CheckoutRedirect(url));
       await tap(t, '立即支付');
       await t.pump(const Duration(milliseconds: 350));
-      expect(text('扫码支付'), findsOneWidget);
-      expect(
-        t.widget<QrCodeView>(find.byType(QrCodeView)).data,
-        'fixture-payment-qr',
-      );
-      expect(t.takeException(), isNull);
+      final launch = calls.singleWhere((c) => c.method == 'launch');
+      expect(launch.arguments['url'], url);
+      expect(launch.arguments['useWebView'], isFalse);
+      expect(launch.arguments['useSafariVC'], isFalse);
+      expect(text('扫码支付'), findsNothing);
+      expect(h.subscription.calls, 0);
       h.service.onRead = (_) async =>
           XbResult.success(order(XbOrderStatus.completed));
       await t.pump(const Duration(seconds: 5));
-      expect(h.subscription.calls, 1);
       await t.pump(const Duration(milliseconds: 350));
-      expect(text('扫码支付'), findsNothing);
-      expect(find.byType(QrCodeView), findsNothing);
+      await t.pump(const Duration(seconds: 10));
+      expect(h.service.checkouts, 1);
+      expect(h.service.reads, 2);
       expect(text('已完成'), findsOneWidget);
       expect(h.subscription.calls, 1);
-    },
-  );
+    });
+  }
+  for (final value in ['opaque-code', 'javascript:alert(1)', 'file:///tmp/pay', 'intent://pay', 'https://user@pay.invalid']) {
+    _paymentTest('非支付地址不外跳、不展示扫码入口：$value', (t, h) async {
+      final calls = mockExternalPayment(t);
+      await h.mount(t);
+      h.service.onCheckout = () async => XbSuccess(CheckoutRedirect(value));
+      await tap(t, '立即支付');
+      expect(text('此支付方式不支持直接跳转，请更换支付方式'), findsOneWidget);
+      expect(text('扫码支付'), findsNothing);
+      expect(calls, isEmpty);
+      expect(h.service.checkouts, 1);
+      expect(h.subscription.calls, 0);
+      await t.pump(const Duration(seconds: 4));
+    });
+  }
 }
