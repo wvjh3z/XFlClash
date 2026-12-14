@@ -202,17 +202,18 @@ XboardSubscriptionService subscriptionService(Ref ref) {
       'subscriptionService 在 tokenStorage 注入前被访问 —— 应先 gate bootstrap 完成',
     );
   }
+  final validationCoreReady = Platform.isWindows
+      ? () => ref.read(coreStatusProvider) == CoreStatus.connected
+      : null;
   final service = XboardSubscriptionService(
     service: ref.watch(xboardServiceProvider),
     encrypted: ref.watch(encryptedSubscriptionServiceProvider),
-    profilePort: RiverpodProfileSyncPort(ref),
+    profilePort: RiverpodProfileSyncPort(ref, validationCoreReady: validationCoreReady),
     waitForFirstFrame: () => ref.read(subscriptionFirstFrameProvider) ??
         WidgetsBinding.instance.waitUntilFirstFrameRasterized,
     startupCoreReady: () => ref.read(initProvider) &&
         ref.read(coreStatusProvider) == CoreStatus.connected,
-    validationCoreReady: Platform.isWindows
-        ? () => ref.read(coreStatusProvider) == CoreStatus.connected
-        : null,
+    validationCoreReady: validationCoreReady,
     db: ref.watch(xboardDatabaseProvider),
     tokenStorage: tokenStorage,
     flavorId: XboardConfig.current.flavorId,

@@ -4,11 +4,15 @@
 /// 字段顺序验证码在密码上方（R5.7）/ 渐进 sheet 不全屏（R5.3）。
 library;
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 
+import 'package:fl_clash/xboard/models/xb_result.dart';
+import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/email_suffixes_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
@@ -58,6 +62,35 @@ class _FakeReady extends BootstrapReady {
 }
 
 void main() {
+  testWidgets('重置密码期间切换账号，旧响应不能关闭表单或显示成功', (tester) async {
+    await pumpWithSheet(tester, ready: true, open: showForgotPwdSheet);
+    final sheet = find.byType(ForgotPwdSheet);
+    final container = ProviderScope.containerOf(
+      tester.element(sheet),
+      listen: false,
+    );
+    final service = container.read(xboardServiceProvider);
+    final result = Completer<XbResult<bool>>();
+    when(
+      () => service.forgotPassword(any(), any(), any()),
+    ).thenAnswer((_) => result.future);
+    await tester.enterText(find.byType(TextField).first, 'old@example.com');
+    await tester.enterText(find.byType(TextField).at(1), '123456');
+    await tester.enterText(find.byType(TextField).last, 'password');
+    final submit = find.widgetWithText(FilledButton, '重置密码');
+    await tester.ensureVisible(submit);
+    await tester.tap(submit);
+    await tester.pump();
+    verify(
+      () => service.forgotPassword('old@example.com', '123456', 'password'),
+    ).called(1);
+    container.read(authStateProvider.notifier).markAuthenticated();
+    result.complete(const XbSuccess(true));
+    await tester.pumpAndSettle();
+    expect(sheet, findsOneWidget);
+    expect(find.text('密码已重置，请用新密码登录'), findsNothing);
+  });
+
   for (final width in [599.0, 1280.0]) {
     testWidgets('登录弹窗 $width：注册/忘记密码切换与返回', (tester) async {
       tester.view.physicalSize = Size(width, 800);
@@ -90,7 +123,9 @@ void main() {
   }
 
   for (final open in [showForgotPwdSheet, showRegisterSheet]) {
-    testWidgets('independent auth sheet $open can return to login', (tester) async {
+    testWidgets('independent auth sheet $open can return to login', (
+      tester,
+    ) async {
       await pumpWithSheet(tester, ready: true, open: open);
       await tester.ensureVisible(find.text('返回登录'));
       await tester.tap(find.text('返回登录'));
@@ -125,10 +160,18 @@ void main() {
     tester.platformDispatcher.textScaleFactorTestValue = 1.4;
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    await pumpWithSheet(tester, ready: true, suffixes: const ['mail.com'], open: showRegisterSheet);
+    await pumpWithSheet(
+      tester,
+      ready: true,
+      suffixes: const ['mail.com'],
+      open: showRegisterSheet,
+    );
     final code = find.widgetWithText(TextField, '邮箱验证码');
     final send = find.widgetWithText(OutlinedButton, '获取验证码');
-    expect(tester.getBottomLeft(code).dy, lessThanOrEqualTo(tester.getTopLeft(send).dy));
+    expect(
+      tester.getBottomLeft(code).dy,
+      lessThanOrEqualTo(tester.getTopLeft(send).dy),
+    );
   });
 
   testWidgets('RegisterSheet：有白名单 → 后缀下拉（R5.6）+ 验证码在密码上方（R5.7）', (

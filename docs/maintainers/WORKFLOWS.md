@@ -147,7 +147,7 @@ POST `https://api.github.com/repos/wvjh3z/XFlClash/actions/workflows/release-pac
 下例复算冻结v0.9.2输入，仅在核对该历史基线时使用，在平级Docs根目录执行：
 
 ```bash
-python3 tools/report_brand_dependencies.py --client ../XFlclash --changes evidence/upgrade-v0.9.2/upstream-paths.json --output evidence/upgrade-v0.9.2/brand-dependencies.json --check
+python3 tools/report_brand_dependencies.py --client ../XFlclash --changes ./evidence/upgrade-v0.9.2/upstream-paths.json --output ./evidence/upgrade-v0.9.2/brand-dependencies.json --check
 ```
 
 下一次升级须换为该次固定输入及证据目录；该工具读取指定检出的工作区源码，旧版与目标版分别采集并登记HEAD/dirty范围，不能拿当前扫描冒充旧版。生成时去掉`--check`只写指定报告；详细口径见[依赖说明](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.2/DEPENDENCY_CONFIG_REACHABILITY.md)。下方Git脚本负责冻结差异和重叠路径，其中直接package导入只是快速预览，不能替代完整报告及接缝核查。

@@ -1,28 +1,27 @@
 /// 形态 A 首页 Tab（spec `xboard-form-a-ui-revamp` / W3.6 / R2·R3·R5.4）。
 ///
-/// 组装：游客 banner（R5.4）+ 连接球（W3.1）+ 速度卡（W3.2）+ 当前线路卡（W3.3）+
+/// 组装：连接球、套餐双胶囊或登录入口、速度卡、当前线路卡或商店入口、
 /// 代理模式段（W3.4）。进入时纠偏 direct 模式（adapter，design 风险②）。
 ///
 /// **适配层铁律**：全部内核交互经 adapters；游客态读形态 B `authStateProvider`（◇）。
 library;
 
 import 'dart:async';
-import 'package:fl_clash/xboard/widgets/xb_emoji_text.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import '../../../providers/subscription_sync_status.dart';
+import '../../../providers/subscription_expiry.dart';
 import '../../../providers/user_profile_provider.dart';
 import '../../../providers/notice_provider.dart';
 import '../../../widgets/xb_plan_notice_card.dart';
+import '../../../widgets/xb_panel_notice.dart';
 import '../../../providers/xboard_connectivity_provider.dart';
 import '../../../services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
-import 'package:fl_clash/xboard/util/format.dart' show xbLatencyDisplay;
 import 'package:fl_clash/xboard/widgets/xb_center_toast.dart';
-import 'package:fl_clash/xboard/widgets/xb_components.dart' show XbSyncBanner;
 import 'package:fl_clash/xboard/widgets/xb_theme.dart' show XbTokens;
 import 'package:fl_clash/xboard/widgets/xb_announcement.dart';
 import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbIconBadge;
@@ -32,12 +31,10 @@ import '../../adapters/xb_mode_adapter.dart';
 import '../../adapters/xb_connect_adapter.dart';
 import '../../adapters/xb_nodes_adapter.dart';
 import '../../adapters/xb_takeover_adapter.dart';
-import '../../adapters/xb_traffic_adapter.dart';
 import '../../widgets/xb_content_header.dart';
 import '../../widgets/xb_responsive.dart';
 import 'xb_connect_orb.dart';
-import 'xb_expiry_card.dart';
-import 'xb_traffic_notice.dart';
+import 'xb_home_quota.dart';
 import 'home_latency_provider.dart';
 import 'xb_ip_card.dart';
 import 'xb_line_card.dart';
@@ -46,7 +43,32 @@ import 'mode_info_dialog.dart';
 import 'takeover_info_sheet.dart';
 import 'xb_speed_card.dart';
 
-/// 首页双栏布局：可用宽 ≥ [XbBreakpoints.desktop] 才双栏，否则单列（C-分支，策略见 xb_responsive）。
+/// 只采信本会话明确的拒绝。资料未返回或刷新失败时，不用展示缓存推断权限。
+final _homeSubscriptionProvider = Provider.autoDispose((ref) {
+  if (ref.watch(authStateProvider) != AuthState.authenticated ||
+      !ref.watch(bootstrapReadyProvider)) {
+    return (deadline: null, denial: null);
+  }
+  final revision = ref.read(authStateProvider.notifier).sessionRevision;
+  final status = ref.watch(subscriptionSyncStatusProvider);
+  final outcome = status?.revision == revision ? status?.outcome : null;
+  final profile = ref.watch(userProfileProvider);
+  ref.watch(nodeProfileHoldProvider);
+  final sub = ref.read(nodeProfileHoldProvider.notifier).forRevision(revision) ??
+      profile.asData?.value;
+  final denial = switch (outcome) {
+    XbSyncOutcome.authExpired ||
+    XbSyncOutcome.subscriptionExpired ||
+    XbSyncOutcome.noSubscription ||
+    XbSyncOutcome.trafficExhausted => outcome,
+    _ when sub != null && sub.planId == null && sub.totalBytes == 0 =>
+      XbSyncOutcome.noSubscription,
+    _ when sub != null && !sub.hasNoPlan && sub.totalBytes > 0 &&
+        sub.usedBytes >= sub.totalBytes => XbSyncOutcome.trafficExhausted,
+    _ => null,
+  };
+  return (deadline: sub?.expiredAt, denial: denial);
+});
 
 /// 首页 Tab。
 class HomeTab extends ConsumerStatefulWidget {
@@ -54,14 +76,18 @@ class HomeTab extends ConsumerStatefulWidget {
     super.key,
     this.onTapToNodes,
     this.onTapLogin,
+    this.onTapAccount,
+    this.onTapShop,
     this.onTapRenew,
   });
 
   /// 点击线路卡 → 切节点 Tab（shell 注入）。带上选中节点的所属分组 + 节点名供定位。
   final void Function(String? group, String? node)? onTapToNodes;
 
-  /// 点击登录 banner → 弹登录 sheet（shell 注入，W5 接线）。
+  /// 登录、查看账号和浏览商店均由壳层注入。
   final VoidCallback? onTapLogin;
+  final VoidCallback? onTapAccount;
+  final VoidCallback? onTapShop;
 
   /// 点击到期卡「去续费」时可注入替代回调；默认请求外壳打开商店。
   final VoidCallback? onTapRenew;
@@ -85,10 +111,7 @@ class _HomeTabState extends ConsumerState<HomeTab> {
     });
   }
 
-  /// 连接拦截 gate（首页连接球点击「连接」前判定）：
-  /// - 游客 → notLoggedIn；
-  /// - 已登录但无可用线路：订阅正在 sync → preparing；否则 → noNodes。
-  /// 命中则弹居中提示并返回原因（不连接）；放行返回 null。
+  /// 连接球只在启动方向调用。点击可能早于到期计时器或账号切换后的重绘。
   XbConnectBlock? _checkConnectBlock() {
     // Authentication may change before the previous frame is repainted.
     if (ref.read(authStateProvider) != AuthState.authenticated) {
@@ -99,8 +122,13 @@ class _HomeTabState extends ConsumerState<HomeTab> {
       );
       return XbConnectBlock.notLoggedIn;
     }
-    final hasNodes = !ref.read(xbNodesAdapterProvider).nodesView(ref).isEmpty;
-    if (hasNodes) return null; // 有线路 → 放行连接。
+    final subscription = ref.read(_homeSubscriptionProvider);
+    final expired = subscription.deadline?.isAfter(ref.read(expiryClockProvider)()) == false;
+    if (expired || subscription.denial != null) {
+      if (!_blockedWithoutNodes) setState(() => _blockedWithoutNodes = true);
+      return XbConnectBlock.noNodes;
+    }
+    if (ref.read(xbNodesAdapterProvider).hasLoginRoutes(ref)) return null;
     // 无线路：区分「正在准备」与「确实无可用」。
     bool syncing = false;
     try {
@@ -117,14 +145,6 @@ class _HomeTabState extends ConsumerState<HomeTab> {
       return XbConnectBlock.preparing;
     }
     if (!_blockedWithoutNodes) setState(() => _blockedWithoutNodes = true);
-    final rejected = ref.read(subscriptionSyncStatusProvider)?.outcome;
-    XbCenterToast.show(
-      context,
-      rejected == XbSyncOutcome.noSubscription || rejected == XbSyncOutcome.subscriptionExpired
-          ? '当前无可用线路，请前往「节点」刷新或购买套餐'
-          : '暂未获取可用线路，请检查网络并刷新节点',
-      icon: Icons.warning_amber_rounded,
-    );
     return XbConnectBlock.noNodes;
   }
 
@@ -136,13 +156,20 @@ class _HomeTabState extends ConsumerState<HomeTab> {
       }
     });
     final isGuest = ref.watch(authStateProvider) != AuthState.authenticated;
+    final subscription = ref.watch(_homeSubscriptionProvider);
+    final expired = subscription.denial == XbSyncOutcome.subscriptionExpired ||
+        ref.watch(subscriptionExpiryProvider(subscription.deadline)).expired;
+    final blocked = !isGuest && _blockedWithoutNodes &&
+        (expired || subscription.denial != null ||
+            !ref.watch(xbNodesAdapterProvider).hasLoginRoutes(ref));
     final scheme = Theme.of(context).colorScheme;
     // 首页延迟：读独立的 homeLatencyProvider（仅「连接/切换节点」时由 measureCurrentNodeBest
     // 现测 3 次取最低写入），不读节点列表的全局延迟表。游客 → null（显示「--」）。
     final homeLatency = ref.watch(homeLatencyProvider);
     final active = !isGuest && TickerMode.valuesOf(context).enabled &&
         ModalRoute.isCurrentOf(context) != false &&
-        ref.watch(xbConnectAdapterProvider).isConnected(ref);
+        ref.watch(xbConnectAdapterProvider).isConnected(ref) &&
+        ref.watch(homeSampleReadyProvider);
     if (!active) {
       _sampleView++;
     } else if (!homeLatency.attempted && !_sampleScheduled) {
@@ -170,12 +197,15 @@ class _HomeTabState extends ConsumerState<HomeTab> {
           return twoColumn
               ? _buildDesktopBody(
                   isGuest: isGuest,
+                  expired: expired,
+                  blocked: blocked,
                   latencyMs: latencyMs,
-                  scheme: scheme,
                   availWidth: constraints.maxWidth,
                 )
               : _buildMobileBody(
                   isGuest: isGuest,
+                  expired: expired,
+                  blocked: blocked,
                   latencyMs: latencyMs,
                   scheme: scheme,
                 );
@@ -184,13 +214,53 @@ class _HomeTabState extends ConsumerState<HomeTab> {
     );
   }
 
-  /// 移动端单列（原布局，保持不变）。
+  Widget _quota(bool guest, bool preparing) => XbHomeQuota(
+    guest: guest,
+    preparing: preparing,
+    onTapLogin: widget.onTapLogin,
+    onTapAccount: widget.onTapAccount,
+    onTapRenew: widget.onTapRenew,
+  );
+
+  Widget _lineCard(bool expired, bool blocked, {bool embedded = false}) {
+    final denial = ref.watch(_homeSubscriptionProvider).denial;
+    final outerTap = embedded && blocked && widget.onTapToNodes != null;
+    final line = XbLineCard(
+      embedded: embedded,
+      expired: expired,
+      onTapToNodes: outerTap ? null : widget.onTapToNodes,
+      blockedWithoutNodes: blocked,
+      blockedReason: switch (denial) {
+        XbSyncOutcome.trafficExhausted => '流量已用尽，去节点页查看',
+        XbSyncOutcome.authExpired => '登录已过期，请重新登录',
+        XbSyncOutcome.noSubscription => '暂无可用套餐，去节点页查看',
+        _ => null,
+      },
+    );
+    if (!embedded) return line;
+    final card = _DesktopInfoCard(
+      icon: Icons.lan_outlined,
+      title: '当前线路',
+      child: line,
+    );
+    if (!outerTap) return card;
+    return InkWell(
+      onTap: () => widget.onTapToNodes!(null, null),
+      borderRadius: BorderRadius.circular(XbTokens.rLg),
+      child: card,
+    );
+  }
+
+  /// 移动端单列。
   Widget _buildMobileBody({
     required bool isGuest,
+    required bool expired,
+    required bool blocked,
     required int? latencyMs,
     required ColorScheme scheme,
   }) {
     final preparing = !ref.watch(bootstrapReadyProvider);
+    final short = MediaQuery.sizeOf(context).height <= 680;
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(18, 0, 18, 16),
       child: Column(
@@ -198,19 +268,9 @@ class _HomeTabState extends ConsumerState<HomeTab> {
         children: [
           // AppBar 标题「MyClient」+ 右侧更新提示（有新版时）。
           const _HomeHeader(),
-          if (ref.watch(interfaceUnavailableProvider)) const Text('未检测到网络连接，请检查网络设置。'),
-          if (!isGuest) const XbHomeSyncNotice(),
-          if (preparing) ...[
-            const XbSyncBanner(text: '正在准备服务，请稍候…'),
-            const SizedBox(height: 12),
-          ] else if (isGuest) ...[
-            _GuestBanner(onTapLogin: widget.onTapLogin),
-            const SizedBox(height: 12),
-          ],
-          // 套餐到期提醒卡（已登录 + 剩≤7天/已过期才显示）。
-          XbExpiryCard(onTapRenew: widget.onTapRenew),
-          const XbTrafficNotice(),
-          const SizedBox(height: 24),
+          const XbProxyFailureNotice(),
+          XbPanelNotice(child: isGuest ? null : const XbHomeSyncNotice()),
+          SizedBox(height: short ? 12 : 24),
           Center(
             child: Stack(
               alignment: Alignment.center,
@@ -235,33 +295,23 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                 XbConnectOrb(
                   showLock: isGuest && !preparing,
                   guest: isGuest,
+                  expired: expired,
+                  blockedWithoutNodes: blocked,
                   onBlocked: _checkConnectBlock,
                 ),
               ],
             ),
           ),
           const SizedBox(height: 8),
-          // 游客态说明行（原型 subline）。
-          if (preparing || isGuest) ...[
-            const SizedBox(height: 15),
-            Text(
-              preparing ? '首屏无需等待，可先浏览各页面' : '登录后开启加密保护',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 13,
-                color: scheme.onSurfaceVariant,
-                height: 1.55,
-              ),
-            ),
-          ],
-          const SizedBox(height: 14),
+          _quota(isGuest, preparing),
+          const SizedBox(height: 12),
           XbSpeedCard(latencyMs: latencyMs),
-          // 当前线路卡：仅已登录显示（原型 guest 态无线路卡）。
-          if (!isGuest) ...[
-            const SizedBox(height: 12),
-            XbLineCard(onTapToNodes: widget.onTapToNodes, blockedWithoutNodes: _blockedWithoutNodes),
-          ],
-          const SizedBox(height: 20),
+          const SizedBox(height: 12),
+          if (isGuest)
+            _GuestStore(onTap: widget.onTapShop)
+          else
+            _lineCard(expired, blocked),
+          SizedBox(height: short ? 8 : 20),
           const XbModeSegment(),
           // 出口 IP 卡（原型 .ipcard，代理模式段下方）。所有态显示（与登录无关）。
           const XbIpCard(),
@@ -270,15 +320,15 @@ class _HomeTabState extends ConsumerState<HomeTab> {
     );
   }
 
-  /// 桌面双栏（C-分支，原型屏1）：内容居中限宽；上方页头 + 游客/到期卡通栏，下方
-  /// 左栏 = 连接球 + 速率，右栏 = 当前线路 / 代理模式 / 出口信息。复用移动端同款子组件。
+  /// 桌面双栏：左侧连接球、套餐与速率，右侧线路、代理模式和出口信息。
   Widget _buildDesktopBody({
     required bool isGuest,
+    required bool expired,
+    required bool blocked,
     required int? latencyMs,
-    required ColorScheme scheme,
     required double availWidth,
   }) {
-    final inlineMetrics = isGuest || !ref.watch(xbConnectAdapterProvider).isConnected(ref);
+    final preparing = !ref.watch(bootstrapReadyProvider);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -301,21 +351,16 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (isGuest) ...[
-                      _GuestBanner(
-                        onTapLogin: widget.onTapLogin,
-                        centered: true,
-                      ),
-                      const SizedBox(height: 12),
-                    ],
-                    if (!isGuest) const XbHomeSyncNotice(centered: true),
-                    XbExpiryCard(onTapRenew: widget.onTapRenew, centered: true),
-                    const XbTrafficNotice(centered: true),
+                    const XbProxyFailureNotice(centered: true),
+                    XbPanelNotice(
+                      centered: true,
+                      child: isGuest ? null : const XbHomeSyncNotice(centered: true),
+                    ),
                     const SizedBox(height: 8),
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // 左栏：连接球 hero 卡（重心）+ 三个独立速率磁贴。
+                        // 左栏在所有连接状态下保持相同结构。
                         Expanded(
                           flex: 56,
                           child: Column(
@@ -328,23 +373,21 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                                     Center(
                                       child: XbConnectOrb(
                                         size: 196,
-                                        showLock: isGuest,
+                                        showLock: isGuest && !preparing,
                                         guest: isGuest,
+                                        expired: expired,
+                                        blockedWithoutNodes: blocked,
                                         statusBelow: true,
                                         onBlocked: _checkConnectBlock,
                                       ),
                                     ),
-                                    if (inlineMetrics) ...[
-                                      const SizedBox(height: 14),
-                                      _SpeedTilesDesktop(latencyMs: latencyMs),
-                                    ],
+                                    const SizedBox(height: 14),
+                                    _quota(isGuest, preparing),
+                                    const SizedBox(height: 20),
+                                    XbSpeedCard(latencyMs: latencyMs, desktop: true),
                                   ],
                                 ),
                               ),
-                              if (!inlineMetrics) ...[
-                                const SizedBox(height: 14),
-                                _SpeedTilesDesktop(latencyMs: latencyMs),
-                              ],
                             ],
                           ),
                         ),
@@ -355,18 +398,15 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              if (!isGuest) ...[
+                              if (isGuest)
                                 _DesktopInfoCard(
-                                  icon: Icons.lan_outlined,
-                                  title: '当前线路',
-                                  child: XbLineCard(
-                                    blockedWithoutNodes: _blockedWithoutNodes,
-                                    embedded: true,
-                                    onTapToNodes: widget.onTapToNodes,
-                                  ),
-                                ),
-                                const SizedBox(height: 14),
-                              ],
+                                  icon: Icons.storefront,
+                                  title: '套餐',
+                                  child: _GuestStore(onTap: widget.onTapShop, embedded: true),
+                                )
+                              else
+                                _lineCard(expired, blocked, embedded: true),
+                              const SizedBox(height: 14),
                               _DesktopInfoCard(
                                 icon: Icons.tune,
                                 title: '代理模式',
@@ -399,6 +439,35 @@ class _HomeTabState extends ConsumerState<HomeTab> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class XbProxyFailureNotice extends ConsumerWidget {
+  const XbProxyFailureNotice({super.key, this.centered = false});
+  final bool centered;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final queue = ref.watch(xbProxyQueueProvider);
+    if (queue == null) return const SizedBox.shrink();
+    return ValueListenableBuilder<SystemProxyResult?>(
+      valueListenable: queue.result,
+      builder: (_, result, _) {
+        final enabling = result == SystemProxyResult.enableFailed;
+        if (!enabling && result != SystemProxyResult.disableFailed) {
+          return const SizedBox.shrink();
+        }
+        return XbPlanNoticeCard(
+          centered: centered,
+          urgent: true,
+          icon: Icons.warning_amber_rounded,
+          title: enabling ? '系统代理设置未完成' : '系统代理关闭未完成',
+          desc: enabling ? '部分应用可能未使用代理' : '部分应用可能仍在使用代理',
+          actionLabel: '重试',
+          onTap: () => ref.read(xbTakeoverAdapterProvider).retrySystemProxy(ref),
+        );
+      },
     );
   }
 }
@@ -466,7 +535,7 @@ class _HomeHeader extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          // 右：有新版本时显示绿色胶囊提示。
+          // 右：更新可用时优先展示版本提示。
           const _HomeUpdatePill(),
         ],
       ),
@@ -474,7 +543,7 @@ class _HomeHeader extends StatelessWidget {
   }
 }
 
-/// 「有新版本」绿色胶囊（点击弹更新弹窗）。无更新时不占位。
+/// 有更新时打开更新弹窗，否则显示公告入口。
 /// 桌面 [large]=true：字号 13 + 更大内距（PC 空间充裕，提示更醒目，原型 .update-pill）。
 class _HomeUpdatePill extends StatelessWidget {
   const _HomeUpdatePill({this.large = false, this.noticeInset = 0});
@@ -490,26 +559,13 @@ class _HomeUpdatePill extends StatelessWidget {
         if (update == null) {
           return Padding(padding: EdgeInsetsDirectional.only(end: noticeInset), child: XbNoticePill(large: large));
         }
-        return GestureDetector(
-          onTap: () => showXbUpdateDialog(ctx, update),
-          child: Container(
-            margin: EdgeInsetsDirectional.only(end: large ? 0 : 2),
-            padding: large
-                ? const EdgeInsets.symmetric(horizontal: 16, vertical: 7)
-                : const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(
-              color: const Color(0x142E8B57),
-              border: Border.all(color: const Color(0x382E8B57), width: 1),
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: XbEmojiText(
-              '🎉 有新版本啦',
-              style: TextStyle(
-                fontSize: large ? 13 : 11,
-                fontWeight: FontWeight.w600,
-                color: const Color(0xFF2E8B57),
-              ),
-            ),
+        final ink = XbTokens.of(ctx).onOk;
+        return TextButton.icon(
+          onPressed: () => showXbUpdateDialog(ctx, update),
+          icon: Icon(Icons.circle, size: 6, color: ink),
+          label: Text(
+            '有新版本啦',
+            style: TextStyle(fontSize: large ? 13 : 12, fontWeight: FontWeight.w500, color: ink),
           ),
         );
       },
@@ -517,120 +573,37 @@ class _HomeUpdatePill extends StatelessWidget {
   }
 }
 
-/// 游客登录引导横幅（R5.4）—— 原型红渐变卡 + 白图标 + 右侧实心「登录」按钮。
-class _GuestBanner extends StatelessWidget {
-  const _GuestBanner({this.onTapLogin, this.centered = false});
-
-  final VoidCallback? onTapLogin;
-
-  /// 桌面态（原型 `.gbanner{width:fit-content;margin:0 auto}`）：按内容宽度收窄并居中，
-  /// 不撑满整个内容区（避免横幅过长）。移动端默认 false → 全宽（原型 `.loginbar` 全宽）。
-  final bool centered;
+class _GuestStore extends StatelessWidget {
+  const _GuestStore({this.onTap, this.embedded = false});
+  final VoidCallback? onTap;
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textCol = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          '登录解锁全部功能',
-          style: TextStyle(
-            fontSize: 14.5,
-            fontWeight: FontWeight.w500,
-            color: scheme.onSurface,
-          ),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          '未登录 · 登录后即可连接',
-          style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
-        ),
-      ],
-    );
-    final banner = Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(XbTokens.rMd),
-      child: InkWell(
-        onTap: onTapLogin,
-        borderRadius: BorderRadius.circular(XbTokens.rMd),
-        child: Ink(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(XbTokens.rMd),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                Color.alphaBlend(
-                  scheme.primary.withValues(alpha: 0.10),
-                  scheme.surfaceContainerLow,
-                ),
-                scheme.surfaceContainerLow,
-              ],
-            ),
-            border: Border.all(color: scheme.primary.withValues(alpha: 0.24)),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 15),
-            child: Row(
-              // 桌面 fit-content → min（横幅按内容收窄）；移动全宽 → max。
-              mainAxisSize: centered ? MainAxisSize.min : MainAxisSize.max,
-              children: [
-                // 白图标 + 品牌红渐变方块。
-                XbIconBadge(
-                  icon: Icons.person,
-                  size: 40,
-                  radius: XbTokens.rMd,
-                  iconColor: Colors.white,
-                  iconSize: 20,
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      Color.alphaBlend(
-                        Colors.white.withValues(alpha: 0.18),
-                        scheme.primary,
-                      ),
-                      scheme.primary,
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 13),
-                // 主副文案：全宽态 Expanded（把按钮顶到右缘）；居中态 Flexible（按内容收窄）。
-                centered
-                    ? Flexible(fit: FlexFit.loose, child: textCol)
-                    : Expanded(child: textCol),
-                const SizedBox(width: 10),
-                // 右侧实心品牌红「登录」按钮。
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 17,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: scheme.primary,
-                    borderRadius: BorderRadius.circular(XbTokens.rSm),
-                  ),
-                  child: Text(
-                    '登录',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: scheme.onPrimary,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+    final t = XbTokens.of(context);
+    final body = InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(XbTokens.rCard),
+      child: Padding(
+        padding: embedded
+            ? const EdgeInsets.symmetric(vertical: 2)
+            : const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+        child: Row(children: [
+          Icon(Icons.storefront_outlined, color: t.onv),
+          const SizedBox(width: XbTokens.s3),
+          Expanded(child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('查看套餐', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: t.on)),
+              const SizedBox(height: 2),
+              Text('无需登录即可浏览', style: TextStyle(fontSize: 12, color: t.onv)),
+            ],
+          )),
+          Icon(Icons.chevron_right, color: t.onv),
+        ]),
       ),
     );
-    // 桌面：居中收窄（Align 让子按自身首选宽度布局）。移动：返回全宽横幅。
-    return centered
-        ? Align(alignment: Alignment.center, child: banner)
-        : banner;
+    return embedded ? body : Card(color: t.card, elevation: 0, child: body);
   }
 }
 
@@ -690,148 +663,6 @@ class _HomeHeroCard extends StatelessWidget {
   }
 }
 
-/// 桌面首页左栏速率磁贴组（原型 `.mtiles`）：下载 / 上传 / 延迟 三块独立大磁贴
-/// （图标徽标在上、大号数值居中、标签在下）。复用 `xbTrafficAdapterProvider`（与移动速度卡同源）。
-class _SpeedTilesDesktop extends ConsumerWidget {
-  const _SpeedTilesDesktop({this.latencyMs});
-
-  final int? latencyMs;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final scheme = Theme.of(context).colorScheme;
-    final adapter = ref.watch(xbTrafficAdapterProvider);
-    final traffic = adapter.currentTraffic(ref);
-    final down = _fmt(traffic.down);
-    final up = _fmt(traffic.up);
-    final hasLatency = latencyMs != null;
-    return Row(
-      children: [
-        Expanded(
-          child: _SpeedTile(
-            icon: Icons.south,
-            iconColor: scheme.primary,
-            value: down.value,
-            unit: down.unit,
-            label: '下载',
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _SpeedTile(
-            icon: Icons.north,
-            iconColor: XbTokens.ok,
-            value: up.value,
-            unit: up.unit,
-            label: '上传',
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _SpeedTile(
-            icon: Icons.network_ping,
-            iconColor: scheme.onSurfaceVariant,
-            value: hasLatency ? xbLatencyDisplay(latencyMs!) : '--',
-            unit: hasLatency ? 'ms' : '',
-            label: '延迟',
-          ),
-        ),
-      ],
-    );
-  }
-
-  static ({String value, String unit}) _fmt(num bytesPerSec) {
-    final kbps = bytesPerSec * 8 / 1000;
-    if (kbps <= 0) return (value: '0', unit: 'Kbps');
-    if (kbps < 1000) return (value: kbps.round().toString(), unit: 'Kbps');
-    final mbps = kbps / 1000;
-    return (
-      value: mbps >= 100 ? mbps.round().toString() : mbps.toStringAsFixed(1),
-      unit: 'Mbps',
-    );
-  }
-}
-
-/// 单个速率磁贴（图标徽标 + 大号数值 + 标签）。
-class _SpeedTile extends StatelessWidget {
-  const _SpeedTile({
-    required this.icon,
-    required this.iconColor,
-    required this.value,
-    required this.unit,
-    required this.label,
-  });
-
-  final IconData icon;
-  final Color iconColor;
-  final String value;
-  final String unit;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = XbTokens.of(context);
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
-      decoration: BoxDecoration(
-        color: t.card,
-        borderRadius: BorderRadius.circular(XbTokens.rLg),
-        border: Border.all(color: t.line),
-        boxShadow: t.shadow1,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 36,
-            height: 36,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: t.sfc,
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: Icon(icon, size: 19, color: iconColor),
-          ),
-          const SizedBox(height: 9),
-          RichText(
-            textScaler: MediaQuery.textScalerOf(context),
-            text: TextSpan(
-              text: value,
-              style: DefaultTextStyle.of(context).style.copyWith(
-                fontSize: 20,
-                fontWeight: FontWeight.w700,
-                color: scheme.onSurface,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-              children: unit.isEmpty
-                  ? null
-                  : [
-                      TextSpan(
-                        text: ' $unit',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-            ),
-          ),
-          const SizedBox(height: 5),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
 
 /// 桌面右栏「带标题信息卡」（原型 `.icard` + `.ttl`）：标题行（图标 + 标签）+ 内容。
 class _DesktopInfoCard extends StatelessWidget {

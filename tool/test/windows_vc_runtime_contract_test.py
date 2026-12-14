@@ -66,6 +66,23 @@ class RuntimeContractTest(unittest.TestCase):
         self.assertIn("finally\n    XbVcPage.Hide", source)
         self.assertNotIn("NeedsRestart := True", source)
 
+    def test_native_skip_is_before_extraction_and_matches_full_checker_files(self):
+        source = self.read('windows/packaging/exe/vc_runtime.iss')
+        checker = self.read('tool/windows/vc_runtime.ps1')
+        fast = source.split('function XbVcNativeReady:', 1)[1].split('procedure XbFinishVCRuntime;', 1)[0]
+        finalize = source.split('procedure XbFinishVCRuntime;', 1)[1]
+        self.assertLess(finalize.index('if XbVcNativeReady'), finalize.index('XbCheckVCRuntime'))
+        self.assertNotRegex(fast, r'ExtractTemporaryFile|ExecAndCaptureOutput|XbVcPage')
+        files = re.findall(r"XbVcDllReady\('([^']+)'", fast)
+        full = checker.split('function Get-XbSystemDllVersions', 1)[1].split('function Test-XbRuntimeReady', 1)[0]
+        self.assertEqual(len(files), 3)
+        self.assertCountEqual(files, re.findall(r"'([\w.]+\.dll)'", full))
+        self.assertEqual(set(re.findall(r'XbVcRegistryReady\((HKLM\d+)', fast)), {'HKLM32', 'HKLM64'})
+        self.assertIn("'{#XbVcMinimum}'", fast)
+        self.assertIn("'{#XbVcArch}'", fast)
+        self.assertNotIn('14.44.', fast)
+        self.assertNotIn('14.52.', fast)
+
     def test_runtime_finalization_and_reboot_policy(self):
         template = self.read("windows/packaging/exe/inno_setup.iss")
         runtime = self.read("windows/packaging/exe/vc_runtime.iss")

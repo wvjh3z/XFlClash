@@ -61,10 +61,11 @@ class XbModeSegment extends ConsumerWidget {
           ],
           // 自定义胶囊段（原型 .modeseg）：圆角槽 + 选中态主题色高亮卡，替代原生 SegmentedButton。
           Container(
-            padding: const EdgeInsets.all(5),
+            padding: const EdgeInsets.all(4),
             decoration: BoxDecoration(
               color: scheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: scheme.outlineVariant),
             ),
             child: LayoutBuilder(builder: (context, constraints) {
               final pillWidth = (constraints.maxWidth - 5) / 2;
@@ -86,9 +87,9 @@ class XbModeSegment extends ConsumerWidget {
                           borderRadius: BorderRadius.circular(10),
                           boxShadow: [
                             BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.10),
-                              blurRadius: 10,
-                              offset: const Offset(0, 4),
+                              color: Colors.black.withValues(alpha: 0.06),
+                              blurRadius: 4,
+                              offset: const Offset(0, 1),
                             ),
                           ],
                         ),

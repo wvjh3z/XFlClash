@@ -12,8 +12,8 @@ import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
-import 'package:fl_clash/xboard/shell/tabs/home/xb_expiry_card.dart';
-import 'package:fl_clash/xboard/shell/tabs/home/xb_traffic_notice.dart';
+import 'package:fl_clash/xboard/pages/reset_traffic_page.dart';
+import 'package:fl_clash/xboard/shell/tabs/home/xb_home_quota.dart';
 import 'package:fl_clash/xboard/util/format.dart';
 import 'package:fl_clash/xboard/widgets/xb_theme.dart';
 import 'package:flutter/rendering.dart';
@@ -111,7 +111,7 @@ void main() {
       'switch account during load',
       'close during submit',
     ]) {
-      testWidgets('$brand home 80 percent reset: $scenario', (tester) async {
+      testWidgets('$brand home 90 percent reset: $scenario', (tester) async {
         XboardConfig.bind(
           XboardConfig(
             appName: brand,
@@ -157,7 +157,7 @@ void main() {
           uuid: 'fixture',
           planId: 7,
           planName: 'fixture',
-          usedBytes: 800,
+          usedBytes: 900,
           totalBytes: 1000,
           expiredAt: expiry,
           nextResetAt: resetAt,
@@ -190,9 +190,7 @@ void main() {
                   child: child!,
                 ),
                 home: Navigator(onGenerateRoute: (_) => MaterialPageRoute<void>(builder: (_) => const Scaffold(
-                  body: Column(
-                    children: [XbExpiryCard(), XbTrafficNotice()],
-                  ),
+                  body: XbHomeQuota(),
                 ))),
               ),
             ),
@@ -200,21 +198,36 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text('重置流量'));
+        final home = find.byType(XbHomeQuota);
+        if (scenario == 'expired') {
+          expect(find.text('已过期'), findsOneWidget);
+          expect(find.text('重置'), findsNothing);
+          // 首页已拦截；独立验证弹窗自身也会拒绝过期套餐。
+          final element = tester.element(home);
+          showTrafficResetDialog(
+            element,
+            element as WidgetRef,
+            profile,
+            isEligible: (_) => true,
+          );
+        } else {
+          expect(find.text('续费'), findsNothing); // 7 天 1 小时
+          await tester.tap(find.text('重置'));
+        }
         await tester.pump();
         expect(find.text('流量重置包购买须知'), findsOneWidget);
         final modalContext = tester.element(find.byType(AlertDialog));
         expect(ModalRoute.of(modalContext)!.navigator, same(Navigator.of(modalContext, rootNavigator: true)));
-        expect(find.byType(XbTrafficNotice), findsOneWidget);
-        expect(find.text('已用流量：80.0%'), findsOneWidget);
+        expect(home, findsOneWidget);
+        expect(find.text('已用流量：90.0%'), findsOneWidget);
         expect(find.text(xbDateMinute(expiry)), findsOneWidget);
         if (scenario == 'expired') {
-          expect(find.text('已过期'), findsOneWidget);
+          expect(
+            find.descendant(of: find.byType(AlertDialog), matching: find.text('已过期')),
+            findsOneWidget,
+          );
         } else {
           expect(find.text('剩余7天'), findsOneWidget);
-          // The reset dialog shows whole days; the separate home expiry card
-          // only appears at or below seven actual days (this fixture is 7d1h).
-          expect(find.textContaining('仅剩 7 天'), findsNothing);
         }
         if (resetAt != null) {
           expect(find.text(xbDateMinute(resetAt)), findsOneWidget);
@@ -259,13 +272,12 @@ void main() {
               expect(tester.widget<Text>(dateLabel).textAlign, TextAlign.end);
               expect(tester.getTopRight(dateLabel).dx, closeTo(priceRight, 0.5));
             }
-            final cancel = find.widgetWithText(FilledButton, '再想想');
+            final cancel = find.widgetWithText(OutlinedButton, '再想想');
             final dialogContext = tester.element(cancel);
             final tokens = XbTokens.of(dialogContext);
-            expect(
-              tester.widget<FilledButton>(cancel).style!.backgroundColor!.resolve({}),
-              Color.lerp(tokens.sf2, tokens.sfc, 0.64),
-            );
+            final style = tester.widget<OutlinedButton>(cancel).style!;
+            expect(style.backgroundColor!.resolve({}), tokens.actionSurface);
+            expect(style.side!.resolve({})!.color, tokens.actionEdge);
             final gradient = tester.widget<DecoratedBox>(
               find.ancestor(
                 of: confirm,
@@ -316,7 +328,7 @@ void main() {
             service.response!.complete(const XbSuccess('stale-trade'));
             await tester.pumpAndSettle();
             expect(find.text('流量重置包购买须知'), findsNothing);
-            expect(find.byType(XbTrafficNotice), findsOneWidget);
+            expect(home, findsOneWidget);
           case 'decline':
             await tester.tap(find.text('再想想'));
             await tester.pumpAndSettle();
@@ -326,7 +338,7 @@ void main() {
             expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
           case 'threshold lost':
             final submit = tester.widget<FilledButton>(confirm).onPressed!;
-            profile = profile.copyWith(usedBytes: 799);
+            profile = profile.copyWith(usedBytes: 899);
             container.invalidate(userProfileProvider);
             await tester.pumpAndSettle();
             expect(tester.widget<FilledButton>(confirm).onPressed, isNull);

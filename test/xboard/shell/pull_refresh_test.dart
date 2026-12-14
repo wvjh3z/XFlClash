@@ -4,12 +4,13 @@ library;
 import 'dart:async';
 import 'dart:ui' show ImageByteFormat;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
-import '../../_fixtures/xb_action_finders.dart';
+import 'xb_action_finders.dart';
 
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart'
     show Group, PatchClashConfig, ProxiesTabState, Proxy;
 import 'package:fl_clash/providers/config.dart';
+import 'package:fl_clash/providers/app.dart' show coreStatusProvider;
 import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/models/xb_domain_error.dart';
@@ -140,6 +141,8 @@ Future<_Fixture> _pump(
       subscriptionServiceProvider.overrideWithValue(f.sync),
       if (nodesAdapter != null)
         xbNodesAdapterProvider.overrideWithValue(nodesAdapter),
+      if (nodesAdapter != null)
+        coreStatusProvider.overrideWithBuild((_, _) => CoreStatus.connected),
       userProfileProvider.overrideWith((ref) async {
         f.profileLoads++;
         if (f.lastProfileAccount == f.account && page != _Page.nodes) {

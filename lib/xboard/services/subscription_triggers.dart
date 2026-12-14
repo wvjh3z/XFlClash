@@ -22,6 +22,7 @@ import '../providers/network_recovery_provider.dart';
 import '../providers/xboard_connectivity_provider.dart';
 import 'dart:async';
 import '../providers/user_profile_provider.dart';
+import '../sdk/xboard_service.dart';
 import '../providers/xboard_providers.dart';
 
 /// onResume 订阅刷新节流窗口（24h，用户 2026-06-02 决策）。
@@ -77,26 +78,26 @@ class SubscriptionTriggers {
       ref.read(bootstrapReadyProvider) &&
       ref.read(authStateProvider) == AuthState.authenticated;
 
-  static void _fireSyncRef(WidgetRef ref, {required bool force}) {
+  static void _fireSyncRef(WidgetRef ref, {required bool afterPayment}) {
     try {
-      // ignore: discarded_futures  (后台静默，§A 不 await)
-      ref.read(subscriptionServiceProvider).sync(force: force);
+      final service = ref.read(subscriptionServiceProvider);
+      unawaited(afterPayment ? service.syncAfterPayment() : service.sync(force: true));
     } catch (_) {
       // provider 未就绪（tokenStorage 未注入等）→ 静默（Property 1）。
     }
   }
 
-  /// T3 订单完成（支付成功 / 终态 completed/discounted）：force 同步订阅 + 刷新账号信息。
+  /// T3 订单完成（终态 completed/discounted）：到账后重新拉取订阅 + 刷新账号信息。
   static void onOrderCompleted(WidgetRef ref) => _coreOnAuthenticated(
     ready: _readyRef(ref),
-    fireSync: () => _fireSyncRef(ref, force: true),
+    fireSync: () => _fireSyncRef(ref, afterPayment: true),
     refreshAccount: () => ref.invalidate(userProfileProvider),
   );
 
   /// T4 用户主动刷新（账号卡刷新按钮 / 下拉）：force 同步订阅 + 刷新账号信息。
   static void onManualRefresh(WidgetRef ref) => _coreOnAuthenticated(
     ready: _readyRef(ref),
-    fireSync: () => _fireSyncRef(ref, force: true),
+    fireSync: () => _fireSyncRef(ref, afterPayment: false),
     refreshAccount: () => ref.invalidate(userProfileProvider),
   );
 
@@ -109,8 +110,16 @@ class SubscriptionTriggers {
 
   static void _fireSyncContainer(ProviderContainer c, {required bool force}) {
     try {
-      // ignore: discarded_futures  (后台静默，§A 不 await)
-      c.read(subscriptionServiceProvider).sync(force: force);
+      final sync = c.read(subscriptionServiceProvider).sync(force: force);
+      // Only T1/T2 force this container entry. Sync first checks ownership
+      // asynchronously; close the window even if startup never needs a URL.
+      if (force) {
+        final service = c.read(xboardServiceProvider);
+        if (service is XboardDisplayReads) {
+          final close = (service as XboardDisplayReads).beginLoginRead();
+          unawaited(sync.whenComplete(close));
+        }
+      }
     } catch (_) {
       // provider 未就绪（tokenStorage 未注入等）→ 静默（Property 1）。
     }

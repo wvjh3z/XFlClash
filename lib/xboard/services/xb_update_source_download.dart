@@ -1,7 +1,13 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show TimeoutException, unawaited;
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+
+/// A wrapped programming error is not evidence that a mirror failed.
+bool isUpdateTransportFailure(DioException error) =>
+    error.type != DioExceptionType.unknown ||
+    error.error is SocketException || error.error is HttpException ||
+    error.error is TlsException || error.error is TimeoutException;
 
 /// Downloads one mirror into a task-private file. A partial file is never
 /// carried to a different URL or a later user action.
@@ -21,7 +27,7 @@ Future<void> xbDownloadUpdateSource(
   }
 
   DioException invalid(String message) => DioException(
-    requestOptions: RequestOptions(path: url), error: message,
+    requestOptions: RequestOptions(path: url), error: FormatException(message),
   );
 
   String? header(Headers headers, String name) {
@@ -41,6 +47,13 @@ Future<void> xbDownloadUpdateSource(
         url,
         (Headers h) {
           checkCancelled();
+          final type = header(h, HttpHeaders.contentTypeHeader)?.toLowerCase().split(';').first.trim();
+          if (type == 'text/html' || type == 'application/xhtml+xml' ||
+              type == 'application/json' || type == 'text/xml' ||
+              type == 'application/xml' || type?.endsWith('+json') == true) {
+            if (offset != null) throw const _RestartSource();
+            throw invalid('Expected an update package, not a document');
+          }
           final rawLength = header(h, HttpHeaders.contentLengthHeader);
           final length = rawLength == null ? null : int.tryParse(rawLength);
           if (h[HttpHeaders.contentLengthHeader] != null && (length == null || length < 0)) {
@@ -110,6 +123,20 @@ Future<void> xbDownloadUpdateSource(
       if (size == 0 || (expected != null && size != expected)) {
         throw invalid('Incomplete update response');
       }
+      startedFull = false; // No resume after receiving a complete but invalid document.
+      // Mirrors can serve a 200 HTML challenge as application/octet-stream.
+      // Inspect the beginning of the assembled file, not just the range tail.
+      final input = await file.open();
+      try {
+        final prefix = String.fromCharCodes(await input.read(512))
+            .replaceFirst('\u00ef\u00bb\u00bf', '').trimLeft().toLowerCase();
+        if (prefix.startsWith('<!doctype html') || prefix.startsWith('<html')) {
+          throw invalid('HTML returned instead of update package');
+        }
+      } finally {
+        await input.close();
+      }
+      checkCancelled();
     } finally {
       // Also closes unconsumed bodies rejected by the destination callback.
       request.cancel('Update source finished');
@@ -122,6 +149,7 @@ Future<void> xbDownloadUpdateSource(
   } on DioException catch (error) {
     checkCancelled();
     if (!canRecover() || !startedFull || error.error is FileSystemException ||
+        (!isUpdateTransportFailure(error) && error.error is! FormatException) ||
         !await file.exists()) {
       rethrow;
     }
@@ -141,7 +169,7 @@ Future<void> xbDownloadUpdateSource(
       }
     }
     checkCancelled();
-    if (!canRecover()) throw invalid('Update retry requires user action');
+    if (!canRecover()) rethrow;
     onProgress(0, -1);
     await fetch(); // At most one Range and one clean fallback on this mirror.
   }

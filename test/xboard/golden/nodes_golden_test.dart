@@ -182,7 +182,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('选择线路'), findsOneWidget);
     expect(find.byKey(const ValueKey('nodes-action-capsule')), findsNothing);
-    expect(t.getSize(find.byKey(const ValueKey('nodes-guest-badge'))), const Size(80, 80));
+    expect(t.getSize(find.byKey(const ValueKey('nodes-guest-badge'))), const Size(150, 102));
     expect(find.byKey(const ValueKey('nodes-guest-login-gradient')), findsOneWidget);
     expect(t.takeException(), isNull);
     await expectXbGolden(t, find.byKey(const ValueKey('home-golden-window')), 'goldens/nodes_guest.png');

@@ -101,6 +101,18 @@ void main() {
       expect(find.text('公告详情'), findsOneWidget);
       expect(store.requests.length, 2);
       store.requests.last.complete();
+      await t.tap(find.text('返回列表'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('更早未读', findRichText: true));
+      await t.pumpAndSettle();
+      store.requests.last.complete();
+      await t.tap(find.text('返回列表'));
+      await t.pumpAndSettle();
+      expect(find.text('公告已全部读完'), findsOneWidget);
+      await t.tap(find.text('查看全部公告'));
+      await t.pumpAndSettle();
+      expect(find.text('更晚但已读', findRichText: true), findsOneWidget);
+      expect(store.batches, [[1], [1], [2]]);
       await t.pumpWidget(const SizedBox());
     });
   }

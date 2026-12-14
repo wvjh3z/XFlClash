@@ -2,7 +2,7 @@
 ///
 /// 使用 Xboard 首页九源探测器，经 [XbNetworkAdapter] 收口。
 /// 与登录无关：游客 / 未连接也显示本地直连出口 IP；已连接显示 VPN 出口 IP。
-/// 标签格式「出口 IP (国家)」。点右侧刷新重新检测。
+/// 仅展示适配器保留的同网络旧值，卡片不缓存 IP。
 library;
 
 import 'package:fl_clash/xboard/widgets/xb_emoji_text.dart';
@@ -10,7 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:fl_clash/xboard/widgets/xb_theme.dart' show XbTokens;
-import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbIconBadge;
+import 'package:fl_clash/xboard/widgets/xb_components.dart' show XbSpinner;
 
 import '../../adapters/xb_network_adapter.dart';
 
@@ -23,109 +23,123 @@ class XbIpCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final adapter = ref.watch(xbNetworkAdapterProvider);
+    return _IpContent(
+      status: adapter.ipStatus(ref),
+      embedded: embedded,
+      onRefresh: () => adapter.forceCheck(ref),
+    );
+  }
+}
+
+class _IpContent extends StatelessWidget {
+  const _IpContent({required this.status, required this.embedded, required this.onRefresh});
+  final XbIpStatus status;
+  final bool embedded;
+  final VoidCallback onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
     final t = XbTokens.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final adapter = ref.watch(xbNetworkAdapterProvider);
-    final status = adapter.ipStatus(ref);
-
-    final flag = status.hasIp
-        ? _countryCodeToEmoji(status.countryCode)
-        : null;
-    final country = _countryName(status.countryCode);
-    final baseLabel = '出口 IP${country != null ? ' ($country)' : ''}';
-    final label = status.hasIp && status.loading
-        ? '$baseLabel · 上次结果，复核中'
-        : status.hasIp && status.failed
-            ? '$baseLabel · 上次结果，复核失败'
-            : baseLabel;
-    final String value;
-    if (status.loading && !status.hasIp) {
-      value = '检测中…';
-    } else if (status.hasIp) {
-      value = status.ip!;
-    } else {
-      value = '检测失败';
-    }
-
+    final changed = status.loading && status.networkChanged;
+    final hasIp = !changed && status.hasIp;
+    final failed = !status.loading && (status.failed || !hasIp);
+    final previous = hasIp && (failed || status.loading);
+    final flag = hasIp ? _countryCodeToEmoji(status.countryCode) : null;
+    final country = hasIp ? _countryName(status.countryCode) : null;
+    final title = changed ? '网络已变化' : previous ? '上次出口' : '出口 IP';
+    final label = country == null ? title : '$title · $country';
+    final value = hasIp ? status.ip! : changed ? '正在检测新出口' : failed ? '暂未获取出口地址' : '正在检测出口';
+    final warning = scheme.brightness == Brightness.dark ? const Color(0xffffcb84) : const Color(0xff96560b);
+    final sand = scheme.brightness == Brightness.dark ? const Color(0xff3a2a19) : const Color(0xfffff2dc);
+    final action = status.loading ? (previous ? '复核中' : '') : failed ? '重试' : '刷新';
+    final tooltip = status.loading ? '正在检测出口 IP' : failed ? '重试出口 IP 检测' : '刷新出口 IP';
     final row = Row(
-        children: [
-          // 国旗块（有 IP 显示国旗 emoji，否则通用网络图标）。
-          flag != null
-              ? Container(
-                  width: 34,
-                  height: 34,
-                  alignment: Alignment.center,
-                  // 不给背景方框上色（用户决策）：白色国旗在浅色填充上会糊；去掉填充与边框后
-                  // 国旗 emoji 直接落在卡片上，更清晰。
-                  child: XbEmojiText(flag, style: const TextStyle(fontSize: 22)),
-                )
-              : XbIconBadge(
-                  icon: Icons.public,
-                  size: 34,
-                  radius: XbTokens.rSm,
-                  background: t.sfc,
-                  iconColor: t.onv,
-                  iconSize: 19,
+      children: [
+        ExcludeSemantics(child: SizedBox.square(
+          dimension: 34,
+          child: flag != null
+              ? Center(child: FittedBox(child: XbEmojiText(flag, style: const TextStyle(fontSize: 23))))
+              : DecoratedBox(
+                  decoration: BoxDecoration(shape: BoxShape.circle, color: failed ? sand : t.sfc),
+                  child: Icon(failed ? Icons.cloud_off : changed ? Icons.sync_alt : Icons.public,
+                    color: failed ? warning : t.onv, size: 20),
                 ),
-          const SizedBox(width: 12),
-          Expanded(
+        )),
+        const SizedBox(width: 11),
+        Expanded(
+          child: Semantics(
+            liveRegion: true,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(label,
-                    maxLines: 1, overflow: TextOverflow.ellipsis,
-                    strutStyle: const StrutStyle(fontSize: 11.5, height: 1.5, forceStrutHeight: true),
-                    style: TextStyle(fontSize: 11.5, color: t.onv)),
-                const SizedBox(height: 2),
-                Text(
-                  value,
-                  strutStyle: const StrutStyle(fontSize: 14.5, height: 1.5, forceStrutHeight: true),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    // 占位态（检测中…/检测失败）字号调小，不与真实 IP 同样醒目。
-                    fontSize: status.hasIp ? 14.5 : 12.5,
-                    fontWeight: FontWeight.w500,
-                    color: status.hasIp ? t.on : t.onv,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                SizedBox(
+                  height: MediaQuery.textScalerOf(context).scale(18),
+                  child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft,
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Text(label, style: TextStyle(fontSize: embedded ? 12.5 : 11.5, color: t.onv)),
+                      if (previous && failed) ...[
+                        const SizedBox(width: 7),
+                        Container(
+                          decoration: BoxDecoration(color: sand, borderRadius: BorderRadius.circular(5)),
+                          padding: const EdgeInsets.symmetric(horizontal: 5),
+                          child: Text('复核失败', style: TextStyle(fontSize: 10, height: 1.7, color: warning)),
+                        ),
+                      ],
+                    ]),
                   ),
+                ),
+                const SizedBox(height: 2),
+                SizedBox(
+                  height: MediaQuery.textScalerOf(context).scale(22),
+                  child: Tooltip(message: value, child: FittedBox(fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(value, maxLines: 1, style: TextStyle(
+                      fontSize: embedded ? 16 : 15,
+                      fontWeight: FontWeight.w600,
+                      color: t.on,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    )),
+                  )),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: 10),
-          // 两种状态共用同一占位，避免换成文字按钮时撑高卡片、挤动中间的 IP。
-          IndexedStack(
-            alignment: Alignment.centerRight,
-            index: status.loading ? 1 : 0,
-            children: [
-              IconButton(
-                tooltip: '刷新出口 IP',
-                onPressed: status.loading ? null : () => adapter.forceCheck(ref),
-                visualDensity: VisualDensity.compact,
-                icon: Icon(Icons.refresh, size: 20, color: scheme.primary),
+        ),
+        const SizedBox(width: 11),
+        Tooltip(
+          message: tooltip,
+          child: SizedBox(
+            width: 76,
+            height: 48,
+            child: TextButton(
+              style: TextButton.styleFrom(
+                padding: EdgeInsets.zero,
+                side: failed ? BorderSide(color: t.line) : BorderSide.none,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
-              TextButton(
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  minimumSize: const Size(0, 40),
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                onPressed: null,
-                child: const Text('刷新中…'),
-              ),
-            ],
+              onPressed: status.loading ? null : onRefresh,
+              child: FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
+                if (status.loading) XbSpinner(color: scheme.primary, stroke: 2)
+                else const Icon(Icons.refresh, size: 17),
+                if (action.isNotEmpty) ...[
+                  const SizedBox(width: 5),
+                  Text(action, style: TextStyle(fontSize: embedded ? 13 : 12)),
+                ],
+              ])),
+            ),
           ),
-        ],
-      );
+        ),
+      ],
+    );
 
     if (embedded) return row;
 
     return Container(
       margin: const EdgeInsets.only(top: 11),
-      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
       decoration: BoxDecoration(
         color: t.card,
         borderRadius: BorderRadius.circular(XbTokens.rMd),

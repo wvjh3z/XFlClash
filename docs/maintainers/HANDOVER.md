@@ -4,9 +4,9 @@
 
 ## 产品和当前目标
 
-这是基于FlClash v0.9.3的Xboard商业客户端：品牌A为OmoFly，品牌B为袋鼠加速。两品牌共用业务实现，面向Android、Windows、macOS、Linux；“形态A”是当前产品界面，和“品牌A/B”是不同概念。没有应用级iOS发行目标。
+这是基于FlClash v0.9.5的Xboard商业客户端：品牌A为OmoFly，品牌B为袋鼠加速。两品牌共用业务实现，面向Android、Windows、macOS、Linux；“形态A”是当前产品界面，和“品牌A/B”是不同概念。没有应用级iOS发行目标。
 
-主线三仓在 `active/`，v0.9.5 候选三仓在 `upgrades/flclash-v0.9.5/`（相对本机项目根）。先用 `git status -sb` 核对当前任务分支，再读同一目录下的 SDK 与 Docs，见[工作区](WORKSPACE.md)。
+主线三仓在 `active/`，v0.9.5 已合入 main；保留的升级工作树在 `upgrades/flclash-v0.9.5/`（相对本机项目根）。先用 `git status -sb` 核对当前任务分支，再读同一目录下的 SDK 与 Docs，见[工作区](WORKSPACE.md)。
 
 - 客户端：`wvjh3z/XFlClash`，业务、适配、原生入口、测试和维护导航。
 - SDK：`wvjh3z/Xboard_sdk`，私有协议、认证、HTTP和面板适配。
@@ -18,7 +18,7 @@
 
 1. 先确认目标和Git状态，保留已有差异（RUL-01）。
 2. 客户端、SDK和插件可维护，Xboard主程序只读（RUL-02）。
-3. 本机仅源码、文档和轻量检查，不恢复工具链或隐式构建（RUL-03）。
+3. 本机默认不打包；隔离测试按已授权范围，用户明确要求本机构建时先读客户端 AGENTS.md 的「本机构建约定」（RUL-03）。
 4. 构建、推送、发布和合并按任务授权；已有授权不重复确认（RUL-04）。
 5. 接缝变更先告知；新增接缝/依赖核对授权（RUL-05）。
 6. 升级按三原则：复用能力核行为、自有逻辑保留、未用功能检查间接影响（RUL-06）。
@@ -34,7 +34,7 @@
 
 ## 选择执行环境
 
-本机可做Git只读检查、Python文档/工具轻量检查；Windows原生预检去Windows构建机，Linux AMD64及Android专项去VDS。Linux ARM64、Windows ARM64 和 macOS 原生环境按GitHub授权处理，不恢复已退役的VDS Linux ARM64构建路线。主机当前在线和工具完整性需当次核验，详见[环境能力](ACCESS.md#构建机与平台能力)。
+新机可做 Git、文档、工具检查以及 [DEVELOPMENT](https://github.com/wvjh3z/proxy-suite-docs/blob/main/DEVELOPMENT.md#依赖与代码生成顺序) 指定的隔离测试；Windows原生预检去Windows构建机，Linux AMD64及Android专项去VDS。Linux ARM64、Windows ARM64 和 macOS 原生环境按GitHub授权处理，不恢复已退役的VDS Linux ARM64构建路线。主机当前在线和工具完整性需当次核验，详见[环境能力](ACCESS.md#构建机与平台能力)。
 
 先执行下方只读仓库核对，再按[WORKFLOWS](WORKFLOWS.md)选择检查。远端连接、当前授权和工具准备见[ACCESS](ACCESS.md)，不从历史任务目录复制命令直接出包。文档入口不需要任何AI专有插件；仓内上游AI配置的清单与边界见[说明](ACCESS.md#上游ai配置与工具加载边界)。
 

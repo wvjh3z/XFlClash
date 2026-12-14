@@ -21,6 +21,73 @@ List<BootstrapEndpoint> _mixed(Map<String, BootstrapRegion> m) => m.entries
     .toList();
 
 void main() {
+  for (final timeout in [false, true]) {
+    test('same-origin SDK success supersedes manual failure: timeout=$timeout', () async {
+      final reply = Completer<bool>();
+      var first = true;
+      final c = EndpointRaceController(probe: (_) => first ? Future.value(true) : reply.future);
+      addTearDown(c.dispose);
+      const url = 'https://a.test';
+      await c.raceApi(_eps([url]));
+      first = false;
+      final check = c.recheckApi(current: () => true,
+          timeout: timeout ? Duration.zero : const Duration(seconds: 1));
+      c.acceptRecoveredApi(url);
+      if (!timeout) reply.complete(false);
+      expect(await check, isNull);
+      if (timeout) reply.complete(false);
+      expect(c.panelCheck.value?.reachable, isTrue);
+    });
+  }
+
+  test('last selected address survives failure but does not signal health', () async {
+    var up = true;
+    final c = EndpointRaceController(probe: (_) async => up);
+    addTearDown(c.dispose);
+    const url = 'https://a.test';
+    await c.raceApi(_eps([url]));
+    expect(c.panelCheck.value?.reachable, isTrue);
+    up = false;
+    await c.raceApi(_eps([url]));
+    expect(c.isApiReadyFor(url), isTrue);
+    expect(c.panelCheck.value?.reachable, isFalse);
+    c.acceptRecoveredApi(url);
+    expect(c.panelCheck.value, isNull);
+    await c.raceApi(_eps([url]));
+    c.networkChanged(rerace: false);
+    expect(c.panelCheck.value, isNull);
+    c.apiEndpointAvailable = (_) => false;
+    await c.raceApi(_eps([url]));
+    expect(c.panelCheck.value, isNull, reason: 'cooling is not a failed probe');
+  });
+
+  test('late failed round cannot contradict a newer same-origin SDK response', () async {
+    final reply = Completer<bool>();
+    var first = true;
+    final c = EndpointRaceController(probe: (_) => first ? Future.value(true) : reply.future);
+    addTearDown(c.dispose);
+    const url = 'https://a.test';
+    await c.raceApi(_eps([url]));
+    first = false;
+    final round = c.raceApi(_eps([url]));
+    c.acceptRecoveredApi(url);
+    reply.complete(false);
+    await round;
+    expect(c.panelCheck.value?.reachable, isTrue);
+  });
+
+  test('changed network discards late manual probe and stale failure', () async {
+    final reply = Completer<bool>();
+    final c = EndpointRaceController(probe: (_) => reply.future);
+    addTearDown(c.dispose);
+    c.seedEndpoints(_eps(['https://a.test']), []);
+    final round = c.recheckApi(current: () => true);
+    c.networkChanged(rerace: false);
+    reply.complete(false);
+    expect(await round, isNull);
+    expect(c.panelCheck.value, isNull);
+  });
+
   test(
     'candidate replacement clears retired selection even when new probes fail',
     () async {
@@ -293,6 +360,31 @@ void main() {
       expect(c.currentApiEndpoint, 'https://overseas.com');
       c.dispose();
     });
+
+    for (final vpn in [false, true]) {
+      test('仅海外候选全部失败时每轮每个地址仅探测一次，VPN=$vpn', () async {
+        final probes = <String>[];
+        final c = EndpointRaceController(
+          vpnActive: vpn,
+          probe: (url) async {
+            probes.add(url);
+            return false;
+          },
+        );
+        addTearDown(c.dispose);
+        const urls = ['https://a.invalid', 'https://b.invalid'];
+        final endpoints = _eps(urls, region: BootstrapRegion.overseas);
+        await c.raceApi(endpoints);
+        expect(probes, unorderedEquals(urls));
+        expect(c.panelCheck.value?.reachable, isFalse);
+        probes.clear();
+        await c.raceSubscription(endpoints);
+        expect(probes, unorderedEquals(urls));
+        probes.clear();
+        expect(await c.recheckApi(current: () => true), isFalse);
+        expect(probes, unorderedEquals(urls));
+      });
+    }
 
     test('VPN 开：海外全挂 → 退国内兜底', () async {
       final c = EndpointRaceController(

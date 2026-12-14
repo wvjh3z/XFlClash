@@ -157,6 +157,7 @@ void main() {
           .thenAnswer((_) async => XbResult.success(_order));
       await pumpPage(t, const OrderPaymentPage(tradeNo: '2026050100001'),
           textScale: scale, brightness: b, service: service);
+      expect(find.text('订单已完成，可在「我的」查看套餐。'), findsOneWidget);
     }
 
     testWidgets('light 1.0 + golden + contrast', (t) async {

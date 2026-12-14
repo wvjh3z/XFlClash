@@ -1,6 +1,6 @@
 /// 形态 A 速度卡（spec `xboard-form-a-ui-revamp` / W3.2 / R2.6·R2.7·R8.4）。
 ///
-/// 三指标：下载 / 上传 / 延迟。**单行横排**（紧凑低高度）：每张卡一行 = 方向图标 + 数值（单位内联），
+/// 三指标：下载 / 上传 / 延迟。移动紧凑横排，桌面同一栏加标签。
 /// 靠图标区分（下载品牌色 / 上传绿色 / 延迟中性），去独立标签行降高度。
 /// - 速率单位**动态**（R2.6 比特/秒口径，×8）：<1Mbps 显 **Kbps**，≥1Mbps 显 **Mbps**，
 ///   单位标签随数值切换（下载/上传各自判定）。
@@ -23,7 +23,9 @@ import '../../adapters/xb_traffic_adapter.dart';
 
 /// 速度卡。
 class XbSpeedCard extends ConsumerWidget {
-  const XbSpeedCard({super.key, this.latencyMs});
+  const XbSpeedCard({super.key, this.latencyMs, this.desktop = false});
+
+  final bool desktop;
 
   /// 当前线路原始延迟（ms）；null = 未连接 / 未知（显示 `--`）。
   final int? latencyMs;
@@ -37,36 +39,52 @@ class XbSpeedCard extends ConsumerWidget {
     final down = _fmtSpeed(traffic.down);
     final up = _fmtSpeed(traffic.up);
     final hasLatency = latencyMs != null;
-    // 三张独立卡（各带圆角 + 细边 + 阴影），单行横排。
-    return Row(
-      children: [
-        Expanded(
-          child: _Metric(
-            icon: Icons.south,
-            iconColor: scheme.primary,
-            value: down.value,
-            unit: down.unit,
+    final t = XbTokens.of(context);
+    final separator = SizedBox(
+      height: desktop ? 54 : 18,
+      width: 1,
+      child: ColoredBox(color: t.line),
+    );
+    return Container(
+      padding: EdgeInsets.symmetric(vertical: desktop ? 19 : 10),
+      decoration: BoxDecoration(
+        color: desktop ? t.sf : t.card,
+        borderRadius: BorderRadius.circular(XbTokens.rCard),
+        border: Border.all(color: t.line),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _Metric(
+              label: desktop ? '下载' : null,
+              icon: Icons.south,
+              iconColor: scheme.primary,
+              value: down.value,
+              unit: down.unit,
+            ),
           ),
-        ),
-        const SizedBox(width: 9),
-        Expanded(
-          child: _Metric(
-            icon: Icons.north,
-            iconColor: XbTokens.ok,
-            value: up.value,
-            unit: up.unit,
+          separator,
+          Expanded(
+            child: _Metric(
+              label: desktop ? '上传' : null,
+              icon: Icons.north,
+              iconColor: XbTokens.ok,
+              value: up.value,
+              unit: up.unit,
+            ),
           ),
-        ),
-        const SizedBox(width: 9),
-        Expanded(
-          child: _Metric(
-            icon: Icons.network_ping,
-            iconColor: scheme.onSurfaceVariant,
-            value: hasLatency ? xbLatencyDisplay(latencyMs!) : '--',
-            unit: hasLatency ? 'ms' : '',
+          separator,
+          Expanded(
+            child: _Metric(
+              label: desktop ? '延迟' : null,
+              icon: Icons.network_ping,
+              iconColor: scheme.onSurfaceVariant,
+              value: hasLatency ? xbLatencyDisplay(latencyMs!) : '--',
+              unit: hasLatency ? 'ms' : '',
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -86,12 +104,14 @@ class XbSpeedCard extends ConsumerWidget {
 
 class _Metric extends StatelessWidget {
   const _Metric({
+    required this.label,
     required this.icon,
     required this.iconColor,
     required this.value,
     required this.unit,
   });
 
+  final String? label;
   final IconData icon;
   final Color iconColor;
   final String value;
@@ -101,66 +121,78 @@ class _Metric extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final android = Theme.of(context).platform == TargetPlatform.android;
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 6),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLowest,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 16,
-            offset: const Offset(0, 6),
+    final glyph = Icon(icon, size: label == null ? 15 : 17, color: iconColor);
+    final number = FittedBox(
+      fit: BoxFit.scaleDown,
+      child: RichText(
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: 1,
+        softWrap: false,
+        text: TextSpan(
+          text: value,
+          style: DefaultTextStyle.of(context).style.copyWith(
+            fontSize: label == null ? 15 : 21,
+            fontWeight: FontWeight.w600,
+            // 上传不标绿（R2.7）：数值统一 onSurface。
+            color: scheme.onSurface,
+            fontFeatures: const [FontFeature.tabularFigures()],
           ),
-        ],
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(icon, size: 15, color: iconColor),
-          const SizedBox(width: 6),
-          // 数值（单位内联，小一号灰色）；等宽数字（R8.4）。
-          Flexible(
-            // 系统放大字体时短数值整体缩入剩余空间，不截断数字或单位。
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: RichText(
-                textScaler: MediaQuery.textScalerOf(context),
-                maxLines: 1,
-                softWrap: false,
-                text: TextSpan(
-                  text: value,
-                  style: DefaultTextStyle.of(context).style.copyWith(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    // 上传不标绿（R2.7）：数值统一 onSurface。
-                    color: scheme.onSurface,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+          children: unit.isEmpty
+              ? null
+              : [
+                  // Preserve the spoken space but size it to the 2dp
+                  // inline margin instead of the font's space glyph.
+                  if (android)
+                    const TextSpan(
+                      text: ' ',
+                      style: TextStyle(fontSize: 0, letterSpacing: 2),
+                    ),
+                  TextSpan(
+                    text: android ? unit : ' $unit',
+                    style: TextStyle(
+                      fontSize: label == null ? 10 : 12,
+                      fontWeight: FontWeight.w500,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
-                  children: unit.isEmpty
-                      ? null
-                      : [
-                          // Preserve the spoken space but size it to the 2dp
-                          // inline margin instead of the font's space glyph.
-                          if (android)
-                            const TextSpan(text: ' ', style: TextStyle(fontSize: 0, letterSpacing: 2)),
-                          TextSpan(
-                            text: android ? unit : ' $unit',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w500,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                ),
-              ),
-            ),
-          ),
-        ],
+                ],
+        ),
       ),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      child: label == null
+          ? Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                glyph,
+                const SizedBox(width: 6),
+                Flexible(child: number),
+              ],
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    glyph,
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        label!,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: XbTokens.s2),
+                number,
+              ],
+            ),
     );
   }
 }

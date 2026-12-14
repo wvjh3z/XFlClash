@@ -6,6 +6,8 @@ import 'package:mocktail/mocktail.dart';
 import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/core/method.dart';
+import 'package:fl_clash/enum/enum.dart' show CoreStatus;
+import 'package:fl_clash/xboard/providers/subscription_sync_status.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
@@ -58,6 +60,8 @@ void main() {
       'newer',
       'old_failure',
       'disconnect',
+      'core-drop',
+      'sync-start',
       'pause',
       'account',
       'selection',
@@ -98,6 +102,7 @@ void main() {
         final c = ProviderContainer(
           overrides: [
             coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
+            coreStatusProvider.overrideWithBuild((_, _) => CoreStatus.connected),
             proxiesActionProvider.overrideWith(() => actions),
             authStateProvider.overrideWith(() => auth),
             isStartProvider.overrideWith((ref) => running),
@@ -162,6 +167,12 @@ void main() {
           if (target == 'A') {
             expect(c.read(xbMeasuringNodesProvider), contains('A'));
           }
+        } else if (scenario == 'core-drop') {
+          c.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+          c.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+        } else if (scenario == 'sync-start') {
+          c.read(nodeReadPhaseProvider.notifier).set(NodeReadPhase.loading);
+          await tester.pump();
         } else if (scenario == 'disconnect') {
           running = false;
           c.invalidate(isStartProvider);
@@ -201,7 +212,7 @@ void main() {
         await first;
         expect(tester.takeException(), isNull);
         if (!disposed) {
-          if (scenario == 'hidden_home') {
+          if (['hidden_home', 'core-drop', 'sync-start'].contains(scenario)) {
             expect(callsA, 1);
             expect(c.read(homeLatencyProvider).attempted, isFalse);
             expect(actions.writes, isEmpty);

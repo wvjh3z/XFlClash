@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'brand_compatibility.dart';
 import 'sources.dart';
 
 const _typography = 'package:prism_ui/typography.dart';
@@ -22,6 +23,7 @@ bool _isGenerated(String path) =>
 void main() {
   test('lib takes its text sizes from AppTextStyle', () {
     final offenders = <String>[];
+    final brand = BrandCompatibility('typography');
 
     for (final entity in sourceEntities()) {
       final path = p.relative(entity.path);
@@ -32,19 +34,20 @@ void main() {
       final lines = entity.readAsLinesSync();
       for (var i = 0; i < lines.length; i++) {
         final line = lines[i];
-        if (path != _typography && _textTheme.hasMatch(line)) {
+        if (path != _typography && _textTheme.hasMatch(line) &&
+            !brand.accepts(path, line)) {
           offenders.add(
             '$path:${i + 1} — reads a Material TextTheme slot; use an '
             'AppTextStyle from $_typography.',
           );
         }
-        if (checksSize && _fontSize.hasMatch(line)) {
+        if (checksSize && _fontSize.hasMatch(line) && !brand.accepts(path, line)) {
           offenders.add(
             '$path:${i + 1} — sets a font size outside prism_ui; use an '
             'AppTextStyle, or AppTextStyle.custom for a size off the scale.',
           );
         }
-        if (checksSize && _fontWeight.hasMatch(line)) {
+        if (checksSize && _fontWeight.hasMatch(line) && !brand.accepts(path, line)) {
           offenders.add(
             '$path:${i + 1} — sets a font weight outside prism_ui; pass '
             'emphasized to AppTextStyle.of.',
@@ -53,6 +56,7 @@ void main() {
       }
     }
 
+    offenders.addAll(brand.stale);
     expect(offenders, isEmpty, reason: offenders.join('\n'));
   });
 }

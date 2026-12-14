@@ -5,18 +5,27 @@ import 'dart:async';
 
 import 'package:fl_clash/xboard/providers/auth_expiry_notice_provider.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
+import 'package:fl_clash/xboard/shell/adapters/xb_nodes_adapter.dart';
+import 'package:fl_clash/xboard/shell/widgets/xb_login_progress.dart';
 import 'package:fl_clash/xboard/util/pii_mask.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
+import 'package:material_ui/material_ui.dart';
 import 'package:mocktail/mocktail.dart';
 
 class _Sdk extends Mock implements sdk.XBoardSDK {}
 
 class _Subscriptions extends Mock implements XboardSubscriptionService {}
+
+class _NoRoutes extends XbNodesAdapter {
+  @override
+  bool hasLoginRoutes(WidgetRef ref) => false;
+}
 
 class _Service extends Mock implements XboardService, XboardSessionLifecycle {
   int invalidations = 0;
@@ -63,6 +72,8 @@ class _Fixture {
     container = ProviderContainer(
       overrides: [
         xboardServiceProvider.overrideWithValue(service),
+        xbNodesAdapterProvider.overrideWithValue(_NoRoutes()),
+        userProfileProvider.overrideWith((_) => Completer<Never>().future),
         subscriptionServiceProvider.overrideWith((ref) {
           ref.onDispose(() => subscriptionDisposed = true);
           return subscriptions;
@@ -119,6 +130,64 @@ void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
   tearDown(() => f.close());
+
+  testWidgets('仅交互换号成功显示进度，冷恢复、失败恢复、清理中和退出不显示', (tester) async {
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: f.container,
+        child: const MaterialApp(
+          home: Scaffold(body: XbLoginProgressHost(child: SizedBox.expand())),
+        ),
+      ),
+    );
+    final progress = find.descendant(
+      of: find.byType(XbLoginProgressHost),
+      matching: find.byType(Dialog),
+    );
+    const delay = Duration(milliseconds: 400);
+    await f.signInA();
+    await tester.pump(delay);
+    expect(progress, findsNothing);
+
+    final failed = f.auth.startAuthenticating();
+    f.auth.failAuthentication(failed);
+    expect(f.state, AuthState.authenticated);
+    await tester.pump(delay);
+    expect(progress, findsNothing);
+
+    final attempt = f.auth.startAuthenticating();
+    f.saveB();
+    f.cleanup = Completer<void>();
+    final established = f.auth.completeAuthentication(token: f.token, attempt: attempt);
+    await tester.pump();
+    expect(f.state, AuthState.unauthenticated);
+    await tester.pump(delay);
+    expect(progress, findsNothing);
+    f.cleanup!.complete();
+    expect(await established, isTrue);
+    await tester.pump();
+    expect(progress, findsNothing);
+    await tester.pump(delay);
+    expect(progress, findsOneWidget);
+    expect(
+      find.descendant(of: progress, matching: find.text('正在同步套餐')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: progress, matching: find.text('收起，后台继续')),
+      findsOneWidget,
+    );
+    expect(find.text('重新获取线路'), findsNothing);
+
+    await f.auth.logout();
+    await tester.pump(delay);
+    expect(progress, findsNothing);
+    f.saveB();
+    expect(await f.auth.completeAuthentication(), isTrue);
+    await tester.pump(delay);
+    expect(progress, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   test('同一SDK快照重复完成认证不换业务世代或重复清理', () async {
     await f.signInA();
@@ -232,6 +301,7 @@ void main() {
     await f.auth.waitForSessionCleanup();
     expect(f.state, AuthState.unauthenticated);
     expect(f.notices, 1);
+    expect(f.container.read(logoutCleanupWarningProvider), isFalse);
     expect(f.service.endings, hasLength(1));
   });
 

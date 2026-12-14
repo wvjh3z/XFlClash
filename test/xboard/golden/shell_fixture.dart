@@ -20,7 +20,7 @@ import 'package:fl_clash/xboard/providers/notice_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/shell/xboard_app_shell.dart';
-import 'package:fl_clash/xboard/shell/tabs/home/xb_expiry_card.dart';
+import 'package:fl_clash/xboard/providers/subscription_expiry.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 
 import '../shell/_net_detection_stub.dart';
@@ -81,6 +81,8 @@ Future<void> pumpShell(
   WidgetTester tester, {
   required CoreStatus core,
   Size size = const Size(1280, 800),
+  double textScale = 1,
+  Brightness brightness = Brightness.light,
   AuthState auth = AuthState.authenticated,
   bool expired = false,
   bool mobile = false,
@@ -154,10 +156,13 @@ Future<void> pumpShell(
     UncontrolledProviderScope(
       container: container,
       child: RepaintBoundary(key: const ValueKey('home-golden-window'), child: MaterialApp(
-        theme: ThemeData(fontFamily: 'Roboto'),
+        theme: ThemeData(fontFamily: 'Roboto', brightness: brightness),
         debugShowCheckedModeBanner: false,
-        builder: !mobile || core != CoreStatus.connected ? null : (context, child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            disableAnimations: mobile && core == CoreStatus.connected,
+            textScaler: TextScaler.linear(textScale),
+          ),
           child: child!,
         ),
         home: const XboardAppShell(),

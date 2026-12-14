@@ -20,10 +20,18 @@ import '../util/format.dart' show xbDateMinute;
 import '../util/html_link.dart';
 import '../util/html_text.dart' show kXbEmojiClass;
 import '../util/notice_html.dart';
-import 'xb_ui_kit.dart' show XbGradientAction, XbBrandTheme;
+import 'xb_ui_kit.dart' show XbGradientAction;
 import 'xb_network_read_recovery.dart';
 import 'xb_html_contrast.dart' show xbReadableHtmlColor;
-import 'xb_theme.dart' show XbTokens;
+import 'xb_theme.dart' show XbTokens, xbShowDialog;
+
+Future<void> _showNoticeDialog(BuildContext context, WidgetBuilder builder) =>
+    xbShowDialog<void>(
+      context: context,
+      brandColor: Color(XboardConfig.current.brandColor),
+      customLayout: true,
+      builder: builder,
+    );
 
 // Prompt suppression is session-only. Reading a detail is persisted separately.
 typedef _Progress = ({String owner, Map<int, int> prompted, Map<int, int> read});
@@ -64,11 +72,13 @@ final noticeClockProvider = Provider<DateTime Function()>((_) => DateTime.now);
 
 /// Root dialogs cover the shell but do not change its nested home route.
 class XbNoticeVisibility extends InheritedWidget {
-  const XbNoticeVisibility({super.key, required this.visible, required super.child});
+  const XbNoticeVisibility({super.key, required this.visible, this.deferPrompt = false, required super.child});
   final bool visible;
+  final bool deferPrompt;
 
   @override
-  bool updateShouldNotify(XbNoticeVisibility oldWidget) => oldWidget.visible != visible;
+  bool updateShouldNotify(XbNoticeVisibility oldWidget) =>
+      oldWidget.visible != visible || oldWidget.deferPrompt != deferPrompt;
 }
 
 /// 首页标题旁的未读公告入口。
@@ -84,6 +94,7 @@ class XbNoticePill extends ConsumerStatefulWidget {
 class _XbNoticePillState extends ConsumerState<XbNoticePill> {
   bool _opening = false;
   bool _visible = false;
+  bool _deferPrompt = false;
   late final NoticeReadGate _gate;
   Timer? _timer;
   late final DateTime Function() _now;
@@ -122,6 +133,7 @@ class _XbNoticePillState extends ConsumerState<XbNoticePill> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final shell = context.dependOnInheritedWidgetOfExactType<XbNoticeVisibility>();
+    _deferPrompt = shell?.deferPrompt ?? false;
     final visible =
         shell?.visible != false &&
         TickerMode.valuesOf(context).enabled &&
@@ -174,9 +186,9 @@ class _XbNoticePillState extends ConsumerState<XbNoticePill> {
     final revision = ref.read(authStateProvider.notifier).sessionRevision;
     final snapshotKey = ref.read(displaySnapshotKeyProvider);
     try {
-      await showDialog<void>(
-        context: context,
-        builder: (_) => Consumer(
+      await _showNoticeDialog(
+        context,
+        (_) => Consumer(
           builder: (_, dialogRef, _) {
             bool current() =>
                 dialogRef.read(authStateProvider) == AuthState.authenticated &&
@@ -285,12 +297,12 @@ class _XbNoticePillState extends ConsumerState<XbNoticePill> {
         )
         .toList();
     if (unread.any((n) => !sameOwner || (progress.prompted[n.id] ?? -1) < n.updatedAt) &&
-        _active &&
+        _active && !_deferPrompt &&
         !result.isLoading &&
         identical(result.asData?.value, s)) {
       final revision = ref.read(authStateProvider.notifier).sessionRevision;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!_active ||
+        if (!_active || _deferPrompt ||
             revision != ref.read(authStateProvider.notifier).sessionRevision ||
             ref.read(availableUpdateProvider) != null ||
             ModalRoute.of(context)?.isCurrent == false ||
@@ -338,9 +350,9 @@ class _UnreadDot extends StatelessWidget {
 }
 
 /// Standalone preview of the same list/detail route.
-Future<void> showXbNoticeSheet(BuildContext context, List<XbNotice> notices) => showDialog<void>(
-  context: context,
-  builder: (_) => _NoticeDialog(
+Future<void> showXbNoticeSheet(BuildContext context, List<XbNotice> notices) => _showNoticeDialog(
+  context,
+  (_) => _NoticeDialog(
     notices: notices,
     unread: {for (final n in notices) n.id},
     automatic: false,
@@ -429,9 +441,7 @@ class _NoticeDialogState extends State<_NoticeDialog> {
         .toList();
     final rows = onlyUnread ? unread : all;
     final n = detail;
-    return XbBrandTheme(
-      brandColor: Color(XboardConfig.current.brandColor),
-      child: Builder(
+    return Builder(
         builder: (ctx) {
           final t = XbTokens.of(ctx);
           final brand = Theme.of(ctx).colorScheme.primary;
@@ -523,11 +533,18 @@ class _NoticeDialogState extends State<_NoticeDialog> {
                                 child: rows.isEmpty
                                     ? Padding(
                                         padding: const EdgeInsets.all(20),
-                                        child: Center(
-                                          child: Text(
-                                            widget.status ?? (onlyUnread ? '没有未读公告' : '暂无公告'),
-                                          ),
-                                        ),
+                                        child: onlyUnread && all.isNotEmpty && widget.status == null
+                                            ? Column(mainAxisSize: MainAxisSize.min, children: [
+                                                Icon(Icons.mark_email_read_outlined, color: t.onOk, size: 32),
+                                                const SizedBox(height: XbTokens.s2),
+                                                Semantics(liveRegion: true, child: const Text('公告已全部读完')),
+                                                TextButton.icon(
+                                                  onPressed: () => setState(() => onlyUnread = false),
+                                                  label: const Text('查看全部公告'),
+                                                  icon: const Icon(Icons.arrow_forward, size: 16),
+                                                ),
+                                              ])
+                                            : Center(child: Text(widget.status ?? '暂无公告')),
                                       )
                                     : Column(
                                         children: [
@@ -556,7 +573,6 @@ class _NoticeDialogState extends State<_NoticeDialog> {
             ),
           );
         },
-      ),
     );
   }
 }
@@ -838,9 +854,9 @@ void _showNoticeImage(BuildContext context, WidgetRef ref, Widget image) {
   final revision = ref.read(authStateProvider.notifier).sessionRevision;
   final owner = ref.read(displaySnapshotKeyProvider);
   unawaited(
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => Consumer(
+    _showNoticeDialog(
+      context,
+      (ctx) => Consumer(
         builder: (_, viewerRef, _) {
           final visible =
               viewerRef.watch(authStateProvider) == AuthState.authenticated &&

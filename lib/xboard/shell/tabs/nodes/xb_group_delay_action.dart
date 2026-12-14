@@ -84,6 +84,11 @@ class _XbGroupDelayActionState extends ConsumerState<XbGroupDelayAction> {
       return;
     }
     if (group.nodes.isEmpty) return;
+    final session = XbDelaySession.start(ProviderScope.containerOf(context, listen: false));
+    if (session == null) {
+      xbToast(context, '代理内核未连接，请稍后再试');
+      return;
+    }
     setState(() => _running[group.name] = (done: 0, total: group.nodes.length));
     try {
       await ref.read(xbNodesAdapterProvider).testGroupDelay(
@@ -97,8 +102,9 @@ class _XbGroupDelayActionState extends ConsumerState<XbGroupDelayAction> {
     } catch (_) {
       // Preserve the existing group action's error/cooldown policy.
     } finally {
-      // Completion still starts the shared cooldown after this owner is retired.
-      _cooldown.value = Stopwatch()..start();
+      // Leaving a tab keeps the cooldown; losing the Core cancels the batch.
+      session.close();
+      if (session.current) _cooldown.value = Stopwatch()..start();
       if (mounted) setState(() => _running.remove(group.name));
     }
   }

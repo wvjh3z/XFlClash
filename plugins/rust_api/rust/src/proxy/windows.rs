@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, Once};
+use std::sync::{LazyLock, Mutex, MutexGuard, Once};
 use std::time::Duration;
 
 use windows_sys::core::PWSTR;
@@ -34,11 +34,31 @@ use super::wininet::{bypass_list, local_pac_port, local_proxy_port};
 use super::{Target, PROXY_HOST};
 
 static APPLIED: AtomicBool = AtomicBool::new(false);
-static SETTINGS: Mutex<()> = Mutex::new(());
+// LAN and each RAS entry can be taken over independently. Never infer
+// ownership from a loopback port alone, or from the process-wide APPLIED bit.
+type OwnedSettings = HashMap<Vec<u16>, ProxySetting>;
+static SETTINGS: LazyLock<Mutex<OwnedSettings>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[derive(Clone, PartialEq, Eq)]
+enum ProxySetting {
+    Manual { server: String, bypass: String },
+    Pac(String),
+    Other,
+}
+
+fn active_setting(flags: u32, server: String, bypass: String, url: String) -> ProxySetting {
+    if flags == (PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY) {
+        ProxySetting::Manual { server, bypass }
+    } else if flags == (PROXY_TYPE_DIRECT | PROXY_TYPE_AUTO_PROXY_URL) {
+        ProxySetting::Pac(url)
+    } else {
+        ProxySetting::Other
+    }
+}
 
 pub fn start(target: &Target) -> bool {
     watch_session_end();
-    let _settings = lock_settings();
+    let mut owned = lock_settings();
     // A start that reports failure can still have written the setting.
     APPLIED.store(true, Ordering::SeqCst);
     match target {
@@ -46,31 +66,57 @@ pub fn start(target: &Target) -> bool {
             port,
             bypass_domain,
         } => {
-            let mut server = wide(&format!("{PROXY_HOST}:{port}"));
-            let mut bypass = wide(&bypass_list(bypass_domain));
-            apply_to_connections(&mut [
-                flags_option(PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY),
-                string_option(INTERNET_PER_CONN_PROXY_SERVER, server.as_mut_ptr()),
-                string_option(INTERNET_PER_CONN_PROXY_BYPASS, bypass.as_mut_ptr()),
-            ])
+            let server = format!("{PROXY_HOST}:{port}");
+            let bypass = bypass_list(bypass_domain);
+            let mut server_w = wide(&server);
+            let mut bypass_w = wide(&bypass);
+            apply_to_connections(
+                &mut owned,
+                ProxySetting::Manual { server, bypass },
+                &mut [
+                    flags_option(PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY),
+                    string_option(INTERNET_PER_CONN_PROXY_SERVER, server_w.as_mut_ptr()),
+                    string_option(INTERNET_PER_CONN_PROXY_BYPASS, bypass_w.as_mut_ptr()),
+                ],
+            )
         }
         Target::Pac { url } => {
-            let mut url = wide(url);
-            apply_to_connections(&mut [
-                flags_option(PROXY_TYPE_DIRECT | PROXY_TYPE_AUTO_PROXY_URL),
-                string_option(INTERNET_PER_CONN_AUTOCONFIG_URL, url.as_mut_ptr()),
-            ])
+            let mut url_w = wide(url);
+            apply_to_connections(
+                &mut owned,
+                ProxySetting::Pac(url.clone()),
+                &mut [
+                    flags_option(PROXY_TYPE_DIRECT | PROXY_TYPE_AUTO_PROXY_URL),
+                    string_option(INTERNET_PER_CONN_AUTOCONFIG_URL, url_w.as_mut_ptr()),
+                ],
+            )
         }
     }
 }
 
 pub fn stop() -> bool {
-    let _settings = lock_settings();
-    stop_locked()
-}
-
-fn stop_locked() -> bool {
-    let stopped = apply_to_connections(&mut [flags_option(PROXY_TYPE_DIRECT)]);
+    let mut owned = lock_settings();
+    let cleared = for_each_connection(|connection, name| {
+        let Some(expected) = owned.get(name) else {
+            return true;
+        };
+        let Some(current) = current_setting(connection) else {
+            return false;
+        };
+        if current == *expected && !set_options(connection, &mut [flags_option(PROXY_TYPE_DIRECT)])
+        {
+            return false;
+        }
+        // A successful write or a takeover ends our claim immediately.
+        // Notification failure must not make a retry clear another app.
+        owned.remove(name);
+        true
+    });
+    if cleared {
+        owned.clear(); // Drop RAS entries which no longer exist.
+    }
+    let notified = notify_settings_changed();
+    let stopped = cleared && notified;
     if stopped {
         APPLIED.store(false, Ordering::SeqCst);
     }
@@ -84,7 +130,7 @@ fn clear_stale() -> bool {
     let _settings = lock_settings();
     let mut released = HashMap::new();
     let cleared =
-        for_each_connection(|connection| clear_stale_for_connection(connection, &mut released));
+        for_each_connection(|connection, _| clear_stale_for_connection(connection, &mut released));
     let notified = notify_settings_changed();
     cleared && notified
 }
@@ -94,7 +140,7 @@ pub extern "C" fn flclash_clear_stale_proxy() -> bool {
     clear_stale()
 }
 
-fn lock_settings() -> MutexGuard<'static, ()> {
+fn lock_settings() -> MutexGuard<'static, OwnedSettings> {
     SETTINGS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -143,8 +189,19 @@ fn set_options(connection: PWSTR, options: &mut [INTERNET_PER_CONN_OPTIONW]) -> 
     }
 }
 
-fn apply_to_connections(options: &mut [INTERNET_PER_CONN_OPTIONW]) -> bool {
-    let applied = for_each_connection(|connection| set_options(connection, options));
+fn apply_to_connections(
+    owned: &mut OwnedSettings,
+    setting: ProxySetting,
+    options: &mut [INTERNET_PER_CONN_OPTIONW],
+) -> bool {
+    let applied = for_each_connection(|connection, name| {
+        if !set_options(connection, options) {
+            // A previous successful start may still own this connection.
+            return false;
+        }
+        owned.insert(name.to_vec(), setting.clone());
+        true
+    });
     let notified = notify_settings_changed();
     applied && notified
 }
@@ -158,8 +215,8 @@ fn notify_settings_changed() -> bool {
 
 /// The LAN settings, then every dial-up and VPN entry, each of which keeps
 /// its own proxy configuration.
-fn for_each_connection(mut visit: impl FnMut(PWSTR) -> bool) -> bool {
-    let mut success = visit(null_mut());
+fn for_each_connection(mut visit: impl FnMut(PWSTR, &[u16]) -> bool) -> bool {
+    let mut success = visit(null_mut(), &[]);
     let mut size = 0u32;
     let mut count = 0u32;
     let ret = unsafe { RasEnumEntriesW(null(), null(), null_mut(), &mut size, &mut count) };
@@ -178,7 +235,9 @@ fn for_each_connection(mut visit: impl FnMut(PWSTR) -> bool) -> bool {
             unsafe { RasEnumEntriesW(null(), null(), entries.as_mut_ptr(), &mut size, &mut count) };
         if ret == ERROR_SUCCESS {
             for entry in entries.iter_mut().take(count as usize) {
-                success = visit(entry.szEntryName.as_mut_ptr()) && success;
+                let connection = entry.szEntryName.as_mut_ptr();
+                let name = entry.szEntryName.split(|&unit| unit == 0).next().unwrap();
+                success = visit(connection, name) && success;
             }
         } else {
             success = false;
@@ -187,6 +246,33 @@ fn for_each_connection(mut visit: impl FnMut(PWSTR) -> bool) -> bool {
         success = false;
     }
     success
+}
+
+fn current_setting(connection: PWSTR) -> Option<ProxySetting> {
+    let mut options = [
+        flags_option(0),
+        string_option(INTERNET_PER_CONN_PROXY_SERVER, null_mut()),
+        string_option(INTERNET_PER_CONN_PROXY_BYPASS, null_mut()),
+        string_option(INTERNET_PER_CONN_AUTOCONFIG_URL, null_mut()),
+    ];
+    let mut list = option_list(connection, &mut options);
+    let mut size = size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32;
+    unsafe {
+        if InternetQueryOptionW(
+            null(),
+            INTERNET_OPTION_PER_CONNECTION_OPTION,
+            (&mut list as *mut INTERNET_PER_CONN_OPTION_LISTW).cast(),
+            &mut size,
+        ) == 0
+        {
+            return None;
+        }
+        let flags = options[0].Value.dwValue;
+        let server = take_global_string(options[1].Value.pszValue);
+        let bypass = take_global_string(options[2].Value.pszValue);
+        let url = take_global_string(options[3].Value.pszValue);
+        Some(active_setting(flags, server, bypass, url))
+    }
 }
 
 fn clear_stale_for_connection(connection: PWSTR, released: &mut HashMap<u16, bool>) -> bool {
@@ -362,8 +448,7 @@ unsafe extern "system" fn session_window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if message == WM_ENDSESSION && wparam != 0 && APPLIED.load(Ordering::SeqCst) {
-        let _settings = lock_settings();
-        stop_locked();
+        stop();
         return 0;
     }
     DefWindowProcW(window, message, wparam, lparam)

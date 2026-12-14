@@ -11,6 +11,7 @@ import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/providers/xboard_connectivity_provider.dart';
 import '../../_fixtures/fake_connectivity.dart';
 import 'package:fl_clash/xboard/services/xb_apk_downloader.dart';
+import 'package:fl_clash/xboard/providers/update_diagnostic.dart';
 import 'package:fl_clash/xboard/services/xb_update_probe.dart';
 import 'package:fl_clash/xboard/services/xb_update_region.dart';
 import 'package:fl_clash/xboard/widgets/xb_update_dialog.dart';
@@ -96,6 +97,33 @@ void main() {
     await tester.pump();
   }
 
+  for (final (result, message) in [
+    (DownloadResult.httpError, '下载服务器返回错误'),
+    (DownloadResult.invalidResponse, '安装包响应异常'),
+    (DownloadResult.mixedSourceError, '多条下载线路出现不同错误'),
+    (DownloadResult.unexpectedError, '处理更新包时出现异常'),
+    (DownloadResult.storageError, '无法保存安装包'),
+    (DownloadResult.installerDenied, '系统拒绝启动安装程序'),
+    (DownloadResult.installerInUse, '安装包正被占用'),
+    (DownloadResult.installerMissing, '找不到安装包'),
+    (DownloadResult.installerCancelled, '已取消安装'),
+  ]) {
+    testWidgets('$result retains retry and browser fallback', (tester) async {
+      tester.view.physicalSize = const Size(320, 540);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await pump(tester, _Probe(), inApp: true,
+        download: ({required urls, required onProgress, cancelToken, requestLinuxExit}) async => result);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(message), findsOneWidget);
+      final scope = ProviderScope.containerOf(tester.element(find.byType(AlertDialog)), listen: false);
+      expect(scope.read(updateDiagnosticProvider), result);
+      expect(find.text('重试'), findsOneWidget);
+      expect(find.text('浏览器下载'), findsOneWidget);
+      expect(launcher.urls, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  }
   for (final width in [280.0, 360.0, 1100.0]) {
     testWidgets('update dialog bounds stay stable through selection and 17% at $width', (tester) async {
       tester.view.physicalSize = Size(width, 720);
@@ -181,7 +209,7 @@ void main() {
     final release = Completer<bool>(); launcher.answer = (_) => release.future;
     await pump(tester, _Probe()); await tester.pump();
     expect(launcher.urls.length, 1);
-    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '正在打开…')).onPressed, isNull);
+    expect(tester.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '正在打开…')).onPressed, isNull);
     expect(tester.widget<FilledButton>(find.ancestor(of: find.text('换下一条'), matching: find.byType(FilledButton))).onPressed, isNull);
     release.complete(true); await tester.pumpAndSettle();
     expect(launcher.urls.length, 1);

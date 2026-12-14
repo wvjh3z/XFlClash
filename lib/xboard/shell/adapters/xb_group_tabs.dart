@@ -893,9 +893,17 @@ class _DesktopGroupMenuState extends State<_DesktopGroupMenu> {
               dense: true,
               selected: selected,
               enabled: enabled,
-              selectedColor: colors.brightness == Brightness.dark
-                  ? colors.onSurface
-                  : null,
+              selectedColor: colors.primary,
+              shape: material.RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(11),
+                side: selected
+                    ? material.BorderSide(color: colors.primary.withValues(alpha: .21))
+                    : material.BorderSide.none,
+              ),
+              titleTextStyle: TextStyle(
+                fontSize: 14,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              ),
               selectedTileColor: colors.primary.withValues(alpha: .07),
               title: Row(children: [
                 Flexible(child: prism.EmojiText(name, maxLines: 1, overflow: TextOverflow.ellipsis)),

@@ -31,7 +31,9 @@ import 'package:flutter/foundation.dart'
 import 'package:sentry_flutter/sentry_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/update_source_failures.dart';
 import 'core_startup_report_budget.dart';
+import 'sdk_warning_budget.dart';
 import 'sentry_native_storage.dart';
 import 'sentry_process_tags.dart';
 import 'windows_startup_sample.dart';
@@ -64,7 +66,7 @@ abstract interface class SentryBootstrapRuntime {
     String? message,
     SentryLevel? level,
   });
-  Future<void> captureMessage(String message, SentryLevel level);
+  Future<void> captureMessage(String message, SentryLevel level, {int skipped = 0});
 }
 
 /// Saved preference is durable, but this process cannot confirm that every
@@ -86,6 +88,14 @@ abstract interface class SentryBootstrapRuntimePolicy {
 abstract interface class SentryCoreStartupRuntime {
   Future<void> captureCoreStartup(SentryEvent event);
 }
+
+/// Only the event ending a suppression window carries this context.
+ScopeCallback? sdkWarningScope(int skipped) => skipped == 0
+    ? null
+    : (scope) => scope.setContexts('sdk_warning_budget', {
+        'suppressed_count': skipped,
+        'window_seconds': SdkWarningBudget.window.inSeconds,
+      });
 
 class _SdkRuntime
     implements
@@ -144,11 +154,13 @@ class _SdkRuntime
     SentryLevel? level,
   }) async {
     await Sentry.captureEvent(
-      SentryEvent(
-        throwable: error,
-        message: message == null ? null : SentryMessage(message),
-        level: level,
-      ),
+      error is UpdateSourceFailures
+          ? SentryBootstrap.updateSourcesEvent(error)
+          : SentryEvent(
+              throwable: error,
+              message: message == null ? null : SentryMessage(message),
+              level: level,
+            ),
       stackTrace: stackTrace,
       withScope: where == null
           ? null
@@ -157,8 +169,12 @@ class _SdkRuntime
   }
 
   @override
-  Future<void> captureMessage(String message, SentryLevel level) async {
-    await Sentry.captureMessage(message, level: level);
+  Future<void> captureMessage(String message, SentryLevel level, {int skipped = 0}) async {
+    await Sentry.captureMessage(
+      message,
+      level: level,
+      withScope: sdkWarningScope(skipped),
+    );
   }
 
   @override
@@ -216,6 +232,8 @@ class SentryBootstrap {
   SentryBootstrap._();
 
   static bool _enabled = false;
+  static final _clock = Stopwatch()..start();
+  static SdkWarningBudget _sdkWarnings = SdkWarningBudget(() => _clock.elapsed);
   static bool _initialized = false;
   static bool _restartRequired = false;
   static bool _userOptedOut = false;
@@ -422,6 +440,7 @@ class SentryBootstrap {
 
   static Future<void> _stop() async {
     _enabled = false;
+    _sdkWarnings.clear();
     _sample?.cancel();
     _sample = null;
     desktopCoreStartupObserver = null;
@@ -576,7 +595,9 @@ class SentryBootstrap {
           executableType = CoreExecutableObservation.unavailable;
         }
         if (!_enabled || !identical(configuration, _configuration) ||
-            desktopCoreStartupObserver != _recordDesktopCoreStartup) return;
+            desktopCoreStartupObserver != _recordDesktopCoreStartup) {
+          return;
+        }
       }
       await runtime.captureCoreStartup(
         desktopCoreStartupEvent(
@@ -590,6 +611,14 @@ class SentryBootstrap {
       );
     });
   }
+
+  @visibleForTesting
+  static SentryEvent updateSourcesEvent(UpdateSourceFailures failure) => SentryEvent(
+    throwable: failure,
+    level: SentryLevel.error,
+    contexts: Contexts()..['update_sources'] = failure.context,
+    fingerprint: ['self-update download', failure.category.name],
+  );
 
   @visibleForTesting
   static SentryEvent desktopCoreStartupEvent(
@@ -654,8 +683,10 @@ class SentryBootstrap {
   }
 
   /// 登录态 tag（DD-23 auth.state）。值取 `AuthState.name`（unauthenticated/authenticating/authenticated）。
-  static void tagAuthState(String state) =>
-      setTag(SentryTagKeys.authState, state);
+  static void tagAuthState(String state) {
+    if (_tags[SentryTagKeys.authState] != state) _sdkWarnings.clear();
+    setTag(SentryTagKeys.authState, state);
+  }
 
   /// 连通性 tag（DD-23 connectivity.online）。W5.4 connectivity provider 接入后由其调用。
   static void tagConnectivity({required bool online}) =>
@@ -667,8 +698,7 @@ class SentryBootstrap {
 
   /// SDK 日志桥接（String 翻译，避免 import SDK LogLevel，第 4 轮 Property 2）。
   /// 已分类的业务拒绝通过 [recordBusinessRejection] 保留上下文。
-  /// warning/error/fatal → Sentry events. Only the fixed recovery notice
-  /// is kept as an info breadcrumb.
+  /// Budget only repeated, allowlisted warning messages. Recovery stays an info breadcrumb.
   static void captureFromSdk(
     String levelStr,
     String message, {
@@ -711,7 +741,11 @@ class SentryBootstrap {
         ),
       );
     } else {
-      _bestEffort(() => _runtime.captureMessage(message, level));
+      final skipped = level == SentryLevel.warning && stackTrace == null
+          ? _sdkWarnings.admit(message)
+          : 0;
+      if (skipped == null) return;
+      _bestEffort(() => _runtime.captureMessage(message, level, skipped: skipped));
     }
   }
 
@@ -789,13 +823,15 @@ class SentryBootstrap {
   }
 
   @visibleForTesting
-  static void setRuntimeForTest(SentryBootstrapRuntime runtime) {
+  static void setRuntimeForTest(SentryBootstrapRuntime runtime, {Duration Function()? warningClock}) {
     assert(!_initialized);
     _runtime = runtime;
+    _sdkWarnings = SdkWarningBudget(warningClock ?? () => _clock.elapsed);
   }
 
   /// 测试重置。
   static void resetForTest() {
+    _sdkWarnings = SdkWarningBudget(() => _clock.elapsed);
     _sample?.cancel();
     _sample = null;
     _consideredLaunch = false;

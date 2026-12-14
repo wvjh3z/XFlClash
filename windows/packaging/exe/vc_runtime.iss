@@ -6,6 +6,8 @@
 #if Exec(XbPowerShell, "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File """ + XbRuntimeTools + "prepare_vc_runtime.ps1"" -Root """ + XbRoot + "."" -Bundle """ + (AddBackslash(SourcePath) + XbBundle) + """", XbRoot, 1, 0) != 0
   #error "VC runtime preparation failed; do not publish an installer without verified prerequisites"
 #endif
+#define XbVcPolicy XbRoot + "build\windows-prerequisites\vc_runtime_policy.iss"
+#include XbVcPolicy
 
 [Files]
 ; Place prerequisites before the solid-compressed app files. Temporary extraction
@@ -453,6 +455,84 @@ begin
   end;
 end;
 
+// Microsoft writes e.g. v14.52.37029.00. Validate all four decimal fields,
+// then compare packed numbers; formatting back to text loses leading zeroes.
+function XbVcParseVersion(Value: String; var PackedValue: Int64): Boolean;
+var
+  I, Dots, Digits, Part: Integer;
+begin
+  Result := False;
+  if Lowercase(Copy(Value, 1, 1)) = 'v' then Delete(Value, 1, 1);
+  Dots := 0;
+  Digits := 0;
+  Part := 0;
+  for I := 1 to Length(Value) do begin
+    if Value[I] = '.' then begin
+      if (Digits = 0) or (Dots = 3) then exit;
+      Dots := Dots + 1;
+      Digits := 0;
+      Part := 0;
+    end else begin
+      if (Value[I] < '0') or (Value[I] > '9') then exit;
+      Part := Part * 10 + Ord(Value[I]) - Ord('0');
+      if Part > 65535 then exit;
+      Digits := Digits + 1;
+    end;
+  end;
+  if (Dots <> 3) or (Digits = 0) then exit;
+  Result := StrToVersion(Value, PackedValue);
+end;
+
+function XbVcRegistryReady(RootKey: Integer; Key: String; Minimum: Int64): Boolean;
+var
+  Installed: Cardinal;
+  Value: String;
+  Registered: Int64;
+begin
+  Result := False;
+  if not RegQueryDWordValue(RootKey, Key, 'Installed', Installed) then exit;
+  if Installed <> 1 then exit;
+  if not RegQueryStringValue(RootKey, Key, 'Version', Value) then exit;
+  if not XbVcParseVersion(Value, Registered) then exit;
+  Result := ComparePackedVersion(Registered, Minimum) >= 0;
+end;
+
+function XbVcDllReady(Name: String; Minimum: Int64): Boolean;
+var
+  FileVersion: Int64;
+begin
+  Result := False;
+  // In 64-bit install mode GetPackedVersion uses the native system directory.
+  if not GetPackedVersion(ExpandConstant('{sys}\') + Name, FileVersion) then exit;
+  Result := ComparePackedVersion(FileVersion, Minimum) >= 0;
+end;
+
+function XbVcNativeReady: Boolean;
+var
+  Arch, Key: String;
+  Minimum: Int64;
+begin
+  Result := False;
+  try
+    if not Is64BitInstallMode then exit;
+    Arch := '{#XbVcArch}';
+    // An emulated x64 process on ARM64 must not certify the wrong System32.
+    if not (((Arch = 'x64') and IsX64OS) or ((Arch = 'arm64') and IsArm64)) then exit;
+    if not XbVcParseVersion('{#XbVcMinimum}', Minimum) then exit;
+    Key := 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\' + Arch;
+    if not XbVcRegistryReady(HKLM64, Key, Minimum) then
+      if not XbVcRegistryReady(HKLM32, Key, Minimum) then exit;
+    if not XbVcDllReady('msvcp140.dll', Minimum) then exit;
+    if not XbVcDllReady('vcruntime140.dll', Minimum) then exit;
+    if not XbVcDllReady('vcruntime140_1.dll', Minimum) then exit;
+    Log('VC runtime native check passed: ' + Arch + ', minimum={#XbVcMinimum}');
+    Result := True;
+  except
+    Log('VC runtime native check inconclusive: ' + GetExceptionMessage);
+    Result := False;
+  end;
+end;
+
 // NeedRestart runs after files and icons. Inno skips it when another action
 // already requested a reboot; ssPostInstall then calls this same one-shot gate.
 procedure XbFinishVCRuntime;
@@ -462,6 +542,12 @@ var
 begin
   if XbVcChecked then exit;
   XbVcChecked := True;
+  XbVcStopCode := 4009;
+  if XbVcNativeReady then begin
+    XbVcStopCode := 0;
+    exit;
+  end;
+  Log('VC runtime: using full prerequisite checker');
   repeat
     // Fail closed even if creating the progress page or formatting diagnostics raises.
     XbVcStopCode := 4009;

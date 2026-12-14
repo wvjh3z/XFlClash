@@ -22,9 +22,12 @@ import 'dart:ui' show AppLifecycleState;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../models/update_source_failures.dart';
+import '../util/unix_update_abi.dart';
 import 'sentry_bootstrap.dart';
 import 'xb_appimage_install.dart';
 import 'xb_update_lease.dart';
+import 'xb_update_package.dart';
 import 'xb_update_source_download.dart';
 import '../storage/brand_paths.dart';
 import 'xboard_release_dio.dart';
@@ -33,7 +36,20 @@ import 'xboard_release_dio.dart';
 typedef DownloadProgress = void Function(int received, int total);
 
 /// 下载结果。
-enum DownloadResult { success, networkError, installFailed, busy }
+enum DownloadResult {
+  success, networkError, httpError, invalidResponse, mixedSourceError, unexpectedError,
+  storageError, installFailed, busy,
+  installerDenied, installerInUse, installerMissing, installerCancelled,
+}
+
+@visibleForTesting
+DownloadResult windowsInstallerFailure(Object error) => switch (error) {
+  ProcessException(errorCode: 5 || 740) => DownloadResult.installerDenied,
+  ProcessException(errorCode: 32 || 33) => DownloadResult.installerInUse,
+  ProcessException(errorCode: 2 || 3) => DownloadResult.installerMissing,
+  ProcessException(errorCode: 1223) => DownloadResult.installerCancelled,
+  _ => DownloadResult.installFailed,
+};
 
 class XbApkDownloader {
   XbApkDownloader._();
@@ -75,6 +91,14 @@ class XbApkDownloader {
           );
         },
       );
+    } on FileSystemException catch (error, stack) {
+      if (cancelToken?.isCancelled == true) return DownloadResult.networkError;
+      SentryBootstrap.captureException(
+        error,
+        stackTrace: stack,
+        where: 'self-update storage',
+      );
+      return DownloadResult.storageError;
     } catch (error, stack) {
       SentryBootstrap.captureException(
         error,
@@ -110,6 +134,9 @@ class XbApkDownloader {
     // Never delete an executable an earlier installer may still be reading.
     final taskDirectory = await updateDir.createTemp('task-');
     final filePath = '${taskDirectory.path}/${_updateFileName()}';
+    final target = Platform.isAndroid ? UpdatePackage.apk
+        : Platform.isWindows ? UpdatePackage.windowsSetup
+        : await unixUpdateAbi() == 'arm64' ? UpdatePackage.appImageArm64 : UpdatePackage.appImageX64;
     var handedOff = false;
     try {
       // 与 Bootstrap/加密订阅共用工厂，继承全局代理路由与证书/UA 策略。
@@ -118,6 +145,9 @@ class XbApkDownloader {
         ..options.receiveTimeout = const Duration(minutes: 5);
 
       bool downloaded = false;
+      var network = 0;
+      var invalidResponse = 0;
+      final statuses = <int, int>{};
       try {
         bool foreground() {
           final state = SchedulerBinding.instance.lifecycleState;
@@ -132,27 +162,58 @@ class XbApkDownloader {
               dio, url, File(filePath), onProgress: onProgress,
               canRecover: foreground, cancelToken: cancelToken,
             );
-            downloaded = true;
-            break;
-          } on DioException catch (e) {
-            debugPrint('[XbApkDownloader] source failed: $url → ${e.message}');
-            if (CancelToken.isCancel(e)) return DownloadResult.networkError;
-            final partial = File(filePath);
-            if (partial.existsSync()) partial.deleteSync();
-            continue;
+            if (await matchesUpdatePackage(File(filePath), target)) {
+              downloaded = true;
+              break;
+            }
+            invalidResponse++;
+          } on DioException catch (e, stack) {
+            if (CancelToken.isCancel(e) || cancelToken?.isCancelled == true) {
+              return DownloadResult.networkError;
+            }
+            // Dio wraps local stream write failures. Switching mirrors cannot
+            // repair a full disk or missing filesystem permissions.
+            if (e.error case final FileSystemException failure) {
+              Error.throwWithStackTrace(failure, stack);
+            }
+            final status = e.response?.statusCode;
+            if (status != null && (status < 200 || status >= 300)) {
+              statuses[status] = (statuses[status] ?? 0) + 1;
+            } else if (e.error is FormatException || e.type == DioExceptionType.badResponse) {
+              invalidResponse++;
+            } else if (isUpdateTransportFailure(e)) {
+              network++;
+            } else {
+              // Dio can wrap errors from its stream callbacks without
+              // forwarding the original throw site to DioException.
+              final cause = e.error ?? e;
+              SentryBootstrap.captureException(
+                cause,
+                stackTrace: cause is Error ? cause.stackTrace ?? e.stackTrace : e.stackTrace,
+                where: 'self-update unexpected',
+              );
+              return DownloadResult.unexpectedError;
+            }
           }
+          final partial = File(filePath);
+          if (partial.existsSync()) partial.deleteSync();
         }
       } finally {
         dio.close(force: true);
       }
 
       if (!downloaded) {
-        // #2 监测：所有下载源都失败（每次更新仅报一次，非每源；Sentry 去重）→ 自更新档2 不可用。
-        SentryBootstrap.captureException(
-          'self-update download failed: all ${urls.length} source(s) unreachable',
-          where: 'self-update download',
+        if (cancelToken?.isCancelled == true) return DownloadResult.networkError;
+        final failure = UpdateSourceFailures(
+          network: network, invalidResponse: invalidResponse, statuses: statuses,
         );
-        return DownloadResult.networkError;
+        SentryBootstrap.captureException(failure, where: 'self-update download');
+        return switch (failure.category) {
+          UpdateFailureKind.http => DownloadResult.httpError,
+          UpdateFailureKind.invalidResponse => DownloadResult.invalidResponse,
+          UpdateFailureKind.network => DownloadResult.networkError,
+          UpdateFailureKind.mixed => DownloadResult.mixedSourceError,
+        };
       }
 
       if (cancelToken?.isCancelled ?? false) return DownloadResult.networkError;
@@ -215,13 +276,15 @@ class XbApkDownloader {
       started(process);
       return DownloadResult.success;
     } catch (e, s) {
+      final result = windowsInstallerFailure(e);
+      if (result == DownloadResult.installerCancelled) return result;
       debugPrint('[XbApkDownloader] windows installer launch failed: $e');
       SentryBootstrap.captureException(
         e,
         stackTrace: s,
         where: 'self-update install (windows)',
       );
-      return DownloadResult.installFailed;
+      return result;
     }
   }
 

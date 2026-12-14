@@ -20,6 +20,7 @@ import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/util/error_text.dart';
 import 'package:fl_clash/xboard/widgets/xb_submit_guard.dart';
 
+import 'auth_network_hint.dart';
 import 'forgot_pwd_sheet.dart';
 import 'register_sheet.dart';
 import '../../widgets/xb_ui_kit.dart' show XbGradientAction;
@@ -48,8 +49,8 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
   bool _obscure = true;
   String? _banner;
   bool _canRecheck = false;
-  bool _checking = false;
-  bool _checkSucceeded = false;
+  AuthProbeState _probe = AuthProbeState.error;
+  bool get _checking => _probe == AuthProbeState.checking;
   int _checkGeneration = 0;
 
   @override
@@ -61,10 +62,9 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
 
   void _invalidateCheck() {
     _checkGeneration++;
-    if (mounted && (_checking || _checkSucceeded)) {
+    if (mounted && _canRecheck) {
       setState(() {
-        _checking = false;
-        _checkSucceeded = false;
+        _probe = AuthProbeState.error;
         _banner = '账号或连接状态已变化，请重新检测线路。';
       });
     }
@@ -99,22 +99,27 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
         identical(ref.read(xboardServiceProvider), service) &&
         identical(ref.read(injectedRaceControllerProvider), race);
     setState(() {
-      _checking = true;
-      _checkSucceeded = false;
-      _banner = '正在检测可用线路，请稍候…';
+      _probe = AuthProbeState.checking;
+      _banner = null;
     });
-    final found = race == null
-        ? false
-        : await race.recheckApi(current: current);
-    if (!current()) return;
+    bool? found;
+    try {
+      found = race == null ? false : await race.recheckApi(current: current);
+    } catch (_) {
+      found = false;
+    }
+    if (!mounted || generation != _checkGeneration) return;
+    if (!current()) {
+      _invalidateCheck();
+      return;
+    }
     setState(() {
-      _checking = false;
-      _checkSucceeded = found == true;
-      _banner = found == true
-          ? '线路已更新，请重新登录。'
-          : found == null
-          ? '连接状态已变化，请重新检测线路。'
-          : '暂未找到可用线路，请稍后重试或向客服反馈。';
+      _probe = switch (found) {
+        true => AuthProbeState.ready,
+        false => AuthProbeState.failed,
+        null => AuthProbeState.error,
+      };
+      _banner = found == null ? '连接状态已变化，请重新检测线路。' : null;
     });
   }
 
@@ -130,13 +135,16 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
 
   Future<void> _submit() async {
     if (_checking || submitting || !ref.read(bootstrapReadyProvider)) return;
+    _checkGeneration++;
+    _probe = AuthProbeState.error;
     if (ref.read(interfaceUnavailableProvider)) {
-      setState(() { _canRecheck = true; _banner = '未检测到网络连接，请连接网络后重新登录。'; });
+      setState(() {
+        _canRecheck = true;
+        _banner = '未检测到网络连接，请连接网络后重新登录。';
+      });
       return;
     }
-    _checkGeneration++;
     _canRecheck = false;
-    _checkSucceeded = false;
     final email = _emailCtrl.text.trim();
     final pw = _pwCtrl.text;
     if (email.isEmpty || pw.isEmpty) {
@@ -156,24 +164,36 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
       if (!auth.isAuthenticationCurrent(attempt)) return;
       final service = ref.read(xboardServiceProvider);
       final scoped = service is XboardAuthenticationRequestControl
-          ? service as XboardAuthenticationRequestControl : null;
+          ? service as XboardAuthenticationRequestControl
+          : null;
       final request = scoped != null
-          ? scoped.loginForRequest(email, pw,
+          ? scoped.loginForRequest(
+              email,
+              pw,
               isActive: () => auth.isAuthenticationCurrent(attempt),
-              establish: (token) => auth.completeAuthentication(token: token, attempt: attempt))
+              establish: (token) =>
+                  auth.completeAuthentication(token: token, attempt: attempt),
+            )
           : service.login(email, pw);
-      final result = await request.timeout(const Duration(seconds: 15),
-          onTimeout: () => const XbFailure<String>(XbNetwork(XbNetworkKind.timeout, '登录请求超时')));
+      final result = await request.timeout(
+        const Duration(seconds: 15),
+        onTimeout: () =>
+            const XbFailure<String>(XbNetwork(XbNetworkKind.timeout, '登录请求超时')),
+      );
       // The service may already have saved a new SDK revision. Complete the
       // owned attempt even if this sheet was closed while login was in flight.
       switch (result) {
         case XbSuccess(:final data):
-          final established = scoped != null ? true : await auth.completeAuthentication(
-            token: data,
-            attempt: attempt,
-          );
+          final established = scoped != null
+              ? true
+              : await auth.completeAuthentication(
+                  token: data,
+                  attempt: attempt,
+                );
           if (established) {
-            if (mounted && route?.isCurrent == true && route?.isActive == true) {
+            if (mounted &&
+                route?.isCurrent == true &&
+                route?.isActive == true) {
               route?.navigator?.pop();
             }
           } else {
@@ -192,7 +212,7 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
             _canRecheck =
                 error is XbNetwork || error is XbServer || error is XbSecurity;
             _banner = _canRecheck
-                ? '暂时无法连接登录服务，可重新检测线路。'
+                ? null
                 : resolveErrorText(error, fallback: '登录失败，请重试');
           });
       }
@@ -204,8 +224,14 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
     // R5.2 gate：bootstrap 未就绪 → 登录禁用。
     final ready = ref.watch(bootstrapReadyProvider);
     ref.listen(networkRecoveryProvider, (_, _) {
-      if (_canRecheck && !_checking && !submitting && ModalRoute.isCurrentOf(context) != false) {
-        setState(() { _checkSucceeded = true; _banner = '网络已恢复，请重新登录。'; });
+      if (_canRecheck &&
+          !_checking &&
+          !submitting &&
+          ModalRoute.isCurrentOf(context) != false) {
+        setState(() {
+          _probe = AuthProbeState.error;
+          _banner = '网络已恢复，请重新登录。';
+        });
       }
     });
     ref.listen(authStateProvider, (_, _) => _invalidateCheck());
@@ -218,47 +244,33 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
       title: '登录 ${XboardConfig.current.appName}',
       subtitle: '登录后同步你的专属节点',
       banner: _canRecheck ? null : _banner,
-      footer: XbAuthLinks(prompt: '还没有账号？', links: [
-        ('立即注册', submitting ? null : () => switchXbAuthSheet(context, showRegisterSheet)),
-        ('忘记密码？', submitting ? null : () => switchXbAuthSheet(context, showForgotPwdSheet)),
-      ]),
-      children: [
-        if (ref.watch(interfaceUnavailableProvider)) const Text('未检测到网络连接，请检查网络设置。'),
-        if (_canRecheck && _banner != null) ...[
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color:
-                  (_checkSucceeded
-                          ? Colors.green
-                          : Theme.of(context).colorScheme.error)
-                      .withValues(alpha: 0.10),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              children: [
-                if (!_checking) ...[
-                  Icon(
-                    _checkSucceeded
-                        ? Icons.check_circle_outline
-                        : Icons.info_outline,
-                    size: 18,
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                Expanded(child: Text(_banner!)),
-                const SizedBox(width: 8),
-                TextButton(
-                  onPressed: (!ready || _checking || submitting)
-                      ? null
-                      : _recheck,
-                  child: Text(_checking ? '检测中…' : '重新检测'),
-                ),
-              ],
-            ),
+      footer: XbAuthLinks(
+        prompt: '还没有账号？',
+        links: [
+          (
+            '立即注册',
+            submitting
+                ? null
+                : () => switchXbAuthSheet(context, showRegisterSheet),
           ),
-          const SizedBox(height: 12),
+          (
+            '忘记密码？',
+            submitting
+                ? null
+                : () => switchXbAuthSheet(context, showForgotPwdSheet),
+          ),
         ],
+      ),
+      children: [
+        if (ref.watch(interfaceUnavailableProvider) && !_canRecheck)
+          const Text('未检测到网络连接，请检查网络设置。'),
+        if (_canRecheck)
+          AuthProbeFeedback(
+            state: _probe,
+            login: true,
+            detail: _banner,
+            onCheck: (!ready || submitting) ? null : _recheck,
+          ),
         TextField(
           controller: _emailCtrl,
           keyboardType: TextInputType.emailAddress,
@@ -285,7 +297,16 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
             height: 50,
             onPressed: (!ready || submitting || _checking) ? null : _submit,
             busyLabel: submitting ? '正在登录…' : null,
-            child: Text(ready ? '登录' : '准备中…'),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(ready ? '登录' : '准备中…'),
+                if (_probe == AuthProbeState.ready) ...[
+                  const SizedBox(width: 6),
+                  const Icon(Icons.arrow_forward, size: 18),
+                ],
+              ],
+            ),
           ),
         ),
       ],

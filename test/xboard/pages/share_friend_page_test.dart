@@ -83,7 +83,8 @@ void main() {
       child: const MaterialApp(home: ShareFriendPage()),
     ));
     await tester.pumpAndSettle();
-    final title = find.text('暂无分享地址');
+    final title = find.text('暂时没有分享地址');
+    expect(find.text('返回我的'), findsOneWidget);
     expect(tester.getCenter(title).dy, lessThan(844 / 3));
     expect(find.text('主要地址'), findsNothing);
     await tester.drag(find.byType(ListView), const Offset(0, 420));

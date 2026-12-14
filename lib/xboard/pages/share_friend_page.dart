@@ -15,12 +15,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/xb_invite.dart';
+import '../providers/invite_provider.dart' show commissionReadOwnerProvider;
 import '../providers/share_link_provider.dart';
 import 'commission_read_view.dart';
 import '../widgets/xb_components.dart';
 import '../widgets/xb_share_links.dart';
 import '../widgets/xb_theme.dart' show XbTokens;
-import '../widgets/xb_ui_kit.dart' show XbBrandScaffold, XbIconBadge;
+import '../widgets/xb_ui_kit.dart' show XbBrandScaffold, XbIconBadge, XbSecondaryAction;
 
 class ShareFriendPage extends ConsumerWidget {
   const ShareFriendPage({super.key});
@@ -44,7 +45,21 @@ class _ShareBody extends ConsumerWidget {
       return const Center(child: Text('分享服务准备中…'));
     }
     return CommissionReadView<XbShareLink>(
+      key: ValueKey(ref.watch(commissionReadOwnerProvider)),
       data: async, errorText: '加载分享地址失败', skeleton: XbSkeletonKind.list,
+      loadingWidget: ListView(
+        padding: const EdgeInsets.all(XbTokens.s4),
+        children: [
+          Text('分享客户端下载链接', textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleMedium),
+          const XbLoadingLabel('正在获取分享地址'),
+          for (final label in ['主要地址', '备用地址'])
+            ListTile(
+              leading: const Icon(Icons.link),
+              title: Text(label),
+              trailing: const SizedBox(width: 56, child: XbSkeletonBar()),
+            ),
+        ],
+      ),
       content: _content,
       reload: () async {
         ref.invalidate(shareLinkProvider);
@@ -56,13 +71,6 @@ class _ShareBody extends ConsumerWidget {
   Widget _content(BuildContext context, XbShareLink link) {
     // 未配置 / 后台关闭 → 空态（非错误，原型 empty 态）。
     if (!link.enabled) {
-      if (MediaQuery.sizeOf(context).width >= 600) {
-        return const XbEmptyState(
-          icon: Icons.link_off,
-          title: '暂无分享地址',
-          description: '管理员尚未配置分享落地页，请稍后再试。',
-        );
-      }
       final t = XbTokens.of(context);
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
@@ -80,20 +88,29 @@ class _ShareBody extends ConsumerWidget {
           ),
           const SizedBox(height: 16),
           Text(
-            '暂无分享地址',
+            '暂时没有分享地址',
             textAlign: TextAlign.center,
             style: TextStyle(color: t.on, fontSize: 15, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 8),
           Text(
-            '管理员尚未配置分享落地页，\n请稍后再试。',
+            '下载链接还未开放，请稍后再来查看。',
             textAlign: TextAlign.center,
             style: TextStyle(color: t.onv, fontSize: 12.5, height: 1.65),
           ),
+          const SizedBox(height: XbTokens.s5),
+          Center(child: XbSecondaryAction(
+            onPressed: () => Navigator.maybePop(context),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 20),
+              child: Text('返回我的'),
+            ),
+          )),
         ],
       );
     }
     return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
       children: [
         // 桌面宽窗下内容居中并收到手机级宽度：否则分享卡 / 说明文案会被拉到整屏宽，

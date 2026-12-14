@@ -1,9 +1,9 @@
 import 'dart:async';
-import 'package:fl_clash/xboard/config/xboard_config.dart';
 
 import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/widgets/widgets.dart';
+import 'package:fl_clash/xboard/config/desktop_shortcuts.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -47,19 +47,51 @@ Widget _page({
 }
 
 void main() {
-  testWidgets('brand desktop opens search by button but not by keyboard', (tester) async {
-    XboardConfig.bind(const XboardConfig(
-      subscribeUserAgent: 'test', devApiEndpoint: '', devSubscriptionEndpoint: '',
-      debug: false, kIsTest: true, formA: true,
-    ));
-    addTearDown(XboardConfig.resetForTest);
-    await tester.pumpWidget(TestApp(wrapInProviderScope: true, child: _page(onSearch: (_) {})));
+  testWidgets('brand desktop opens search by button but not by keyboard', (
+    tester,
+  ) async {
+    final searches = <String>[];
+    await tester.pumpWidget(
+      XbDesktopKeyboard(
+        child: TestApp(
+          wrapInProviderScope: true,
+          child: _page(onSearch: searches.add),
+        ),
+      ),
+    );
     await _sendFind(tester);
     expect(find.byType(TextField), findsNothing);
     await tester.tap(find.byTooltip('Search'));
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'needle');
+    await tester.pumpAndSettle();
+    expect(searches.last, 'needle');
   });
+
+  testWidgets('the find shortcut follows scope changes on a mounted page', (
+    tester,
+  ) async {
+    final app = TestApp(
+      wrapInProviderScope: true,
+      child: _page(onSearch: (_) {}),
+    );
+    Future<void> setEnabled(bool enabled) => tester.pumpWidget(
+      ScaffoldFindShortcutScope(enabled: enabled, child: app),
+    );
+
+    await setEnabled(true);
+    final page = tester.state(find.byType(Scaffold));
+    await setEnabled(false);
+    await _sendFind(tester);
+    expect(find.byType(TextField), findsNothing);
+
+    await setEnabled(true);
+    await _sendFind(tester);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(tester.state(find.byType(Scaffold)), same(page));
+  });
+
   testWidgets('the find shortcut opens search and refocuses the field', (
     tester,
   ) async {

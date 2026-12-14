@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter, lerpDouble;
 
-import 'package:fl_clash/xboard/config/desktop_shortcuts.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
@@ -36,6 +35,27 @@ class ScaffoldKeyword {
 
 typedef AppBarSearchStateBuilder =
     AppBarSearchState? Function(AppBarSearchState? state);
+
+/// Controls the scaffold's find shortcut without affecting search controls.
+class ScaffoldFindShortcutScope extends InheritedWidget {
+  const ScaffoldFindShortcutScope({
+    super.key,
+    required this.enabled,
+    required super.child,
+  });
+
+  final bool enabled;
+
+  static bool enabledOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<ScaffoldFindShortcutScope>()
+          ?.enabled ??
+      true;
+
+  @override
+  bool updateShouldNotify(ScaffoldFindShortcutScope oldWidget) =>
+      enabled != oldWidget.enabled;
+}
 
 class Scaffold extends StatefulWidget {
   final Widget body;
@@ -145,6 +165,7 @@ class ScaffoldState extends State<Scaffold>
   final _barKey = GlobalKey();
   var _searchFillsBar = true;
   var _searchDocked = false;
+  var _findShortcutRegistered = false;
   var _sorting = false;
 
   bool get _isSearch {
@@ -162,9 +183,22 @@ class ScaffoldState extends State<Scaffold>
         _searchCovered.value = _isSearch;
       }
     });
-    if (!xbDesktopShortcutsDisabled) {
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _setFindShortcutEnabled(ScaffoldFindShortcutScope.enabledOf(context));
+  }
+
+  void _setFindShortcutEnabled(bool enabled) {
+    if (_findShortcutRegistered == enabled) return;
+    if (enabled) {
       HardwareKeyboard.instance.addHandler(_handleSearchShortcut);
+    } else {
+      HardwareKeyboard.instance.removeHandler(_handleSearchShortcut);
     }
+    _findShortcutRegistered = enabled;
   }
 
   Future<void> _updateSearchState(AppBarSearchStateBuilder builder) async {
@@ -340,7 +374,7 @@ class ScaffoldState extends State<Scaffold>
 
   @override
   void dispose() {
-    HardwareKeyboard.instance.removeHandler(_handleSearchShortcut);
+    _setFindShortcutEnabled(false);
     _appBarState.dispose();
     _textController.dispose();
     _searchFocusNode.dispose();

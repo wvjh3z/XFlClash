@@ -3,7 +3,7 @@
 /// **为什么不用 SnackBar**：SnackBar 只能贴底，原型要求「屏幕中央浮现、约 3 秒淡出」。
 /// 用 [OverlayEntry] 自绘——居中(垂直略偏上，避开底栏视觉重心)，淡入淡出，到时自动移除。
 ///
-/// 用法：`XbCenterToast.show(context, '当前无可用线路…', icon: Icons.warning_rounded)`。
+/// 用法：`XbCenterToast.show(context, '当前无可用线路…')`，可另传提示图标。
 /// 同一时刻只保留一个（再次调用先移除上一个），避免叠层。
 library;
 

@@ -102,10 +102,8 @@ class _Service extends Mock implements XboardService {
 
 class _Subscription extends Mock implements XboardSubscriptionService {
   int calls = 0;
-  final forces = <bool>[];
   @override
-  Future<XbSyncOutcome> sync({bool force = false}) async {
-    forces.add(force);
+  Future<XbSyncOutcome> syncAfterPayment() async {
     ++calls;
     return XbSyncOutcome.ok;
   }
@@ -207,7 +205,7 @@ void _paymentTest(
     final harness = _Harness();
     try {
       await run(tester, harness);
-      expect(harness.subscription.forces, everyElement(isTrue));
+      verifyNever(() => harness.subscription.sync(force: true));
     } finally {
       await harness.close(tester);
     }
@@ -252,6 +250,11 @@ void main() {
       expect(text('套餐内容'), findsOneWidget);
       expect(text('标准套餐 · 季付'), findsOneWidget);
       expect(text('周期'), findsNothing);
+      expect(text(switch (status) {
+        XbOrderStatus.completed => '实付金额',
+        XbOrderStatus.cancelled => '原应付金额',
+        _ => '应付金额',
+      }), findsOneWidget);
     });
   }
   for (final cancel in [false, true]) {
@@ -262,14 +265,14 @@ void main() {
       h.service.onCheckout = () => checkoutGate.future;
       h.service.onCancel = () => cancelGate.future;
       await tap(t, cancel ? '取消订单' : '立即支付');
-      if (cancel) await tap(t, '确定取消');
+      if (cancel) await tap(t, '确认取消');
       final label = cancel ? '正在取消…' : '正在支付…';
       final button = cancel ? find.widgetWithText(OutlinedButton,label) : find.widgetWithText(FilledButton,label);
       expect(t.widget<ButtonStyleButton>(button).onPressed,isNull);
       expect(t.getCenter(text(label)).dx, closeTo(t.getCenter(button).dx, 1));
       expect(find.descendant(of:button,matching:find.byType(CircularProgressIndicator)),findsNothing);
       expect(text(cancel ? '立即支付' : '取消订单'),findsOneWidget);
-      expect(find.widgetWithText(OutlinedButton, '支付状态检查中'),findsNothing);
+      expect(find.widgetWithText(OutlinedButton, '正在查单'),findsNothing);
       if (cancel) {
         cancelGate.complete(const XbSuccess(false));
       } else {
@@ -324,7 +327,7 @@ void main() {
   _paymentTest('recovery does not load channels for a pending order that was cancelled remotely', (t,h) async {
     h.service.onMethods = () async => const XbFailure(XbNetwork(XbNetworkKind.timeout, 'fixture'));
     await h.mount(t);
-    expect(text('支付方式加载失败'), findsOneWidget);
+    expect(text('支付方式暂时无法加载'), findsOneWidget);
     h.service.onRead = (_) async => XbSuccess(order(XbOrderStatus.cancelled));
     h.container.read(networkRecoveryProvider.notifier).publish();
     await t.pumpAndSettle();
@@ -347,14 +350,14 @@ void main() {
         );
         await tap(t, '检查支付状态');
         expect(text('待支付'), findsOneWidget);
-        expect(text('检测失败'), findsOneWidget);
-        expect(text('检查支付状态'), findsOneWidget);
+        expect(text('暂时无法确认支付结果'), findsOneWidget);
+        expect(text('重新检测'), findsOneWidget);
         expect(h.subscription.calls, 0);
       },
     );
   }
 
-  _paymentTest('桌面终态应付金额含已记账手续费，不重复应用优惠', (t, h) async {
+  _paymentTest('桌面完成订单实付金额含已记账手续费，不重复应用优惠', (t, h) async {
     final detail = order(XbOrderStatus.completed).copyWith(
       discountAmountYuan: 5,
       handlingAmountYuan: 1.25,
@@ -367,7 +370,7 @@ void main() {
     expect(text('-¥5.00'), findsOneWidget);
     expect(text('支付手续费'), findsOneWidget);
     expect(text('¥41.25'), findsOneWidget);
-    expect(text('应付金额'), findsOneWidget);
+    expect(text('实付金额'), findsOneWidget);
     expect(h.service.checkouts, 0);
   });
 
@@ -463,7 +466,7 @@ void main() {
         h.service.onRead = (_) async => XbResult.success(detail);
         await h.mount(t);
         expect(text('订单金额'), findsOneWidget);
-        expect(text('应付金额'), findsOneWidget);
+        expect(text('实付金额'), findsOneWidget);
         expect(text('¥2.00'), findsNWidgets(2));
         expect(text('余额抵扣'), findsNothing);
         expect(text('订单优惠（已抵扣）'), findsNothing);
@@ -514,7 +517,7 @@ void main() {
         checkRow('订单优惠（已抵扣）', 10, minus: true);
         checkRow('余额抵扣', balance > 0 ? balance : null, minus: true);
         final fee = net > 0 ? (status == XbOrderStatus.pending ? 1.0 : 2.0) : 0.0;
-        checkRow('应付金额', net + fee);
+        checkRow(status == XbOrderStatus.completed ? '实付金额' : '应付金额', net + fee);
         expect(h.service.checkouts, 0);
       });
     }
@@ -630,7 +633,7 @@ void main() {
           expect(pay, findsNothing);
         } else {
           expect(t.widget<FilledButton>(pay).onPressed != null, result == 'pending');
-          if (result == 'failed') expect(text('检查支付状态'), findsOneWidget);
+          if (result == 'failed') expect(text('重新检测'), findsOneWidget);
         }
         expect(h.service.checkouts, 1);
         await t.pump(const Duration(seconds: 4));
@@ -671,30 +674,31 @@ void main() {
     },
   );
   _paymentTest(
-    'manual detection shows busy, leaves other actions enabled, and shares slow request',
+    'manual detection blocks duplicate actions and shares slow request',
     (t, h) async {
       await h.mount(t);
       final response = Completer<XbResult<OrderDetail?>>();
       h.service.onRead = (_) => response.future;
       await tap(t, '检查支付状态');
-      expect(text('支付状态检查中'), findsOneWidget);
-      final busyCheck = find.widgetWithText(OutlinedButton, '支付状态检查中');
+      expect(text('正在确认支付结果'), findsOneWidget);
+      final busyCheck = find.widgetWithText(OutlinedButton, '正在查单');
       expect(busyCheck, findsOneWidget);
       expect(find.descendant(of: busyCheck, matching: find.byType(CircularProgressIndicator)), findsNothing);
       expect(find.descendant(of: busyCheck, matching: find.byIcon(Icons.hourglass_empty_rounded)), findsOneWidget);
       expect(t.widget<OutlinedButton>(busyCheck).onPressed, isNull);
       for (final label in ['立即支付', '取消订单']) {
         final action = find.ancestor(of: text(label), matching: find.byWidgetPredicate((w) => w is ButtonStyleButton)).first;
-        expect(t.widget<ButtonStyleButton>(action).onPressed, isNotNull);
+        expect(t.widget<ButtonStyleButton>(action).onPressed, isNull);
       }
-      await tap(t, '支付状态检查中');
+      await tap(t, '正在查单');
       await t.pump(const Duration(seconds: 12));
       expect(h.service.reads, 2);
       response.complete(XbResult.success(order(XbOrderStatus.pending)));
       await t.pump();
       await t.pump(const Duration(milliseconds: 250));
       expect(text('订单仍待支付'), findsOneWidget);
-      expect(text('若已完成付款，请稍后再试。'), findsOneWidget);
+      await t.pump(const Duration(seconds: 6));
+      expect(text('如果已付款，请稍后检查支付状态，避免重复付款。'), findsOneWidget);
       expect(text('检查支付状态'), findsOneWidget);
       expect(h.subscription.calls, 0);
     },
@@ -713,8 +717,8 @@ void main() {
       h.service.onRead = (_) => response.future;
       await t.pump(const Duration(seconds: 5));
       expect(h.service.reads, 2);
-      expect(find.widgetWithText(OutlinedButton, '支付状态检查中'), findsOneWidget);
-      await tap(t, '支付状态检查中');
+      expect(find.widgetWithText(OutlinedButton, '正在查单'), findsOneWidget);
+      await tap(t, '正在查单');
       await t.pump(const Duration(seconds: 10));
       expect(h.service.reads, 2);
       response.complete(XbResult.success(order(XbOrderStatus.completed)));
@@ -739,16 +743,18 @@ void main() {
     h.service.onRead = (_) async =>
         XbResult.failure(const XbNetwork(XbNetworkKind.timeout, 'timeout'));
     await tap(t, '检查支付状态');
-    expect(text('检测失败'), findsOneWidget);
+    expect(text('暂时无法确认支付结果'), findsOneWidget);
     expect(text('待支付'), findsOneWidget);
-    expect(text('检查支付状态'), findsOneWidget);
+    expect(text('重新检测'), findsOneWidget);
     expect(t.widget<FilledButton>(find.widgetWithText(FilledButton, '立即支付')).onPressed, isNull);
     expect(t.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '取消订单')).onPressed, isNull);
     h.service.onRead = (_) async =>
         XbResult.success(order(XbOrderStatus.processing));
-    await tap(t, '检查支付状态');
+    await tap(t, '重新检测');
     expect(text('开通中'), findsNWidgets(2));
-    expect(text('付款已确认，正在开通服务，请勿重复支付。'), findsOneWidget);
+    expect(text('已确认收款，开通后将自动刷新套餐和线路。请勿重复支付。'), findsOneWidget);
+    expect(text('已付款'), findsOneWidget);
+    expect(text('已开通'), findsOneWidget);
     expect(text('立即支付'), findsNothing);
     expect(find.widgetWithText(OutlinedButton, '取消订单'), findsNothing);
     expect(text('检查支付状态'), findsOneWidget);
@@ -765,11 +771,15 @@ void main() {
     h.service.onRead = (_) async =>
         XbResult.failure(const XbServer(503, 'unavailable'));
     await tap(t, '检查支付状态');
-    expect(text('开通中'), findsOneWidget);
-    expect(text('检测失败'), findsOneWidget);
+    expect(text('开通中'), findsNWidgets(2));
+    expect(text('正在开通服务'), findsOneWidget);
+    expect(text('暂时无法查询开通进度，请检查网络后重试。'), findsOneWidget);
+    expect(text('暂时无法确认支付结果'), findsNothing);
+    expect(text('取消订单'), findsNothing);
     h.service.onRead = (_) async =>
         XbResult.success(order(XbOrderStatus.pending));
-    await tap(t, '检查支付状态');
+    await tap(t, '重新检测');
+    expect(text('暂时无法查询开通进度，请检查网络后重试。'), findsNothing);
     expect(text('开通中'), findsNWidgets(2));
     expect(text('待支付'), findsNothing);
     expect(text('立即支付'), findsNothing);
@@ -793,7 +803,27 @@ void main() {
     },
   );
 
-  _paymentTest('successful cancellation rejects its old polling response', (
+  for (final width in [390.0, 1200.0]) {
+    _paymentTest('取消确认显示所选渠道费用，保留订单不写入 ($width)', (t, h) async {
+      h.service.onMethods = () async => const XbSuccess([
+        PaymentMethodItem(id: 'free', name: '免费渠道'),
+        PaymentMethodItem(id: 'fee', name: '收费渠道', feePercent: 2, feeFixedYuan: .25),
+      ]);
+      await h.mount(t, size: Size(width, 900));
+      await t.tap(text('收费渠道'));
+      await t.pump();
+      await tap(t, '取消订单');
+      for (final label in ['标准套餐 · 季付', '支付手续费', '¥1.05', '应付金额', '¥41.05']) {
+        expect(find.descendant(of: find.byType(AlertDialog), matching: text(label)), findsOneWidget);
+      }
+      await tap(t, '保留订单');
+      expect(h.service.cancellations, 0);
+      expect(h.service.checkouts, 0);
+      expect(h.service.reads, 1);
+    });
+  }
+
+  _paymentTest('polling blocks cancellation until pending is verified', (
     t,
     h,
   ) async {
@@ -805,15 +835,17 @@ void main() {
         ? response.future
         : Future.value(XbResult.success(order(XbOrderStatus.cancelled)));
     await t.pump(const Duration(seconds: 5));
+    expect(t.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '取消订单')).onPressed, isNull);
+    expect(t.widget<FilledButton>(find.widgetWithText(FilledButton, '立即支付')).onPressed, isNull);
+    response.complete(XbResult.success(order(XbOrderStatus.pending)));
+    await t.pump();
     await tap(t, '取消订单');
     await t.pump(const Duration(milliseconds: 250));
-    await tap(t, '确定取消');
+    await tap(t, '确认取消');
     await t.pump(const Duration(milliseconds: 250));
     expect(text('已取消'), findsOneWidget);
     expect(h.service.cancellations, 1);
     expect(h.subscription.calls, 0);
-    response.complete(XbResult.success(order(XbOrderStatus.pending)));
-    await t.pump();
     await t.pump(const Duration(milliseconds: 350));
     expect(text('已取消'), findsOneWidget);
     expect(text('待支付'), findsNothing);
@@ -874,14 +906,14 @@ void main() {
           XbResult.failure(const XbServer(503, 'unavailable'));
       await h.mount(t);
       expect(text('标准套餐 · 季付'), findsOneWidget);
-      expect(text('支付方式加载失败'), findsOneWidget);
+      expect(text('支付方式暂时无法加载'), findsOneWidget);
       final pay = find.widgetWithText(FilledButton, '立即支付');
       expect(t.widget<FilledButton>(pay).onPressed, isNull);
       expect(h.service.checkouts, 0);
       h.service.onMethods = null;
-      await tap(t, '重新加载');
+      await tap(t, '重试');
       await t.pump(const Duration(milliseconds: 350));
-      expect(text('支付方式加载失败'), findsNothing);
+      expect(text('支付方式暂时无法加载'), findsNothing);
       expect(text('支付宝'), findsOneWidget);
       expect(t.widget<FilledButton>(pay).onPressed, isNotNull);
       expect(h.service.reads, 1);
@@ -894,13 +926,13 @@ void main() {
       await h.mount(t, size: const Size(1220, 850));
       final response = Completer<XbResult<List<PaymentMethodItem>>>();
       h.service.onMethods = () => response.future;
-      Focus.of(t.element(find.text('重新加载'))).requestFocus();
+      Focus.of(t.element(find.text('重试'))).requestFocus();
       await t.pump();
       await t.sendKeyEvent(LogicalKeyboardKey.enter);
       await t.pump();
       expect(h.service.methodsReads, 2);
       expect(text('正在加载支付方式…'), findsOneWidget);
-      expect(text('支付方式加载失败'), findsNothing);
+      expect(text('支付方式暂时无法加载'), findsNothing);
       final pay = find.widgetWithText(FilledButton, '立即支付');
       expect(t.widget<FilledButton>(pay).onPressed, isNull);
       expect(find.descendant(of: pay, matching: find.byType(CircularProgressIndicator)), findsNothing);
@@ -918,7 +950,7 @@ void main() {
     _paymentTest('mobile channel retry stays centered, legible and exclusive: $brightness', (t, h) async {
       h.service.onMethods = () async => XbResult.failure(const XbServer(503, 'offline'));
       await h.mount(t, size: const Size(390, 1200), brightness: brightness);
-      final retry = find.widgetWithText(FilledButton, '重新加载');
+      final retry = find.widgetWithText(OutlinedButton, '重试');
       final pay = find.widgetWithText(FilledButton, '立即支付');
       final cancel = find.widgetWithText(OutlinedButton, '取消订单');
       final check = find.widgetWithText(OutlinedButton, '检查支付状态');
@@ -927,17 +959,14 @@ void main() {
       expect(t.getSize(check).width, t.getSize(pay).width);
       final centerX = t.getCenter(pay).dx;
       expect(t.getCenter(retry).dx, closeTo(centerX, 1));
-      expect(t.getCenter(text('支付方式加载失败')).dx, closeTo(centerX, 1));
+      expect(t.getCenter(text('支付方式暂时无法加载')).dx, closeTo(centerX, 1));
 
       final response = Completer<XbResult<List<PaymentMethodItem>>>();
       h.service.onMethods = () => response.future;
-      await tap(t, '重新加载');
+      await tap(t, '重试');
       expect(t.getCenter(text('正在加载支付方式…')).dx, closeTo(centerX, 1));
-      final busyRetry = find.widgetWithText(FilledButton, '正在加载…');
-      expect(t.getCenter(text('正在加载…')).dx, closeTo(t.getCenter(busyRetry).dx, 1));
-      expect(t.widget<FilledButton>(busyRetry).onPressed, isNull);
-      expect(t.widget<Text>(find.text('正在加载…')).style?.color, Colors.white);
-      expect(find.descendant(of: busyRetry, matching: find.byType(CircularProgressIndicator)), findsNothing);
+      expect(t.widget<OutlinedButton>(retry).onPressed, isNull);
+      expect(find.descendant(of: retry, matching: find.byType(CircularProgressIndicator)), findsNothing);
       expect(text('正在支付…'), findsNothing);
       // Check the inherited text color and painted button background, rather
       // than assuming the theme's disabled defaults provide readable contrast.
@@ -974,12 +1003,12 @@ void main() {
     h.service.onMethods = () async => XbResult.failure(const XbServer(503, 'offline'));
     await h.mount(t);
     h.service.onMethods = () async => throw StateError('channel offline');
-    await tap(t, '重新加载');
-    expect(text('支付方式加载失败'), findsOneWidget);
+    await tap(t, '重试');
+    expect(text('支付方式暂时无法加载'), findsOneWidget);
     expect(text('正在加载支付方式…'), findsNothing);
     expect(text('标准套餐 · 季付'), findsOneWidget);
     h.service.onMethods = null;
-    await tap(t, '重新加载');
+    await tap(t, '重试');
     await t.pumpAndSettle();
     expect(text('支付宝'), findsOneWidget);
     expect(h.service.reads, 1);
@@ -1043,9 +1072,9 @@ void main() {
     await h.mount(t);
     h.service.onRead = (_) => throw StateError('fixture failure');
     await tap(t, '检查支付状态');
-    expect(find.widgetWithText(OutlinedButton, '支付状态检查中'), findsNothing);
-    expect(text('检查支付状态'), findsOneWidget);
-    expect(text('检测失败'), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, '正在查单'), findsNothing);
+    expect(text('重新检测'), findsOneWidget);
+    expect(text('暂时无法确认支付结果'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 
@@ -1059,12 +1088,12 @@ void main() {
       response.completeError(StateError('controlled asynchronous failure'));
       await t.pump();
       await t.pump(const Duration(milliseconds: 350));
-      expect(text('检查支付状态'), findsOneWidget);
+      expect(text('重新检测'), findsOneWidget);
       expect(t.takeException(), isNull);
       final previous = h.service.reads;
       h.service.onRead = (_) async =>
           XbResult.success(order(XbOrderStatus.pending));
-      await tap(t, '检查支付状态');
+      await tap(t, '重新检测');
       expect(h.service.reads, previous + 1);
       expect(t.widget<FilledButton>(find.widgetWithText(FilledButton, '立即支付')).onPressed, isNotNull);
       expect(t.takeException(), isNull);
@@ -1146,7 +1175,7 @@ void main() {
   });
 
   _paymentTest(
-    'background pauses polling and resume silently queries latest status',
+    'background pauses polling and resume updates the persistent status',
     (t, h) async {
       await h.mount(t);
       h.service.onCheckout = () async => const XbSuccess(CheckoutCanceled());
@@ -1157,7 +1186,7 @@ void main() {
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pump();
       expect(h.service.reads, 2);
-      expect(text('订单仍待支付'), findsNothing);
+      expect(text('订单仍待支付'), findsOneWidget);
       await t.pump(const Duration(seconds: 5));
       expect(h.service.reads, 3);
     },
@@ -1182,7 +1211,7 @@ void main() {
       h.service.onRead = (_) async =>
           XbResult.success(order(XbOrderStatus.processing));
       await h.mount(t, size: const Size(1200, 800));
-      expect(text('开通中'), findsOneWidget);
+      expect(text('开通中'), findsNWidgets(2));
       expect(
         t.getTopLeft(text('套餐内容')).dx,
         lessThan(t.getTopLeft(text('检查支付状态')).dx),
@@ -1209,7 +1238,7 @@ void main() {
           expect(check.left, greaterThan(information.right));
           expect(check.top, lessThan(information.top));
         }
-        expect(text('开通中'), findsOneWidget);
+        expect(text('开通中'), findsNWidgets(2));
         expect(t.takeException(), isNull);
       }
       expect(h.service.reads, 1);
@@ -1258,8 +1287,91 @@ void main() {
     },
   );
 
+  for (final redirect in [false, true]) {
+    _paymentTest('开通中不展示迟到的${redirect ? "收银台" : "付款码"}', (t, h) async {
+      const channel = MethodChannel('plugins.flutter.io/url_launcher');
+      final messenger = t.binding.defaultBinaryMessenger;
+      final attempts = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        attempts.add(call.method);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final gate = Completer<XbResult<CheckoutOutcomeUi>>();
+      await h.mount(t);
+      h.service.onCheckout = () => gate.future;
+      await tap(t, '立即支付');
+      h.service.onRead = (_) async => XbSuccess(order(XbOrderStatus.processing));
+      await t.pump(const Duration(seconds: 5));
+      await t.pump();
+      expect(text('正在开通服务'), findsOneWidget);
+      gate.complete(XbSuccess<CheckoutOutcomeUi>(redirect
+          ? const CheckoutRedirect('https://example.invalid/pay')
+          : const CheckoutQrCode('fixture-payment-qr')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(attempts, isEmpty);
+      expect(text('扫码支付'), findsNothing);
+      expect(text('正在开通服务'), findsOneWidget);
+      expect(h.service.checkouts, 1);
+    });
+  }
+
+  _paymentTest('探测外部收银台期间订单进入开通中，不再外跳', (t, h) async {
+    const channel = MethodChannel('plugins.flutter.io/url_launcher');
+    final messenger = t.binding.defaultBinaryMessenger;
+    final probe = Completer<bool>();
+    final attempts = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      attempts.add(call.method);
+      return call.method == 'canLaunch' ? probe.future : true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await h.mount(t);
+    h.service.onCheckout = () async => const XbSuccess(CheckoutRedirect('https://example.invalid/pay'));
+    await tap(t, '立即支付');
+    expect(attempts, ['canLaunch']);
+    h.service.onRead = (_) async => XbSuccess(order(XbOrderStatus.processing));
+    await t.pump(const Duration(seconds: 5));
+    await t.pump();
+    probe.complete(true);
+    await t.pump();
+    expect(text('正在开通服务'), findsOneWidget);
+    expect(attempts, ['canLaunch']);
+  });
+
+  _paymentTest('换号时仅移除本单付款码，不误关后开的弹窗', (t, h) async {
+    await h.mount(t);
+    h.service.onCheckout = () async => const XbSuccess(CheckoutQrCode('demo'));
+    await tap(t, '立即支付');
+    await t.pump(const Duration(milliseconds: 350));
+    final nav = Navigator.of(t.element(find.byType(QrCodeView)));
+    final cover = DialogRoute<void>(
+      context: t.element(find.byType(QrCodeView)),
+      builder: (_) => const AlertDialog(title: Text('另一弹窗')),
+    );
+    unawaited(nav.push(cover));
+    await t.pumpAndSettle();
+    h.auth.change(AuthState.unauthenticated);
+    await t.pump();
+    await t.pumpAndSettle();
+    expect(cover.isCurrent, isTrue);
+    expect(find.byType(QrCodeView, skipOffstage: false), findsNothing);
+    expect(h.service.reads, 1);
+    expect(h.service.checkouts, 1);
+    expect(h.subscription.calls, 0);
+  });
+
+  _paymentTest('窄屏手动查单后结果可见', (t, h) async {
+    await h.mount(t, size: const Size(320, 640), textScale: 2);
+    await tap(t, '检查支付状态');
+    await t.pump(const Duration(milliseconds: 400));
+    expect(text('订单仍待支付').hitTestable(), findsOneWidget);
+    expect(text('付款后返回此页，可检测订单状态。'), findsNothing);
+  });
+
   _paymentTest(
-    'QR close after polling completion does not trigger completion twice',
+    'QR is removed on polling completion without triggering completion twice',
     (t, h) async {
       await h.mount(t);
       h.service.onCheckout = () async =>
@@ -1276,8 +1388,9 @@ void main() {
           XbResult.success(order(XbOrderStatus.completed));
       await t.pump(const Duration(seconds: 5));
       expect(h.subscription.calls, 1);
-      await tap(t, '关闭');
       await t.pump(const Duration(milliseconds: 350));
+      expect(text('扫码支付'), findsNothing);
+      expect(find.byType(QrCodeView), findsNothing);
       expect(text('已完成'), findsOneWidget);
       expect(h.subscription.calls, 1);
     },

@@ -43,6 +43,7 @@ void main() {
     const profile = Profile(id: 1, label: 'fixture',
         autoUpdateDuration: Duration.zero, selectedMap: {'nested': 'A'});
     final container = ProviderContainer(overrides: [
+      coreStatusProvider.overrideWithBuild((_, _) => CoreStatus.connected),
       coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
       profilesProvider.overrideWith(() => TestProfiles([profile])),
       currentProfileIdProvider.overrideWithBuild((_, _) => 1),
@@ -75,7 +76,7 @@ void main() {
     expect(container.read(xbMeasuringNodesProvider), isEmpty);
   });
   for (final brand in ['brand_a', 'brand_b']) {
-    for (final scenario in ['old-null', 'old-positive', 'old-negative', 'fresh-control', 'leave-retry', 'leave-pool', 'single-null', 'single-positive', 'dispose-owner']) {
+    for (final scenario in ['old-null', 'old-positive', 'old-negative', 'fresh-control', 'leave-retry', 'leave-pool', 'single-null', 'single-positive', 'dispose-owner', 'offline', 'drop', 'rapid-reconnect']) {
       testWidgets('$brand production group $scenario', (tester) async {
         XboardConfig.bind(XboardConfig(subscribeUserAgent: 'gap-validation',
           devApiEndpoint: 'https://fixture.invalid', devSubscriptionEndpoint: 'https://fixture.invalid',
@@ -89,6 +90,12 @@ void main() {
           if (scenario.startsWith('leave-') && calls > (scenario == 'leave-pool' ? 10 : 1)) {
             return Delay(name: params.proxyName, url: params.testUrl, value: 120);
           }
+          if (scenario == 'drop' || scenario == 'rapid-reconnect') {
+            if (calls > 10) return Delay(name: params.proxyName, url: params.testUrl, value: 120);
+            final reply = Completer<Delay>();
+            pending.add((params: params, reply: reply));
+            return reply.future;
+          }
           if (scenario.startsWith('leave-') || scenario.startsWith('single-') || scenario == 'dispose-owner') {
             final reply = Completer<Delay>();
             pending.add((params: params, reply: reply));
@@ -100,7 +107,7 @@ void main() {
           throw TimeoutException('synthetic no response');
         });
         final group = Group(type: GroupType.Selector, name: 'fixture-group', testUrl: _url,
-          all: List.generate(scenario == 'leave-pool' ? 11 : 1, (i) => Proxy(name: 'node-$i', type: 'ss')));
+          all: List.generate(['leave-pool', 'drop', 'rapid-reconnect'].contains(scenario) ? 11 : 1, (i) => Proxy(name: 'node-$i', type: 'ss')));
         final container = ProviderContainer(overrides: [
           coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
           profilesProvider.overrideWith(() => TestProfiles([])),
@@ -110,6 +117,10 @@ void main() {
             currentGroupName: group.name, proxyCardType: ProxyCardType.standard)),
           realTestUrlProvider(_url).overrideWithValue(_url),
         ]);
+        container.listen(coreStatusProvider, (_, _) {});
+        if (scenario != 'offline') {
+          container.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+        }
         var ownerDisposed = false;
         final old = scenario == 'old-positive' || scenario == 'single-positive'
             ? 123 : scenario == 'old-negative' ? -1 : null;
@@ -140,6 +151,25 @@ void main() {
         final flight = operation
           .then<void>((_) {}, onError: (Object error, StackTrace stack) { failure = error; });
         await tester.pump();
+        if (scenario == 'offline' || scenario == 'drop' || scenario == 'rapid-reconnect') {
+          if (scenario != 'offline') {
+            expect(calls, 10);
+            container.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+            if (scenario == 'rapid-reconnect') {
+              container.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+            }
+            for (final item in pending) {
+              item.reply.complete(Delay(name: item.params.proxyName, url: _url, value: -1));
+            }
+          }
+          await flight;
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(failure, isNull);
+          expect(calls, scenario == 'offline' ? 0 : 10);
+          expect(container.read(xbMeasuringNodesProvider), isEmpty);
+          expect(container.read(delayProvider(proxyName: 'node-0', testUrl: _url)), isNull);
+          return;
+        }
         if (scenario.startsWith('single-')) {
           expect(calls, 1);
           expect(container.read(delayTestPhaseProvider(proxyName: 'node-0', testUrl: _url)), isNotNull);

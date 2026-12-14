@@ -29,10 +29,9 @@ import '../shell/widgets/xb_responsive.dart';
 import '../util/error_text.dart';
 import '../util/format.dart';
 import '../util/period_label.dart';
-import '../widgets/xb_feedback.dart' show xbConfirm, xbBrandColor, XbStateToast;
-import '../widgets/xb_center_toast.dart';
+import '../widgets/xb_feedback.dart' show xbBrandColor, XbStateToast;
 import '../widgets/xb_submit_guard.dart';
-import '../widgets/xb_theme.dart' show xbShowDialog, XbTokens;
+import '../widgets/xb_theme.dart' show xbDialogRoute, xbShowDialog, XbTokens;
 import '../widgets/xb_async_view.dart';
 import '../widgets/xb_ui_kit.dart';
 import '../widgets/xb_emoji_text.dart';
@@ -65,6 +64,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   String? _selectedMethodId;
   final _methodsFocus = FocusNode(skipTraversal: true);
   final _retryLabel = GlobalKey();
+  final _statusKey = GlobalKey();
   bool _methodsReloading = false;
   Future<void>? _channelRead;
   Future<void>? _initialRead;
@@ -87,7 +87,8 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   bool _checkFailed = false;
   bool _requiresNetworkCheck = false;
   bool _completionTriggered = false;
-  bool _qrVisible = false;
+  DialogRoute<void>? _qrRoute;
+  bool get _qrVisible => _qrRoute != null;
   bool _launchingPayment = false;
   bool _returnedDuringLaunch = false;
   bool _redirectNeedsCheck = false;
@@ -95,12 +96,13 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   bool _foreground = true;
   ProviderSubscription<AuthState>? _authSubscription;
   ProviderSubscription<XboardService>? _serviceSubscription;
-  VoidCallback? _dismissFeedback;
+  bool _hasChecked = false;
+  bool get _checkingStatus => _autoChecking || _checking || _checkingReturn;
 
   bool get _actionsBusy => submitting || _loading ||
       _methodsReloading || ref.read(isOfflineProvider);
   bool get _canMutate =>
-      !_actionsBusy && !_requiresNetworkCheck && !_redirectNeedsCheck && !_checkFailed &&
+      !_actionsBusy && !_checkingStatus && !_requiresNetworkCheck && !_redirectNeedsCheck && !_checkFailed &&
       _detail?.summary.status == XbOrderStatus.pending;
   bool get _canPay =>
       _canMutate &&
@@ -131,13 +133,13 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   @override
   void dispose() {
     ++_contextVersion;
+    _dismissQr();
     WidgetsBinding.instance.removeObserver(this);
     _authSubscription?.close();
     _serviceSubscription?.close();
     _pollTimer?.cancel();
     _firstMethodFocus.dispose();
     _methodsFocus.dispose();
-    _dismissFeedback?.call();
     super.dispose();
   }
 
@@ -155,7 +157,6 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
       _pollTimer?.cancel();
-      _dismissFeedback?.call();
       return;
     }
     if (ref.read(isOfflineProvider)) return;
@@ -173,6 +174,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   }
 
   void _resetContext({Object? error}) {
+    _dismissQr();
     _channelRead = null;
     _initialRead = null;
     ++_contextVersion;
@@ -180,8 +182,8 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
     ++_loadAttempt;
     _orderRead = null;
     _pollTimer?.cancel();
-    _dismissFeedback?.call();
     setState(() {
+      _hasChecked = false;
       _paymentAttempted = false;
       _autoChecking = false;
       _detail = null;
@@ -200,7 +202,6 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       _checkFailed = false;
       _requiresNetworkCheck = false;
       _completionTriggered = false;
-      _qrVisible = false;
       _launchingPayment = false;
       _returnedDuringLaunch = false;
       _redirectNeedsCheck = false;
@@ -274,6 +275,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
 
   void _observeCompletion() {
     final status = _detail?.summary.status;
+    if (status != XbOrderStatus.pending) _dismissQr();
     if (_completionTriggered ||
         (status != XbOrderStatus.completed &&
             status != XbOrderStatus.discounted)) {
@@ -396,6 +398,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       if (read.result case XbSuccess(:final data) when data != null) {
         setState(() {
           _detail = _acceptedDetail(data);
+          _hasChecked = true;
           _checkFailed = false;
           _requiresNetworkCheck = ref.read(isOfflineProvider);
           _statusFailure = _requiresNetworkCheck
@@ -459,9 +462,8 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   }
 
   Future<void> _checkStatus() async {
-    if (_actionsBusy || _autoChecking || _checking || _checkingReturn) return;
+    if (_actionsBusy || _checkingStatus) return;
     final owner = _contextVersion;
-    _dismissFeedback?.call();
     setState(() {
       _checking = true;
     });
@@ -471,63 +473,19 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       _checking = false;
       _checkFailed = result is XbFailure;
     });
-    if (result != null) _showCheckFeedback(result);
-  }
-
-  void _showCheckFeedback(XbResult<OrderDetail?> result) {
-    if (!mounted || !_foreground) return;
-    final (title, message, tone, icon) = switch (result) {
-      XbFailure(:final error) => (
-        '检测失败',
-        error is XbNetwork
-            ? '请检查网络后重新检测。'
-            : error is XbUnauthorized
-            ? '登录已失效，请重新登录。'
-            : '暂未获取到最新状态，请稍后重新检测。',
-        XbToastTone.error,
-        Icons.cloud_off_rounded,
-      ),
-      XbSuccess(:final data) => switch (data!.summary.status!) {
-        XbOrderStatus.pending => (
-          '订单仍待支付',
-          '若已完成付款，请稍后再试。',
-          XbToastTone.warning,
-          Icons.schedule_rounded,
-        ),
-        XbOrderStatus.processing => (
-          '开通中',
-          '付款已确认，正在开通服务，请勿重复支付。',
-          XbToastTone.info,
-          Icons.hourglass_top_rounded,
-        ),
-        XbOrderStatus.completed => (
-          '支付成功',
-          '正在刷新套餐与节点信息。',
-          XbToastTone.success,
-          Icons.check_circle_rounded,
-        ),
-        XbOrderStatus.discounted => (
-          '订单已折抵',
-          '正在刷新套餐与节点信息。',
-          XbToastTone.success,
-          Icons.verified_rounded,
-        ),
-        XbOrderStatus.cancelled => (
-          '订单已取消',
-          '如需购买，请重新创建订单。',
-          XbToastTone.neutral,
-          Icons.cancel_rounded,
-        ),
-      },
-    };
-    _dismissFeedback = XbCenterToast.show(
-      context,
-      message,
-      title: title,
-      tone: tone,
-      icon: icon,
-      duration: const Duration(seconds: 4),
-    );
+    // The result is above the fold after a manual check on narrow screens.
+    // Background polling must never move the user's scroll position.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || owner != _contextVersion || !_foreground ||
+          ModalRoute.isCurrentOf(context) == false) {
+        return;
+      }
+      final target = _statusKey.currentContext;
+      if (target != null) {
+        unawaited(Scrollable.ensureVisible(target,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart));
+      }
+    });
   }
 
   void _maybeStartPolling() {
@@ -555,13 +513,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
     final owner = _contextVersion;
     setState(() => _autoChecking = true);
     try {
-      final previous = _detail?.summary.status;
-      final result = await _refreshStatus();
-      if (mounted && owner == _contextVersion && result is XbSuccess<OrderDetail?> &&
-          _isTerminal(_detail?.summary.status) && previous != _detail?.summary.status &&
-          ModalRoute.of(context)?.isCurrent == true) {
-        _showCheckFeedback(result);
-      }
+      await _refreshStatus();
     } finally {
       if (mounted && owner == _contextVersion) setState(() => _autoChecking = false);
     }
@@ -603,7 +555,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
           if (detail != null) detail.then<void>((_) {}),
         ]),
         retryIfFailed: () async {
-          if (_actionsBusy) return;
+          if (_actionsBusy || _checkingStatus) return;
           if (xbIsRecoverableReadError(_loadError)) {
             await _initialLoad(retry: true);
             return;
@@ -614,8 +566,13 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
               retryChannels && _detail?.summary.status == XbOrderStatus.pending) {
             // A missing channel list is meaningful only if this very order
             // still needs payment. Don't fetch channels for a newly closed order.
-            final latest = await _refreshStatus();
-            if (latest is! XbSuccess<OrderDetail?>) return;
+            setState(() => _checking = true);
+            try {
+              final latest = await _refreshStatus();
+              if (latest is! XbSuccess<OrderDetail?>) return;
+            } finally {
+              if (mounted && owner == _contextVersion) setState(() => _checking = false);
+            }
           }
           if (!context.mounted || !current() || ModalRoute.of(context)?.isCurrent == false) return;
           if (_detail?.summary.status == XbOrderStatus.pending &&
@@ -655,6 +612,73 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
     );
   }
 
+  Widget _statusHeader(BuildContext context, XbOrderStatus status) {
+    final t = XbTokens.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final info = Color.lerp(XbTokens.info, t.on, .25)!;
+    final (title, message, color, icon) = switch (status) {
+      XbOrderStatus.pending when _checkingStatus => (
+        '正在确认支付结果', '如果已经付款，请勿重复支付。', info, Icons.schedule_rounded,
+      ),
+      XbOrderStatus.pending when _checkFailed => (
+        '暂时无法确认支付结果',
+        _statusFailure is XbUnauthorized ? '登录已失效，请重新登录。' : '请检查网络后重新检测。已付款请勿重复支付。',
+        scheme.error, Icons.cloud_off_rounded,
+      ),
+      XbOrderStatus.pending => (
+        '订单仍待支付', '如果已付款，请稍后检查支付状态，避免重复付款。', t.onWarn, Icons.schedule_rounded,
+      ),
+      XbOrderStatus.processing => (
+        '正在开通服务', '已确认收款，开通后将自动刷新套餐和线路。请勿重复支付。', info, Icons.hourglass_top_rounded,
+      ),
+      XbOrderStatus.completed => (
+        '支付成功', '订单已完成，可在「我的」查看套餐。', t.onOk, Icons.check_circle_rounded,
+      ),
+      XbOrderStatus.discounted => (
+        '订单已折抵', '这笔订单已折抵。', t.onOk, Icons.swap_horiz_rounded,
+      ),
+      XbOrderStatus.cancelled => (
+        '订单已取消', '这笔订单已关闭。如需购买，请重新下单。', t.onv, Icons.cancel_rounded,
+      ),
+    };
+    return Semantics(
+      key: _statusKey,
+      liveRegion: true,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          CircleAvatar(radius: 18, backgroundColor: color.withValues(alpha: .1), child: Icon(icon, size: 21, color: color)),
+          const SizedBox(width: 10),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title, style: TextStyle(color: color, fontSize: 16, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            Text(message, style: TextStyle(color: t.onv, fontSize: 13)),
+          ])),
+        ]),
+        if (status == XbOrderStatus.processing) ...[
+          const SizedBox(height: 12),
+          Row(children: [
+            for (final (step, glyph, tint) in [
+              ('已付款', Icons.check_circle_rounded, t.onOk),
+              ('开通中', Icons.more_horiz_rounded, info),
+              ('已开通', Icons.radio_button_unchecked, t.onv),
+            ])
+              Expanded(child: Column(children: [
+                Icon(glyph, color: tint, size: 18),
+                Text(step, style: TextStyle(color: tint, fontSize: 12)),
+              ])),
+          ]),
+          if (_checkFailed) ...[
+            const SizedBox(height: 8),
+            Text('暂时无法查询开通进度，请检查网络后重试。', style: TextStyle(color: scheme.error)),
+          ],
+        ],
+        Divider(height: 20, color: t.line),
+      ]),
+    );
+  }
+
+  String _product(OrderSummary s) => "${s.planName ?? '套餐订单'} · ${planPeriodLabel(s.period)}";
+
   Widget _content(BuildContext context, OrderDetail detail, bool wide) {
     final s = detail.summary;
     final isPending = s.status == XbOrderStatus.pending;
@@ -663,7 +687,8 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
     final productCard = _SectionCard(
       compact: !wide,
       children: [
-        _InfoRow(label: '套餐内容', value: "${s.planName ?? '套餐订单'} · ${planPeriodLabel(s.period)}", compact: !wide),
+        if (!isPending || _hasChecked || _checkingStatus || _checkFailed) _statusHeader(context, s.status!),
+        _InfoRow(label: '套餐内容', value: _product(s), compact: !wide),
       ],
     );
     final orderCard = _SectionCard(
@@ -745,12 +770,10 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
     final creditYuan = detail.surplusCreditYuan;
     final credit = creditYuan == null ? null : (creditYuan * 100).round();
     final applied = appliedOrderSurplusCents(net: netCents, balance: balance, surplus: surplus, credit: credit);
-    final selected = _methods.where((m) => m.id == _selectedMethodId).firstOrNull;
     // 待付订单以当前渠道配置为准，不复用此前支付尝试留下的手续费。
-    final feeCents = detail.summary.status == XbOrderStatus.pending
-        ? _channelFeeCents(netCents, selected)
+    final fee = detail.summary.status == XbOrderStatus.pending
+        ? _selectedFeeCents(netCents)
         : ((detail.handlingAmountYuan ?? 0) * 100).round();
-    final fee = feeCents;
     Widget row(String label, String value) => _InfoRow(label: label, value: value, compact: compact);
     return [
       if (applied != null)
@@ -761,14 +784,19 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       if (applied == null && surplus > 0) row('旧套餐结余（抵扣额待核实）', xbYuan(surplus / 100)),
       if (balance > 0) row('余额抵扣', xbYuanMinus(balance / 100)),
       if (fee != 0) row('支付手续费', fee < 0 ? xbYuanMinus(fee / 100) : xbYuan(fee / 100)),
-      _TotalRow(label: '应付金额', yuan: (netCents + fee) / 100, compact: compact),
+      _TotalRow(label: switch (detail.summary.status) {
+        XbOrderStatus.completed => '实付金额',
+        XbOrderStatus.cancelled => '原应付金额',
+        _ => '应付金额',
+      }, yuan: (netCents + fee) / 100, compact: compact),
       // A separate credit recorded for this order, not a second deduction or
       // evidence that a pending/cancelled order already credited the account.
       if (credit != null && credit > 0) row('结余返还金额', xbYuan(credit / 100)),
     ];
   }
 
-  int _channelFeeCents(int netCents, PaymentMethodItem? method) {
+  int _selectedFeeCents(int netCents) {
+    final method = _methods.where((m) => m.id == _selectedMethodId).firstOrNull;
     // Xboard checkout 对零元订单不计费，否则比例费与固定费合计后舍入到分。
     if (netCents <= 0 || method == null) return 0;
     final fixedYuan = method.feeFixedYuan ?? 0;
@@ -810,19 +838,19 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
           child: Column(
             children: [
               Text(
-                _methodsReloading ? '正在加载支付方式…' : '支付方式加载失败',
-                style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+                _methodsReloading ? '正在加载支付方式…' : '支付方式暂时无法加载',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: scheme.onSurface),
               ),
+              if (!_methodsReloading)
+                Text('请检查网络后重试', style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant)),
               const SizedBox(height: 8),
-              XbGradientAction(
-                height: 48,
-                onPressed: _actionsBusy ? null : _reloadMethods,
-                busyLabel: _methodsReloading ? '正在加载…' : null,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+              XbSecondaryAction(
+                height: 40,
+                onPressed: _actionsBusy || _checkingStatus ? null : _reloadMethods,
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
                   const Icon(Icons.refresh_rounded, size: 18),
                   const SizedBox(width: 7),
-                  Text('重新加载', key: _retryLabel),
+                  Text('重试', key: _retryLabel),
                 ]),
               ),
             ],
@@ -845,7 +873,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
           padding: EdgeInsets.only(bottom: compact ? 0 : 8),
           child: Semantics(selected: selected, child: InkWell(
             focusNode: identical(m, _methods.first) ? _firstMethodFocus : null,
-            onTap: _actionsBusy
+            onTap: _actionsBusy || _checkingStatus
                 ? null
                 : () => setState(() => _selectedMethodId = m.id),
             borderRadius: BorderRadius.circular(12),
@@ -911,10 +939,10 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
 
   Widget _actions(BuildContext context, {bool compact = false}) {
     final scheme = Theme.of(context).colorScheme;
-    final t = XbTokens.of(context);
     final pending = _detail?.summary.status == XbOrderStatus.pending;
-    final checking = _autoChecking || _checking || _checkingReturn;
+    final checking = _checkingStatus;
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (pending) ...[
           SizedBox(width: double.infinity, child: XbGradientAction(
@@ -930,39 +958,26 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
           )),
           SizedBox(height: compact ? 6 : 10),
         ],
-        OutlinedButton(
+        XbSecondaryAction(
           onPressed: checking || _actionsBusy ? null : _checkStatus,
-          style: OutlinedButton.styleFrom(
-            foregroundColor: scheme.primary,
-            minimumSize: Size.fromHeight(compact ? 44 : XbTokens.hButton),
-            side: BorderSide(color: checking || _actionsBusy ? t.line : Color.lerp(t.line, scheme.primary, .4)!, width: 1.5),
-            disabledForegroundColor: t.onv,
-            disabledIconColor: t.onv,
-            disabledBackgroundColor: checking ? Colors.transparent : t.sfc,
-          ),
+          height: compact ? 44 : XbTokens.hButton,
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             Icon(checking ? Icons.hourglass_empty_rounded : Icons.refresh_rounded, size: 18),
             const SizedBox(width: 7),
-            Flexible(child: Text(checking ? '支付状态检查中' : '检查支付状态')),
+            Flexible(child: Text(checking ? '正在查单' : _checkFailed ? '重新检测' : '检查支付状态')),
           ]),
         ),
         if (pending) ...[
           SizedBox(height: compact ? 6 : 10),
-          OutlinedButton(
+          XbSecondaryAction(
             onPressed: _canMutate ? _cancel : null,
-            style: OutlinedButton.styleFrom(
-              minimumSize: Size.fromHeight(compact ? 40 : XbTokens.hButton),
-              disabledForegroundColor: t.onv,
-              disabledIconColor: t.onv,
-              disabledBackgroundColor: t.sfc,
-              side: BorderSide(color: _canMutate ? Color.lerp(t.line, scheme.primary, .40)! : t.line, width: 1.5),
-            ),
-            child: _cancelling ? Text('正在取消…', textAlign: TextAlign.center, style: TextStyle(color: t.onv))
-                : Row(mainAxisSize: MainAxisSize.min, children: [
-                    Icon(Icons.close_rounded, size: 18, color: _canMutate ? null : t.onv),
-                    const SizedBox(width: 8),
-                    Flexible(child: Text('取消订单', style: TextStyle(color: _canMutate ? null : t.onv))),
-                  ]),
+            height: compact ? 40 : XbTokens.hButton,
+            busyLabel: _cancelling ? '正在取消…' : null,
+            child: const Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(Icons.close_rounded, size: 18),
+              SizedBox(width: 8),
+              Flexible(child: Text('取消订单')),
+            ]),
           ),
         ],
         const SizedBox(height: 4),
@@ -971,7 +986,8 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
               : _checkFailed && (_paymentAttempted || !pending) && xbIsRecoverableReadError(_statusFailure)
                   ? '暂未确认，将在 5 秒后再检测。'
               : _checkFailed ? '订单状态尚未确认，请重新检测。'
-              : _paymentAttempted || !pending ? '每 5 秒自动检测，也可手动检测。' : '付款后返回此页，可检测订单状态。',
+              : _paymentAttempted || !pending ? '每 5 秒自动检测，也可手动检测。'
+              : _hasChecked ? '尚未确认收款，已付款请勿重复支付。' : '付款后返回此页，可检测订单状态。',
           textAlign: TextAlign.center,
           style: Theme.of(
             context,
@@ -994,7 +1010,10 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
         final result = await ref
             .read(xboardServiceProvider)
             .checkout(widget.tradeNo, method);
-        if (!mounted || owner != _contextVersion) return;
+        if (!mounted || owner != _contextVersion ||
+            _detail?.summary.status != XbOrderStatus.pending) {
+          return;
+        }
         if (result case XbFailure(:final error)) {
           xbToastSafe(
             error is XbUnconfirmed
@@ -1004,13 +1023,22 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
           if (error is XbUnconfirmed) await _refreshAfterMutation();
           return;
         }
-        if (_isTerminal(_detail?.summary.status)) return;
-        await _handleOutcome((result as XbSuccess<CheckoutOutcomeUi>).data);
+        final outcome = (result as XbSuccess<CheckoutOutcomeUi>).data;
+        if ((outcome is CheckoutRedirect || outcome is CheckoutQrCode) &&
+            !_canPresentPayment) {
+          return;
+        }
+        await _handleOutcome(outcome);
       } finally {
         if (mounted && owner == _contextVersion) setState(() => _paying = false);
       }
     });
   }
+
+  bool get _canPresentPayment =>
+      _foreground && ModalRoute.isCurrentOf(context) != false &&
+      _detail?.summary.status == XbOrderStatus.pending &&
+      !_checkFailed && !_requiresNetworkCheck && !ref.read(isOfflineProvider);
 
   Future<void> _openExternalPayment(String url) async {
     final owner = _contextVersion;
@@ -1020,7 +1048,8 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
     var opened = false;
     try {
       final uri = Uri.tryParse(url);
-      if (uri != null && uri.hasScheme && await canLaunchUrl(uri) && current()) {
+      if (uri != null && uri.hasScheme && await canLaunchUrl(uri) &&
+          current() && _canPresentPayment) {
         opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
       }
     } on Exception {
@@ -1028,7 +1057,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
     } finally {
       if (current()) _launchingPayment = false;
     }
-    if (!current()) return;
+    if (!current() || _detail?.summary.status != XbOrderStatus.pending) return;
     final returned = _returnedDuringLaunch;
     _returnedDuringLaunch = false;
     if (opened) {
@@ -1042,7 +1071,6 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   }
 
   Future<void> _handleOutcome(CheckoutOutcomeUi outcome) async {
-    final owner = _contextVersion;
     switch (outcome) {
       case CheckoutRedirect(:final url):
         await _openExternalPayment(url);
@@ -1050,10 +1078,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
         if (mounted) await _showQrDialog(qrCodeUrl);
       case CheckoutPaid():
         // 由最新详情确认开通结果，T3 仅由 _observeCompletion 触发一次。
-        final result = await _refreshAfterMutation();
-        if (result != null && owner == _contextVersion) {
-          _showCheckFeedback(result);
-        }
+        await _refreshAfterMutation();
       case CheckoutCanceled(:final message):
         xbToastSafe(message ?? '已取消');
       case CheckoutFailed(:final message):
@@ -1061,15 +1086,27 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
     }
   }
 
+  void _dismissQr() {
+    final route = _qrRoute;
+    if (route == null) return;
+    _qrRoute = null;
+    // A session change can arrive while the Navigator is rebuilding.
+    scheduleMicrotask(() {
+      final navigator = route.navigator;
+      if (navigator != null && navigator.mounted && route.isActive) {
+        navigator.removeRoute(route);
+      }
+    });
+  }
+
   Future<void> _showQrDialog(String qrUrl) async {
     final owner = _contextVersion;
-    _qrVisible = true;
-    try {
-      await xbShowDialog<void>(
+    final route = xbDialogRoute<void>(
         context: context,
         brandColor: xbBrandColor(),
         builder: (ctx) => AlertDialog(
           title: const Text('扫码支付'),
+          scrollable: true,
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1088,13 +1125,16 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
             ),
           ],
         ),
-      );
+    );
+    _qrRoute = route;
+    try {
+      await Navigator.of(context, rootNavigator: true).push(route);
     } finally {
-      if (mounted && owner == _contextVersion) _qrVisible = false;
+      if (identical(_qrRoute, route)) _qrRoute = null;
     }
-    if (mounted && owner == _contextVersion) {
-      final result = await _refreshAfterMutation();
-      if (result != null) _showCheckFeedback(result);
+    if (mounted && owner == _contextVersion &&
+        _detail?.summary.status == XbOrderStatus.pending) {
+      await _refreshAfterMutation();
     }
   }
 
@@ -1103,15 +1143,49 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       return;
     }
     final owner = _contextVersion;
-    final confirm = await xbConfirm(
-      context,
-      title: '取消订单',
-      message: '确定取消这笔订单吗？',
-      confirmLabel: '确定取消',
-      cancelLabel: '再想想',
-      destructive: true,
+    final summary = _detail!.summary;
+    final net = (summary.totalAmountYuan! * 100).round();
+    final fee = _selectedFeeCents(net);
+    // 确认时必须能读全套餐、周期和金额，窄屏让值换行。
+    Widget line(String label, String value) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Wrap(alignment: WrapAlignment.spaceBetween, spacing: 12, children: [
+        Text(label),
+        XbEmojiText(value, style: const TextStyle(fontWeight: FontWeight.w600)),
+      ]),
     );
-    if (!confirm ||
+    final confirm = await xbShowDialog<bool>(
+      context: context,
+      brandColor: xbBrandColor(),
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text('取消这笔订单？'),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          line('套餐', _product(summary)),
+          if (fee != 0)
+            line('支付手续费', fee < 0 ? xbYuanMinus(fee / 100) : xbYuan(fee / 100)),
+          line('应付金额', xbYuan((net + fee) / 100)),
+          const SizedBox(height: 12),
+          const Text('取消后需要重新下单。如果已经付款，请先返回检查支付状态。'),
+        ]),
+        actions: [
+          Row(children: [
+            Expanded(child: XbSecondaryAction(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('保留订单'),
+            )),
+            const SizedBox(width: 10),
+            Expanded(child: FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: XbTokens.bad, minimumSize: const Size(0, 46),
+                  padding: const EdgeInsets.symmetric(horizontal: 6)),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('确认取消'),
+            )),
+          ]),
+        ],
+      ),
+    );
+    if (confirm != true ||
         !mounted ||
         owner != _contextVersion ||
         !_canMutate) {
@@ -1129,7 +1203,6 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
               summary: detail.summary.copyWith(status: XbOrderStatus.cancelled),
             ));
             _maybeStartPolling();
-            _showCheckFeedback(XbResult.success(_detail));
             await _refreshAfterMutation();
           case XbSuccess():
             xbToastSafe('取消失败，请稍后重试');
@@ -1356,7 +1429,7 @@ class _TotalRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              // 金额固定 21px（不用 FittedBox 缩放——它会把总额缩得比明细行金额还小、视觉错位）；
+              // 金额固定 21 dp（不用 FittedBox 缩放——它会把总额缩得比明细行金额还小、视觉错位）；
               // 金额很短不会溢出，等宽对齐。
               Text(
                 xbYuan(yuan),

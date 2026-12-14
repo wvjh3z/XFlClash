@@ -115,6 +115,45 @@ final _dialog = find.byType(WithdrawCommissionDialog);
 final _continue = find.widgetWithText(FilledButton, '提交提现申请');
 final _submit = find.widgetWithText(FilledButton, '提交申请');
 
+Future<ProviderContainer> _confirmedForm(
+  WidgetTester tester,
+  _Service service,
+  String brand,
+) async {
+  when(service.getWithdrawalBalanceCents)
+      .thenAnswer((_) async => const XbSuccess(20000));
+  when(service.getWithdrawalRecordCount)
+      .thenAnswer((_) async => const XbSuccess(10));
+  when(service.getWithdrawMethods)
+      .thenAnswer((_) async => const XbSuccess(['USDT-TRC20']));
+  when(() => service.withdrawCommission(
+    method: 'USDT-TRC20',
+    account: 'fixture-account',
+  )).thenAnswer((_) async => const XbSuccess(true));
+  final container = await _setup(tester, service, brand);
+  await tester.tap(_continue);
+  await tester.pumpAndSettle();
+  await tester.tap(find.byType(DropdownButton<String>));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('USDT-TRC20').last);
+  await tester.pumpAndSettle();
+  await tester.enterText(find.byType(TextField), 'fixture-account');
+  await tester.pump();
+  await tester.tap(find.byType(CheckboxListTile));
+  await tester.pumpAndSettle();
+  expect(tester.widget<FilledButton>(_submit).onPressed, isNotNull);
+  return container;
+}
+
+void _expectNoApplication(_Service service, CommissionSession session) {
+  verifyNever(() => service.withdrawCommission(
+    method: any(named: 'method'),
+    account: any(named: 'account'),
+  ));
+  expect(session.pendingOperation, isNull);
+  expect(session.busy, isFalse);
+}
+
 void main() {
   testWidgets('恢复只补失败的提现条件和方式，不能触发申请', (tester) async {
     final service = _Service();
@@ -174,7 +213,7 @@ void main() {
     expect(submitParagraph.getBoxesForSelection(
       const TextSelection(baseOffset: 0, extentOffset: 6),
     ).map((box) => box.top).toSet(), hasLength(1));
-    final cancel = find.widgetWithText(FilledButton, '关闭');
+    final cancel = find.widgetWithText(OutlinedButton, '关闭');
     expect(tester.getSize(cancel).width, closeTo(tester.getSize(_continue).width, 0.1));
     await tester.tap(_continue);
     await tester.pumpAndSettle();
@@ -182,7 +221,7 @@ void main() {
     expectAmountRow(formLabel);
     final nameParagraph = tester.renderObject<RenderParagraph>(find.text(formLabel));
     expect(nameParagraph.getBoxesForSelection(
-      TextSelection(baseOffset: 0, extentOffset: formLabel.length),
+      const TextSelection(baseOffset: 0, extentOffset: formLabel.length),
     ).map((box) => box.top).toSet(), hasLength(1));
     // Measure the rendered field, not the padding formula. A one-dp wider
     // screen used to remove ~80dp of usable content at the 360dp boundary.
@@ -234,6 +273,75 @@ void main() {
   });
 
   for (final brand in ['brand_a', 'brand_b']) {
+    for (final (balance, records, status) in [
+      (500, 10, '¥5.00'),
+      (20000, 9, '9 次 · 未达标'),
+      (null, 10, '无法核实'),
+      (20000, null, '读取失败'),
+    ]) {
+      testWidgets('$brand 提交复查未通过：$status', (tester) async {
+        final service = _Service();
+        final container = await _confirmedForm(tester, service, brand);
+        final session = container.read(commissionSessionProvider);
+        when(service.getWithdrawalBalanceCents).thenAnswer((_) async =>
+            balance == null
+                ? const XbFailure(XbNetwork(XbNetworkKind.timeout, 'offline'))
+                : XbSuccess(balance));
+        when(service.getWithdrawalRecordCount).thenAnswer((_) async =>
+            records == null ? throw StateError('malformed') : XbSuccess(records));
+        await tester.tap(_submit);
+        await tester.pumpAndSettle();
+        verify(service.getWithdrawalBalanceCents).called(2);
+        verify(service.getWithdrawalRecordCount).called(2);
+        expect(find.descendant(of: _dialog, matching: find.text(status)), findsOneWidget);
+        expect(_submit, findsNothing);
+        expect(tester.widget<FilledButton>(_continue).onPressed, isNull);
+        _expectNoApplication(service, session);
+
+        if (balance == null) {
+          when(service.getWithdrawalBalanceCents)
+              .thenAnswer((_) async => const XbSuccess(20000));
+          container.read(networkRecoveryProvider.notifier).publish();
+          await tester.pumpAndSettle();
+          verify(service.getWithdrawalBalanceCents).called(1);
+          verifyNever(service.getWithdrawalRecordCount);
+          expect(tester.widget<FilledButton>(_continue).onPressed, isNotNull);
+          _expectNoApplication(service, session);
+        }
+      });
+    }
+
+    testWidgets('$brand 整笔金额升降均需重新同意，再次复查一致才写入', (tester) async {
+      final service = _Service();
+      final container = await _confirmedForm(tester, service, brand);
+      final session = container.read(commissionSessionProvider);
+      final confirm = find.byType(CheckboxListTile);
+      for (final (cents, label) in [(20001, '¥200.01'), (20000, '¥200.00')]) {
+        when(service.getWithdrawalBalanceCents)
+            .thenAnswer((_) async => XbSuccess(cents));
+        await tester.tap(_submit);
+        await tester.pumpAndSettle();
+        _expectNoApplication(service, session);
+        expect(find.descendant(of: _dialog, matching: find.text(label)), findsOneWidget);
+        expect(find.textContaining('提现金额已变化'), findsOneWidget);
+        expect(tester.widget<CheckboxListTile>(confirm).value, isFalse);
+        expect(tester.widget<FilledButton>(_submit).onPressed, isNull);
+        await tester.tap(confirm);
+        await tester.pumpAndSettle();
+        expect(tester.widget<FilledButton>(_submit).onPressed, isNotNull);
+      }
+      await tester.tap(_submit);
+      await tester.pumpAndSettle();
+      verify(service.getWithdrawalBalanceCents).called(4);
+      verify(service.getWithdrawalRecordCount).called(4);
+      verify(() => service.withdrawCommission(
+        method: 'USDT-TRC20',
+        account: 'fixture-account',
+      )).called(1);
+      expect(_dialog, findsNothing);
+      await tester.pump(const Duration(seconds: 3));
+    });
+
     for (final (balance, count, statusBalance, statusCount, pass) in [
       (199.99, 9, '未达标', '9 次 · 未达标', false),
       (199.99, 10, '未达标', '至少 10 次 · 已达标', false),
@@ -279,7 +387,7 @@ void main() {
         }
         expect(tester.widget<FilledButton>(_continue).onPressed != null, pass);
         expect(_submit, findsNothing);
-        expect(tester.getSize(_continue).width, closeTo(tester.getSize(find.widgetWithText(FilledButton, '关闭')).width, 0.1));
+        expect(tester.getSize(_continue).width, closeTo(tester.getSize(find.widgetWithText(OutlinedButton, '关闭')).width, 0.1));
         verify(() => service.getWithdrawalBalanceCents()).called(1);
         verify(service.getWithdrawalRecordCount).called(1);
         verifyNever(() => service.getWithdrawMethods());
@@ -291,6 +399,40 @@ void main() {
         );
       });
     }
+  }
+
+  for (final scenario in ['close', 'switch account']) {
+    testWidgets('提交复查期间互斥，迟到结果不得写入：$scenario', (tester) async {
+      final service = _Service();
+      final container = await _confirmedForm(tester, service, 'brand_a');
+      final session = container.read(commissionSessionProvider);
+      final lateRecords = Completer<XbResult<int>>();
+      when(service.getWithdrawalRecordCount).thenAnswer((_) => lateRecords.future);
+      final submit = tester.widget<FilledButton>(_submit).onPressed!;
+      submit();
+      submit();
+      await tester.pump();
+      expect(session.busy, isTrue);
+      expect(session.acquire(), isFalse);
+      expect(find.text('核对中'), findsOneWidget);
+      if (scenario == 'close') {
+        await tester.tap(find.text('取消'));
+      } else {
+        (container.read(authStateProvider.notifier) as _Auth).switchAccount();
+      }
+      await tester.pumpAndSettle();
+      lateRecords.complete(const XbSuccess(10));
+      await tester.pumpAndSettle();
+      verify(service.getWithdrawalBalanceCents).called(2);
+      verify(service.getWithdrawalRecordCount).called(2);
+      _expectNoApplication(service, session);
+      if (scenario == 'close') {
+        expect(_dialog, findsNothing);
+      } else {
+        expect(find.textContaining('账号状态已变化'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+    });
   }
 
   for (final scenario in ['close', 'switch account', 'background']) {
@@ -395,6 +537,8 @@ void main() {
       await tester.tap(find.text('USDT-TRC20').last);
       await tester.pumpAndSettle();
       final account = find.byType(TextField);
+      expect(tester.widget<TextField>(account).enableSuggestions, isTrue);
+      expect(tester.widget<TextField>(account).autocorrect, isFalse);
       final confirm = find.text('确认收款方式和账户真实、准确');
       await tester.enterText(account, ' wrong-account ');
       await tester.pump();
@@ -411,6 +555,9 @@ void main() {
       callback();
       callback();
       await tester.pump();
+      verify(service.getWithdrawalBalanceCents).called(2);
+      verify(service.getWithdrawalRecordCount).called(2);
+      expect(container.read(commissionSessionProvider).busy, isTrue);
       if (outcome == 'success') {
         await tester.tapAt(const Offset(20, 500));
         await tester.binding.handlePopRoute();

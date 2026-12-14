@@ -1,16 +1,18 @@
 # 当前升级对照基线与功能归属
 
-用途：记录品牌 A/B 实际维护的功能、复用的底座行为和对应接缝。当前底座是 **FlClash v0.9.3**；下文标为“原版0.9.2”的链接是首次审计的历史对照。流程见 [UPGRADING](UPGRADING.md)，接缝登记见 [PATCHES](https://github.com/wvjh3z/proxy-suite-docs/blob/main/PATCHES.md)，机器定位见 [FLCLASH_ANCHORS](https://github.com/wvjh3z/proxy-suite-docs/blob/main/FLCLASH_ANCHORS.md)，设备及发布证据见 [STATUS](https://github.com/wvjh3z/proxy-suite-docs/blob/main/STATUS.md)。
+用途：记录品牌 A/B 实际维护的功能、复用的底座行为和对应接缝。当前底座是 **FlClash v0.9.5**；下文标为“原版0.9.2”的链接是首次审计的历史对照。流程见 [UPGRADING](UPGRADING.md)，接缝登记见 [PATCHES](https://github.com/wvjh3z/proxy-suite-docs/blob/main/PATCHES.md)，机器定位见 [FLCLASH_ANCHORS](https://github.com/wvjh3z/proxy-suite-docs/blob/main/FLCLASH_ANCHORS.md)，设备及发布证据见 [STATUS](https://github.com/wvjh3z/proxy-suite-docs/blob/main/STATUS.md)。
 
 ## 基线身份
 
-**本次品牌维护快照（2026-12-09，非成品版本）：**客户端业务源码 `3bdb8f483d239430c9fdb5642f5a026c76860a7d`，配套 SDK `2cb06d2569fffc6370a44ac4427cafabaf6b41df`，接缝资料 `8205cf7f7233db3213b53ed56b90541c003ce695`。核对接缝的原版是 `be84736605527034689c95bf27828ff27d912c5e`，不是品牌提交。品牌源码与此上游的 Core/Prism gitlink 相同，分别为 `024245dc72bc92f48237f865119afe0cd53ac9e6`、`63450c0ac0e8e1b2c0f3ed4ad7926dc94e083185`；Flutter 固定 `3.47.6`。本地 Core CA 文件不是额外源码版本。
+**当前主线**：FlClash v0.9.5 上游 `deba70d80d2af509171f9c6465de9d14719f0399`，升级对照见[行为差异](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.5/behavior-differences.md)。用 `git ls-tree HEAD core/Clash.Meta plugins/prism_ui` 核对当前 gitlink；工具链、发行 SDK 和模块 CI 输入分别读 [native_toolchain.json](../../tool/native_toolchain.json)、[release-config.json](../../tool/release-config.json) 和 [xboard-ci.yml](../../.github/workflows/xboard-ci.yml)。各安装包所含改动按构建快照判断。
+
+**升级前维护快照（2026-12-09，非成品版本）：**客户端业务源码 `3bdb8f483d239430c9fdb5642f5a026c76860a7d`，配套 SDK `2cb06d2569fffc6370a44ac4427cafabaf6b41df`，接缝资料 `8205cf7f7233db3213b53ed56b90541c003ce695`。核对接缝的原版是 `be84736605527034689c95bf27828ff27d912c5e`，不是品牌提交。品牌源码与此上游的 Core/Prism gitlink 相同，分别为 `024245dc72bc92f48237f865119afe0cd53ac9e6`、`63450c0ac0e8e1b2c0f3ed4ad7926dc94e083185`；Flutter 固定 `3.47.6`。本地 Core CA 文件不是额外源码版本。
 
 **重现区别：**上述客户端提交原有的发行配置仍指向旧 SDK `3eb13230`，模块 CI 的 Docs 默认值为 `75995a33`。本次维护对齐 [发行 SDK](../../tool/release-config.json) 和 [模块 CI 默认输入](../../.github/workflows/xboard-ci.yml)；单独检出旧客户端提交不会得到这两项修订。运行历史成品用各自构建记录，不以三仓 `main` 倒推。
 
-当前main底座为v0.9.3（固定上游`be84736605527034689c95bf27828ff27d912c5e`）。下表及下文原版v0.9.2链接保留为冻结对照，不能将其当作当前底座；v0.9.3逐功能变化、已接受差异和实际证据见[本轮核查表](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.3/behavior-differences.md)，当前缺口见STATUS。当前行为应结合该表后续变化及真实源码读取。
+上轮主线底座为v0.9.3（固定上游`be84736605527034689c95bf27828ff27d912c5e`）。下表及下文原版v0.9.2链接保留为冻结对照，不能将其当作当前底座；v0.9.3逐功能变化、已接受差异和实际证据见[本轮核查表](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.3/behavior-differences.md)，当前缺口见STATUS。当前行为应结合该表后续变化及真实源码读取。
 
-**两条不同的比较轴**：实际升级是旧品牌 `5ad809b2` 所用原版 v0.9.2 `7fd417fb` → v0.9.3 `be847366`，见[冻结输入](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.3/baseline.json)。之后的 B42/A54 `1279feb0` → B44/A57 `c91b4834` 是同底座上的品牌演进，不是再次升级 FlClash：两端 Core gitlink 均为 `024245dc`、Prism 均为 `63450c0a`，SDK 固定输入从 `a25c33b` 到 `54254a4`。两品牌、草稿、8081 测试渠道及未验范围见 [STATUS](https://github.com/wvjh3z/proxy-suite-docs/blob/main/STATUS.md)。核对冻结身份用 `git ls-tree <品牌提交> core/Clash.Meta plugins/prism_ui` 和 `git show <品牌提交>:tool/release-config.json`，不读取工作区脏子模块作为发布输入。
+**历史比较轴**：上轮升级是旧品牌 `5ad809b2` 所用原版 v0.9.2 `7fd417fb` → v0.9.3 `be847366`，见[冻结输入](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.3/baseline.json)。之后的 B42/A54 `1279feb0` → B44/A57 `c91b4834` 是同底座上的品牌演进，不是再次升级 FlClash：两端 Core gitlink 均为 `024245dc`、Prism 均为 `63450c0a`，SDK 固定输入从 `a25c33b` 到 `54254a4`。两品牌、草稿、8081 测试渠道及未验范围见 [STATUS](https://github.com/wvjh3z/proxy-suite-docs/blob/main/STATUS.md)。核对冻结身份用 `git ls-tree <品牌提交> core/Clash.Meta plugins/prism_ui` 和 `git show <品牌提交>:tool/release-config.json`，不读取工作区脏子模块作为发布输入。
 
 下表保留2026-10-30首次审计输入；当前行为结合后续提交及对应功能段核对，实际HEAD和未提交差异读取Git。Core CA临时差异不作为底座行为依据。
 
@@ -191,7 +193,7 @@
 - **原版0.9.2**：[lib/providers/actions/setup.dart · changeMode](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/providers/actions/setup.dart)修改PatchClashConfig并切GLOBAL组；[lib/common/tray.dart · mode menu](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/common/tray.dart)及hotkey入口原版支持三态。
 - **当前品牌实现**：[lib/xboard/config/xb_mode_policy.dart](../../lib/xboard/config/xb_mode_policy.dart)用于默认/读取/写入、托盘菜单；[lib/xboard/shell/adapters/xb_mode_adapter.dart](../../lib/xboard/shell/adapters/xb_mode_adapter.dart)展示和纠偏。
 - **依赖／平台／接缝**：直接写入底座PatchClashConfig/SetupAction；旧值由F20配置恢复进入，变化影响F10分组、F11检测及F13配置应用，联查F08展示。S04是已登记模式接缝。桌面托盘/快捷键与四平台配置恢复/首页都需一致；Android磁贴不是模式切换入口。
-- **回归入口与必测分支**：旧direct、托盘/快捷键循环、快速切换与GLOBAL联动、非品牌保持三态。[test/xboard/config/xb_mode_policy_test.dart](../../test/xboard/config/xb_mode_policy_test.dart)、[test/xboard/config/xb_mode_hotkeys_test.dart](../../test/xboard/config/xb_mode_hotkeys_test.dart)、[test/xboard/shell/adapters/xb_mode_adapter_test.dart](../../test/xboard/shell/adapters/xb_mode_adapter_test.dart)。
+- **回归入口与必测分支**：旧direct、托盘菜单切换、品牌桌面不挂载热键管理器、快速切换与GLOBAL联动、非品牌保持三态。[test/xboard/config/xb_mode_policy_test.dart](../../test/xboard/config/xb_mode_policy_test.dart)、[test/xboard/config/xb_mode_hotkeys_test.dart](../../test/xboard/config/xb_mode_hotkeys_test.dart)、[test/xboard/shell/adapters/xb_mode_adapter_test.dart](../../test/xboard/shell/adapters/xb_mode_adapter_test.dart)。
 - **限制／状态**：模式provider先变、Core后应用；F11／UB-GAP-02记录严格配置完成关联未实现，不把模式高亮当生效确认。
 
 <a id="f10"></a>
@@ -325,7 +327,7 @@
 <a id="f20"></a>
 ### F20 数据库、旧数据迁移及恢复
 
-v0.9.2 主库 schema 21 是历史输入；当前 v0.9.3 主库 schema 23，品牌外挂库仍为 schema 2。上游备份格式含 MITM 模块及本地附件，不包含 CA 私钥；格式可读不是已验证旧品牌数据恢复。
+v0.9.2 主库 schema 21 是历史输入；v0.9.3 主库 schema 23，当前 v0.9.5 主库 schema 26，品牌外挂库仍为 schema 2。上游备份格式含 MITM 模块及本地附件，不包含 CA 私钥；格式可读不是已验证旧品牌数据恢复。
 
 **缺口关联**：UB-GAP-05/18，当前进度和关闭条件见本文缺口索引所指STATUS。
 
@@ -396,7 +398,7 @@ v0.9.2 主库 schema 21 是历史输入；当前 v0.9.3 主库 schema 23，品�
 
 同一份公告有两条读取路径：符合登录及 bootstrap 条件时，`noticeDiskSnapshotProvider` 可先按展示分区读取缓存；`noticeStateProvider` 还要求至少一个可见读者才发起在线请求。在线请求失败与“已成功取到空列表”不同；后者会清除该分区的正文快照。只看缓存徽标出现不能证明本轮联网成功。
 
-公告保留后端 HTML，并支持 Markdown 转换后复用 HTML 展示。B44/A57 后工作区修订：前台可见时定期查新，后台停查；新版按“实时未读自动提醒、有公告才显示查看入口（更新优先）”展示列表，只在一条详情实际显示后合并该版本已读，不为标记重取列表；退出后迟到公告的暂缓项不能由渲染测试关闭。
+公告保留后端 HTML，并支持 Markdown 转换后复用 HTML 展示。B44/A57 后工作区修订：前台可见时定期查新，后台停查；自动提醒直接展示发布时间最新的一条未读正文，手动「查看公告」打开全部列表（有公告才显示，更新优先），只在一条详情实际显示后合并该版本已读，不为标记重取列表；退出后迟到公告的暂缓项不能由渲染测试关闭。
 
 - **归类／要求**：自有。保留当前公告和已读能力；历史只授权修销毁后Ref与重复弹窗，退出后的迟到公告明确暂缓（REQ-NOTICE）。
 - **原版0.9.2**：原版没有面板公告/按账号已读表，不与原版更新通知混同。

@@ -19,7 +19,7 @@ import 'xb_emoji_text.dart';
 import 'xb_ui_kit.dart' show XbIconBadge, XbGradientAction, xbActionInProgress;
 
 /// 细环转圈（原型 `.spin`）：淡色整环 + 一段实色弧，匀速旋转。比 Material
-/// `CircularProgressIndicator`（粗弧扫尾）更接近原型的精致小圈。[color] 实色弧色，
+/// 默认的粗弧扫尾更接近原型的精致小圈。[color] 实色弧色，
 /// [size] 直径，[stroke] 环宽。
 class XbSpinner extends StatefulWidget {
   const XbSpinner({super.key, required this.color, this.size = 16, this.stroke = 2.2});
@@ -30,6 +30,25 @@ class XbSpinner extends StatefulWidget {
 
   @override
   State<XbSpinner> createState() => _XbSpinnerState();
+}
+
+/// Inline progress paired with the skeleton it describes.
+class XbLoadingLabel extends StatelessWidget {
+  const XbLoadingLabel(this.label, {super.key});
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = XbTokens.of(context);
+    return Padding(
+      padding: const EdgeInsets.all(XbTokens.s4),
+      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+        XbSpinner(color: Theme.of(context).colorScheme.primary),
+        const SizedBox(width: XbTokens.s2),
+        Flexible(child: Text(label, style: TextStyle(color: t.onv, fontSize: 13))),
+      ]),
+    );
+  }
 }
 
 class _XbSpinnerState extends State<XbSpinner>
@@ -280,7 +299,7 @@ class XbSectionCard extends StatelessWidget {
 
 // ═══════════════════════════════ 标题 / 标签 ═══════════════════════════════
 
-/// 分组小标题（原型 .grp）：普通灰、13px、w600（去大写/字距，组间距加大）。
+/// 分组小标题（对应原型 .grp）：普通灰、13 dp、w600（去大写/字距，组间距加大）。
 class XbGroupLabel extends StatelessWidget {
   const XbGroupLabel(this.text, {super.key});
 
@@ -397,6 +416,7 @@ class XbListRow extends StatelessWidget {
     this.danger = false,
     this.showChevron = true,
     this.large = false,
+    this.plainIcon = false,
   });
 
   final IconData icon;
@@ -411,6 +431,7 @@ class XbListRow extends StatelessWidget {
   final VoidCallback? onTap;
   final bool danger;
   final bool showChevron;
+  final bool plainIcon;
 
   /// 桌面放大态（原型 `.minelist .li` 桌面精修）：行内距 9→14、图标 32→38、字号 14.5→15。
   final bool large;
@@ -437,7 +458,12 @@ class XbListRow extends StatelessWidget {
         padding: EdgeInsets.symmetric(vertical: large ? 14 : 9, horizontal: 4),
         child: Row(
           children: [
-            XbIconBadge(
+            if (plainIcon)
+              SizedBox(
+                width: 21, height: large ? 30 : 28,
+                child: Icon(icon, size: 19, color: danger ? scheme.error : t.onv),
+              )
+            else XbIconBadge(
               icon: icon,
               size: large ? 38 : 32,
               radius: large ? 11 : 8,
@@ -957,7 +983,7 @@ class XbSelectableOption extends StatelessWidget {
       ]) : child,
     );
     if (insetTag) return GestureDetector(onTap: onTap, behavior: HitTestBehavior.opaque, child: option);
-    // **始终预留顶部 11px 浮标空间**（不管有无 tag）：浮标浮进这块预留区，且有/无 tag 的卡
+    // **始终预留顶部 11 dp 浮标空间**（不管有无 tag）：浮标浮进这块预留区，且有/无 tag 的卡
     // 外形尺寸完全一致 —— 杜绝「无折扣卡(如月付)比有折扣卡矮一截、整行变形」（已被
     // plan_period_grid_test 尺寸断言锁定）。
     return GestureDetector(

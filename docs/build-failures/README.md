@@ -2,19 +2,73 @@
 
 <a id="构建失败经验索引"></a>
 
+### v0.9.5 · 上游 lint 与品牌兼容边界
+
+2026-12-14，Linux x64 / Flutter 3.50.1，`6802b8a3` 含工作区。最初 14 类失败中，`internal_marks` 在无 Git 的导出目录退出 128，并未扫描实际内容。使用隔离依赖、在真实 Git 根复核后，发现资料目录写法及坐标变量被误识别；文档改为已核实的链接或明确的相对地址，图标夹具按几何含义重命名。迁移测试 `show rsFeature` 和直接在断言里使用该开关均不属于裁剪器支持的形式，改用受支持条件并保留关闭前提。输入法、分层、导入、过期断点按源码修复，不修改对应检查条件。
+
+八项品牌兼容检查按规则、文件、原命中行及次数复核，清单与检查工具必须一起提供。独立反例首次漏带上游已有白名单的三个文件，原有字段有效性检查如期失败；补齐原始文件后 9 个对照通过。副本重复命中与新增代码分别触发全部八类失败，移除已登记声明也触发过期错误。真实 Git 检出纯 Dart 39 通过，动态本地化在授权隔离副本 4 通过。完整范围及后续升级要求见 [Docs 登记](https://github.com/wvjh3z/proxy-suite-docs/blob/main/PATCHES.md#v095-品牌-lint-兼容登记2026-12-14)。不将目录排除或重新采集全部失败作为修复方式。
+
+### v0.9.5 · 逐屏复查后的交易和大字回归
+
+2026-12-14，Linux x64 / Flutter 3.50.1，`6802b8a3` 含工作区。标准截图未覆盖 640×320 横屏及两倍字号：首启和普通更新原先只有中段能滚或内容固定，按钮落出视口；连接球、底栏固定空间与双列返佣标题也会溢出。改成整窗可滚、操作区可增长、球内大字紧凑排布、标题可换行。用实际拖动和命中检查按钮，不只判断存在。复用旧登录截图夹具时曾因新 `pumpShell` 已支持字号和亮度而重复注入 `brightness`；移除临时重复参数后登录及账户 32 例、交易 41 例通过。
+
+旧支付用例手动关闭二维码，掩盖收款后仍有付款入口的问题；补挂起 checkout、轮询先返回开通中、确认后移除本单路由、换号时保留覆盖弹窗等用例。完成订单文案变更后仅两张亮暗 PNG 各差 190 像素，用户批准后仅回写与候选图匹配的两张，普通模式重跑。新增代码静态检查的 4 处多行判断缺花括号已修正。最终含 golden 的品牌回归 4252 通过、12 跳过；上游 lint 独立 26 通过、14 失败，未作为通过项。详见 [Docs 复查材料](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/brand-ui-20261214/screen-audit.md)。未触发打包或真实交易。
+
+### v0.9.5 · 双端品牌界面实施与隔离回归
+
+2026-12-14，Linux x64 / Flutter 3.50.1，`6802b8a3` 含工作区。首页组合测试首次有三个文件编译失败：登录提示构造器使用了包语言版本未开启的私有命名参数。改成公开参数、初始化列表赋私有字段，不提升语言版本。手机大字和桌面侧栏对照另暴露固定时钟与系统时钟混用、320×640 首屏模式栏底部被遮挡。改为共享 `subscriptionExpiryProvider` 到期计时并收紧短屏间距，复核同步跨 7 天及过期边界、首屏模式和下滚 IP 均可达。
+
+首次非截图全回归 4083 通过、12 跳过、32 失败。隔离导出只取常用扩展名，漏掉两品牌 `system_icons/`、桌面协议配置、公开 localhost 测试证书及 21 处平台源文件，产生 13 个夹具失败。补齐可追踪文件，测试证书只取 `test/_fixtures/update_routing/localhost.{crt,key}`，不放宽签名或凭据范围。另 19 项为旧按钮类型、旧复制／收起提示和验证码夹具未设置启动就绪；同步断言，保留弹窗取消零写入、等宽、未就绪禁用与就绪后发送及 59/60 秒边界。独立复核了低于 90% 不提示、手动 IP 复核保留历史而切网清空、查询失败不恢复付款等负控。
+
+隔离副本按 `tool/flutter_check.py --no-pub` 串行复测，复用前述编辑器原生测试夹具。旧图对比 30 项差异中，游客我的夹具未传登录回调，导致按钮误拍为禁用；补回调并实际点击。过期未连接仍提示点击连接与自动优选，改为复用到期时钟；完成订单常驻提示不再宣称持续刷新。对照旧图的 30 项均为像素差异，用户批准后只替换核对通过的 30 张，关闭更新后重跑 57/57 通过。结果与材料见 [Docs 双端视觉记录](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/brand-ui-20261214/README.md)。不是正式编译或上架验收。
+
+### v0.9.5 · 登录与代理修复复核的 SDK 生成前置
+
+`xf-veln-fix-XRldYuud`，Linux x86_64，两品牌共用，客户端 `6802b8a3` 含工作区修复。直接在 `active/XFlclash` 运行 `flutter analyze --no-pub lib` 报 `SubscriptionModel.planId` 等 `undefined_getter`。该目录的包配置指向 `active/Xboard_sdk`，其 `lib/src/api/models` 无 Freezed 生成文件。按 DEVELOPMENT 使用准备好的隔离副本（SDK `bcc015ed`，同目录有 11 个 `.freezed.dart`），核对工作区变更文件后同命令通过。测试时要核对分析和组件验证使用的包配置，不在业务树手改生成物。非正式打包。
+
+同批补充凭据删除失败反馈后，首次完整回归 4109 通过、12 跳过、1 失败：`test/xboard/providers/logout_test.dart` 的持久化删除失败用例要求旧 `XboardServiceImpl.logout()` 仍报告已退出，实际返回失败。最初专项只覆盖新生命周期路径。保留旧入口对凭据删除失败的容错及记录，认证编排直接调用 `endSession` 时仍收到失败，两种入口均尝试清理展示缓存。未改旧断言，补测凭据失败、停用失败、延迟删除与重新登录。相同入口 `python3 tool/flutter_check.py --no-pub --reporter expanded test/common/proxy_test.dart test/xboard/ test/sdk_contract_test.dart test/_fixtures/` 最终 4110 通过、12 跳过。额外 `test/lint/` 仍为 26 通过、14 失败，与修复前相同，按路径去行号比较的 948 条诊断无变化。
+
+### v0.9.5 · 登录读取复核：桌面到期行与检查互斥
+
+Linux x86_64 隔离测试 `xf-load-xihqGkk6`，客户端 `6802b8a3` 加工作区改动、SDK `bcc015ed`、Docs `fa343ea` 加工作区改动。两品牌共用侧栏。首轮 `mine_tab_test.dart` 两个侧栏重试用例（有/无缓存）在显示套餐后触发 `_ChipExpiry` 横向溢出 6.8 逻辑像素。原测试取已过期的短文案，不覆盖较长剩余天数。默认 200 宽时，日期与剩余文案均未约束，Spacer 无法吸收负空间。改为保留日期，在其余宽度内只按需缩小剩余文案。回归保留默认栏宽，不放宽截图阈值。
+
+同一隔离副本完整回归进行中另启 `tool/flutter_check.py` 运行 `test/lint/`，脚本在测试前报 `Expected two enabled native build hooks`。脚本要求进入前两个钩子均开启，执行时临时关闭、退出时恢复。应在同一副本串行运行并核对 `pubspec.yaml` 恢复，不能手动打开正在测试的副本的钩子。此处为本地检查，不是正式打包。
+
+原入口复验：完整品牌回归 4067 通过、12 跳过；将到期日固定为测试时刻后 366 天以持续覆盖长文案，补验账号会话和我的两文件 82 项通过。额外 `test/lint/` 为 26 通过、14 失败；隔离副本仅还原本轮十个文件中的新增改动后同样为 26/14，失败测试集合一致，按路径去行号比较的 948 条诊断无增减。包括既有圆角、字体、图标和分层规则等，未将该套件记为通过。对照结束恢复本轮源码。
+
+### v0.9.5 · 完整品牌测试缺编辑器 Rust 动态库
+
+Linux 隔离副本关闭两个 Flutter 原生构建钩子后，`editor_save_owner_validation_test.dart` 的 `initEditorNative` 找不到 `librust_api.so`。这是测试前置失败，不是编辑器保存失败。按授权仅用 `plugins/rust_api/rust` 的锁定工具链和 `Cargo.lock` 编译测试库。宿主缺 GTK 开发文件时，将匹配发行版的 GTK 开发包及依赖解到用户测试目录，通过 `PKG_CONFIG_PATH`、`PKG_CONFIG_SYSROOT_DIR` 定位；不能仅确认 pkg-config 成功。私有目录若只有 `libatk-1.0.so` 开发链接而没有其 `.so.0` 目标，会链接失败；GLib/GIO/GObject 动态链接缺失可导致退选静态库并在加载时报告 `undefined symbol: sysprof_clock`。核对链接目标与宿主同架构运行库，补齐私有链接后重新链接，使用 `ldd -r` 检查动态依赖。
+
+通过 `FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR` 指向本次测试库目录、`LD_LIBRARY_PATH` 指向私有运行库目录，再走 `tool/flutter_check.py --no-pub`。单次保存实测通过，其余两个上游诊断按原开关跳过。正式 CI 使用 `.github/workflows/xboard-ci.yml` 的 Linux editor test library 步骤；不提交或发布本机库，不修改客户端原生构建开关。
+
+### v0.9.5 · 公告主题与 Windows 代理验证夹具
+
+公告改走品牌弹窗时，通用入口额外指定 `Colors.black54`，浅/深截图分别偏差 71.40%/61.83%。同环境还原旧入口，公告截图文件 8 项全部通过。使用 `customLayout` 保留路由默认遮罩及内容自有约束，仍在统一入口注入品牌主题；未更新基准图，公告截图与打开生命周期共 46 项通过。不要把普通对话框的宽度限制套到图片查看器。
+
+`win11-build` 的 `test_partial_proxy_failure_and_stop_retry` 首轮编译报 `E0308`：测试替身用结构体模拟 `PWSTR`，实际调用传入 `*mut u16`。改为指针别名后，Rust 1.99.0 编译并通过手动代理/PAC 的写入与通知正反例、关闭失败再试以及端口释放策略正负控。只替换系统边界，未写入 WinINet；不证明真实网络环境的流量路径。
+
+### v0.9.5 · Windows VC 原生快速检测误回退
+
+`win11-build` x64（Inno Setup 6.7.1）首次对照，`XbVcNativeReady=False`、`Test-XbRuntimeReady=True`。两个注册表视图均为 `Installed=1`、`Version=v14.52.37029.00`，三个系统 DLL 的文件版本均为 `14.52.37029.0`。原生代码对 `VersionToStr` 回写文本做相等判断，末段 `00` 格式化为 `0` 后被误拒；完整检查仍会正确跳过安装。
+
+`vc_runtime.iss` 改为验证四段十进制和每段 0–65535，再按打包数值比较。复验同机两路均为 True。`tool/test/windows_vc_diagnostics_native_test.py` 用可控输入覆盖 `.00`、最低版本、备用注册表视图、未安装、旧版、缺段、溢出、缺 DLL、异常和跨架构回退；静默夹具验证直接跳过和完整检查的 0/3010/1641/失败。该次为独立脚本和安装向导夹具，未走完整品牌 maker、真实 VC 安装或 ARM64 设备。
+
 ### v0.9.5 · Jenkins 品牌 B Windows AMD64 build 53：CMake 找不到 NuGet 和 JNI
 
 [首次构建](https://jenkins.daishu.icu/job/xflclash/job/brand-b-windows-amd64-e6b8c9fc6145/1/console) 已完成品牌注入及打包器预检，`flutter build windows` 配置插件时报告 NuGet 不在 PATH、`FindJNI` 缺 `JAVA_INCLUDE_PATH/JAVA_INCLUDE_PATH2/JVM`，未归档 EXE。包工具预检不验证这两项。按既有 Windows 候选经验，在本任务准备阶段检查完整 JDK 的两个头文件和 `lib/jvm.lib`，需要时下载并验官方摘要；校验 NuGet 6.14.0 的 Microsoft Authenticode 签名，将两者注入打包进程，并运行 VC payload `DownloadOnly`。不修改机器级 PATH。[第二次构建](https://jenkins.daishu.icu/job/xflclash/job/brand-b-windows-amd64-e6b8c9fc6145/2/console) 使用同一源码快照和产品编号；以实际 CMake 配置通过、正式 EXE 归档及摘要核对为验收边界。
 
 第二次构建下载的 JDK ZIP 已通过官方 SHA-256 校验；当前 Git Bash 环境选中的 `tar.exe` 报 `This does not look like a tar archive`，退出 2，未进入打包。仅将该 ZIP 的解包步骤换成 PowerShell `Expand-Archive -LiteralPath`，保留解包前校验和解包后 JNI 头文件/JVM 库检查；[第三次构建](https://jenkins.daishu.icu/job/xflclash/job/brand-b-windows-amd64-e6b8c9fc6145/3/console) 沿用同一快照。
 
-第三次通过 ZIP 校验及解包，但 VC 预热的 `-File` 被 Windows 脚本执行策略拒绝（`UnauthorizedAccess`），未归档 EXE。后续迁往固定 [windows-amd64](https://jenkins.daishu.icu/job/xflclash/job/windows-amd64/)：任务级 RemoteSigned、真实 CMake x64 JNI/ATL 编译和下载校验前置；不更改主机级策略。预检和最终包分开验收。
+第三次通过 ZIP 校验及解包，但 VC 预热的 `-File` 被 Windows 脚本执行策略拒绝（`UnauthorizedAccess`），未归档 EXE。后续迁往固定 [windows-amd64](https://jenkins.daishu.icu/job/xflclash/job/windows-amd64/)：任务级 RemoteSigned、真实 CMake x64 JNI/ATL 编译和下载校验前置；不更改主机级策略。[固定任务 #2](https://jenkins.daishu.icu/job/xflclash/job/windows-amd64/2/) 通过预检和正式打包，品牌 B build 53 的 EXE 已按 SHA256SUMS 回读。未做 Windows 安装验收。
+
+后续固定任务 #3 在服务账户长路径下解压 Dart SDK 的 DevTools 深层文件失败。改用 `C:/xb/f/<Flutter 完整修订>`，保留修订、引擎标记、Dart 文件摘要校验。独立工作区 [#4](https://jenkins.daishu.icu/job/xflclash/job/windows-amd64/4/) 冷准备 116 秒、[#5](https://jenkins.daishu.icu/job/xflclash/job/windows-amd64/5/) 命中 8 秒。两次只预检，不代表全量编译提速 108 秒。
 
 ### v0.9.5 · Jenkins Android ARM64 #20：品牌 B build 52 预检失败
 
-[上传 #18](https://jenkins.daishu.icu/job/xflclash/job/upload-source-snapshot/18/) 已确认 `SNAPSHOT_READY 9be435b7f048`；[构建 #20](https://jenkins.daishu.icu/job/xflclash/job/android-arm64/20/) 的 `reports/jenkins-source.json` 也记录了同一快照。三仓检出命令均成功。`preflight` 实际通过 `/var/lib/jenkins-agent/tools/v091/run` 执行，返回 `Build adapter failed: ValueError`，没有异常详情，也没有 APK。安装任务未能回读 `TOOLCHAIN_READY`。已确认的配置偏差是 ARM64 任务仍固定使用旧启动器；这不能单独证明哪项预检抛出了异常。待节点确认锁定的 Flutter 3.50.1 安装收据并使 ARM64 任务使用 `.toolchains/run-xflclash-android` 后，用同一快照验证预检及正式签名产物；尚未修复或通过验收。
+[上传 #18](https://jenkins.daishu.icu/job/xflclash/job/upload-source-snapshot/18/) 已确认 `SNAPSHOT_READY 9be435b7f048`；[构建 #20](https://jenkins.daishu.icu/job/xflclash/job/android-arm64/20/) 的 `reports/jenkins-source.json` 也记录了同一快照。三仓检出命令均成功。`preflight` 实际通过 `/var/lib/jenkins-agent/tools/v091/run` 执行，返回 `Build adapter failed: ValueError`，没有异常详情，也没有 APK。安装任务未能回读 `TOOLCHAIN_READY`。已确认的配置偏差是 ARM64 任务仍固定使用旧启动器；这不能单独证明哪项预检抛出了异常。后续安装 #7 已返回 `TOOLCHAIN_READY`；#21 仍使用旧入口并在同一步骤失败。仅将 ARM64 任务的 RUNNER 改为 `.toolchains/run-xflclash-android` 后，[#22](https://jenkins.daishu.icu/job/xflclash/job/android-arm64/22/) 用同一快照和产品编号通过预检、签名与 APK 校验。不能外推 ARM32。
 
-[后续安装任务 #4](https://jenkins.daishu.icu/job/xflclash/job/install-flutter-sdk/4/console) 在下载 Flutter 3.50.1 时失败：900 秒收到 437,761,889 / 1,518,418,752 字节，curl 报 28；外层 Python 随后触发 `TimeoutExpired`。当前安装器的 curl 单次上限为 900 秒，外层总上限为 940 秒，不能容纳第二次完整尝试。未产生安装成功回执，未触发后续签名构建；这是安装任务自身的失败原因，不是 #20 的异常详情。
+[后续安装任务 #4](https://jenkins.daishu.icu/job/xflclash/job/install-flutter-sdk/4/console) 在下载 Flutter 3.50.1 时失败：900 秒收到 437,761,889 / 1,518,418,752 字节，curl 报 28；外层 Python 随后触发 `TimeoutExpired`。当时安装器的 curl 单次上限为 900 秒，外层总上限为 940 秒，不能容纳第二次完整尝试。未产生安装成功回执，未触发后续签名构建；这是安装任务自身的失败原因，不是 #20 的异常详情。调整为每次 90 分钟、最多 3 次、外层 272 分钟。#5 是节点连接断开，#6 由用户要求停止；调整节点 IP 偏好后 [#7](https://jenkins.daishu.icu/job/xflclash/job/install-flutter-sdk/7/) 成功，日志未记录实际 IP 协议，不能单独归因。
 
 ### v0.9.5 · 品牌 B build 51：Windows AMD64 准备 Flutter 失败
 
@@ -111,7 +165,7 @@ Windows 安装器源码夹具首次因仍查找 v0.9.3 C++ `ProxyPluginClearStal
 
 ### v0.9.3 · Windows 安装器收尾原生夹具（2026-12-05）
 
-新夹具首次在中文 Windows 构建机运行时使用默认 GBK 读取 UTF-8 ISS 导致解码失败，改为显式 `utf-8-sig`。预置旧版文件使 Inno 弹出已有目录确认而阻塞自动化，仅测试模板禁用 DirExistsWarning；真实 Retry 用例初版在安装目录尚未确定的页面读取 `{app}`，现改为 Ready 页传递专属夹具 PID，在该进程窗口中实际点击重试。修订后 7 个收尾用例全部通过，正式产品模板不关闭目录提示，不以无害夹具替代正式出包/重启验收。详见 Docs 的 `evidence/windows-vc-finish-20261205/result.json`。
+新夹具首次在中文 Windows 构建机运行时使用默认 GBK 读取 UTF-8 ISS 导致解码失败，改为显式 `utf-8-sig`。预置旧版文件使 Inno 弹出已有目录确认而阻塞自动化，仅测试模板禁用 DirExistsWarning；真实 Retry 用例初版在安装目录尚未确定的页面读取 `{app}`，现改为 Ready 页传递专属夹具 PID，在该进程窗口中实际点击重试。修订后 7 个收尾用例全部通过，正式产品模板不关闭目录提示，不以无害夹具替代正式出包/重启验收。详见 [Windows VC 收尾验证](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/windows-vc-finish-20261205/result.json)。
 
 ## 按底座版本查阅
 
@@ -244,7 +298,7 @@ Jenkins android-arm64 #6（A/build54，冻结源04ca3d59d1f6）181149ms后FAILUR
 
 `test-20261111-192950`退出1：新增工具栏用例在菜单tap后立即读取目标标签，未等待Prism返回动画。按同文件原有交互用例等待pumpAndSettle，再检查目标分组，随后29项通过。`test-20261111-193604`退出1：工具栏预留44px入口后，模式切换夹具仍假设此前分组文本中心在视口内，tap命中点为负X，业务选择保持GLOBAL。先ensureVisible并等待滚动稳定再tap；保留模式切换/分组归属断言，并增加Android圆形/桌面文字入口接线断言，随后16项通过。不扩大页面宽度、不关闭warnIfMissed、不删行为断言消红。
 
-原红日志是失败前提证据，修正后的相同入口为正控；没有把夹具问题当成生产测速失败或触发应用构建。受测8份源码摘要、全部命令/退出码与21份日志索引保存在Docs的[evidence/surface-delay-20261111/results.json](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/surface-delay-20261111/results.json)。真实倒计时到期、golden、Android/桌面设备视觉和新包仍待验。
+原红日志是失败前提证据，修正后的相同入口为正控；没有把夹具问题当成生产测速失败或触发应用构建。受测8份源码摘要、全部命令/退出码与21份日志索引保存在[测速验证报告](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/surface-delay-20261111/results.json)。真实倒计时到期、golden、Android/桌面设备视觉和新包仍待验。
 
 ### 套餐右上价格基线回归（2026-11-11）
 
@@ -310,7 +364,7 @@ ARM Runner已切VS2026，不能沿用x64的MSVC19.44/CRT14.44最低要求。在�
 
 固定Flutter3.47.6的BuildWindowsCommand没有目标切换参数，按宿主选择x64/ARM64；因此不能用在x64主机安装ARM64 MSVC来证明正式Flutter整包可交叉构建。用户选择windows-11-arm原生Runner，WIN11-BUILD做既有x64/原生夹具检查。旧QuickJS x64 DLL与客服旧Loader阻塞已随依赖演进改变，不能照旧版失败禁用新目标，也不能由上游出包宣称品牌安装器/更新通过。
 
-前置检查首次缺固定distributor源码，按checkout_distributor准备后通过。新宿主检查用未解析的dart批处理名触发WinError2，改为FLUTTER_ROOT内真实dart.exe后正控0、错误目标负控1。Windows app.so由AotElfRelease生成，成品守卫必须区分PE原生模块与ELF AOT；已复用现有ELF解析器，并覆盖两品牌的错DLL/错AOT负控。VC配置必须按实际runner生成，ARM64策略查ARM64注册表/编译器/CRT，而不是仅允许发行名称。40策略、9子进程、两品牌×两架构20项真实Inno编译及Dart4项通过；正式ARM64整包与设备结果见Docs的evidence/windows-arm64-v093-20261111（[初始证据提交](https://github.com/wvjh3z/proxy-suite-docs/commit/815464ee13d5f3bc5b3a4995720a1ccbd5ced7f4)，后续沿任务分支维护），本段不代替实际构建回执。
+前置检查首次缺固定distributor源码，按checkout_distributor准备后通过。新宿主检查用未解析的dart批处理名触发WinError2，改为FLUTTER_ROOT内真实dart.exe后正控0、错误目标负控1。Windows app.so由AotElfRelease生成，成品守卫必须区分PE原生模块与ELF AOT；已复用现有ELF解析器，并覆盖两品牌的错DLL/错AOT负控。VC配置必须按实际runner生成，ARM64策略查ARM64注册表/编译器/CRT，而不是仅允许发行名称。40策略、9子进程、两品牌×两架构20项真实Inno编译及Dart4项通过；正式ARM64整包与设备结果见[Windows ARM64 验证目录](https://github.com/wvjh3z/proxy-suite-docs/tree/main/evidence/windows-arm64-v093-20261111)（[初始证据提交](https://github.com/wvjh3z/proxy-suite-docs/commit/815464ee13d5f3bc5b3a4995720a1ccbd5ced7f4)，后续沿任务分支维护），本段不代替实际构建回执。
 
 ### 品牌分组菜单回归（2026-11-11）
 
@@ -594,7 +648,7 @@ Windows测试控制器长时间无返回时，先检查是否已创建本批隔�
 
 ### v0.9.3：移动弹窗截图夹具与最终源码复验
 
-2026-11-23 七组弹窗修订的临时截图夹具曾把字体 import 注入在 `library;` 前，测试文件编译失败；改为合法指令顺序后重新打开退出登录和佣金划转并截图。最后一次样式缩进整理还误将同一行外层 `Expanded(` 复制到更新按钮命名参数前，分析器报告缺参和不匹配括号；移除多余前缀后以实际工作区文件重跑。负控为上述编译／静态分析错误，正控为授权机最终 `flutter analyze --no-pub lib/xboard` 无问题、相关 262 项通过及九张状态图。未触发 APK 构建或发布，证据见 sibling Docs 的 `evidence/mobile-dialog-parity-20261123/README.md`。
+2026-11-23 七组弹窗修订的临时截图夹具曾把字体 import 注入在 `library;` 前，测试文件编译失败；改为合法指令顺序后重新打开退出登录和佣金划转并截图。最后一次样式缩进整理还误将同一行外层 `Expanded(` 复制到更新按钮命名参数前，分析器报告缺参和不匹配括号；移除多余前缀后以实际工作区文件重跑。负控为上述编译／静态分析错误，正控为授权机最终 `flutter analyze --no-pub lib/xboard` 无问题、相关 262 项通过及九张状态图。未触发 APK 构建或发布，证据见[移动弹窗验收记录](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/mobile-dialog-parity-20261123/README.md)。
 
 第二轮将公告确认按钮从 52dp 收至 50dp 后，底部弹层整体位置随高度改变，旧亮／暗截图分别有 6.81%／5.07% 像素差异。隔离测试机仅回置该高度为 52dp，原四项公告测试全部恢复通过；再恢复 50dp 候选、采用对应 Flutter 实际渲染，相关 207 项全通过。此负正控针对截图差异，不代表 Android 真机或发布验收。
 

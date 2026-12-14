@@ -114,10 +114,16 @@ void main() {
             action();
             await t.pump();
             expect(calls, 1);
-            expect(find.text('检测中…'), findsOneWidget);
+            expect(find.text('正在检测登录线路'), findsOneWidget);
+            expect(find.text('重新检测'), findsNothing);
             expect(find.text('正在登录…'), findsNothing);
-            expect(find.descendant(of: find.byType(LoginSheet),
-                matching: find.byType(CircularProgressIndicator)), findsNothing);
+            expect(
+              find.descendant(
+                of: find.byType(LoginSheet),
+                matching: find.byType(CircularProgressIndicator),
+              ),
+              findsNothing,
+            );
             expect(
               t.widget<FilledButton>(find.byType(FilledButton).last).onPressed,
               isNull,
@@ -148,7 +154,7 @@ void main() {
               probes[0].complete(true);
               await t.pump();
               expect(selected, isEmpty);
-              expect(find.text('检测中…'), findsOneWidget);
+              expect(find.text('正在检测登录线路'), findsOneWidget);
               expect(
                 t
                     .widget<FilledButton>(find.byType(FilledButton).last)
@@ -163,7 +169,8 @@ void main() {
               probes[0].complete(true);
               await t.pumpAndSettle();
             }
-            expect(find.text('线路已更新，请重新登录。'), findsOneWidget);
+            expect(find.text('已找到可用线路'), findsOneWidget);
+            expect(find.text('请点击下方「登录」继续。'), findsOneWidget);
             expect(selected, ['https://fixture.test']);
             expect(
               t

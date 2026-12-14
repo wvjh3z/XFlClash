@@ -10,7 +10,6 @@ library;
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/xb_invite.dart';
@@ -26,11 +25,13 @@ import '../util/format.dart';
 import '../util/money_input.dart';
 import '../widgets/xb_network_read_recovery.dart';
 import '../widgets/xb_components.dart';
+import '../widgets/xb_copy_action.dart';
 import '../widgets/xb_feedback.dart' show xbBrandColor, xbToast;
 import '../widgets/xb_share_links.dart';
 import '../widgets/xb_theme.dart'
     show xbDialogRoute, xbPush, xbShowDialog, XbTokens;
-import '../widgets/xb_ui_kit.dart' show XbBrandScaffold, XbGradientAction;
+import '../widgets/xb_ui_kit.dart' show XbBrandScaffold;
+import '../widgets/xb_purchase_confirmation.dart' show XbPurchaseActions;
 import 'commission_records_page.dart';
 import 'commission_read_view.dart';
 import 'commission_pending_review.dart';
@@ -58,6 +59,7 @@ class _InviteBody extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final async = ref.watch(inviteInfoProvider);
     return CommissionReadView<XbInviteInfo>(
+      key: ValueKey(ref.watch(commissionReadOwnerProvider)),
       data: async, errorText: '加载邀请信息失败', skeleton: XbSkeletonKind.invite,
       content: _content,
       onPull: () {
@@ -315,18 +317,20 @@ class _BalanceCard extends ConsumerWidget {
           children: [
             Icon(icon, size: 14, color: Colors.white.withValues(alpha: 0.92)),
             const SizedBox(width: 5),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                color: Colors.white.withValues(alpha: 0.9),
+            Flexible(
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Colors.white.withValues(alpha: 0.9),
+                ),
               ),
             ),
           ],
         ),
         const SizedBox(height: 6),
         // 金额：XbFitText.rich 保证一行完整显示（够位原尺寸、超宽整体缩放，绝不省略号，框架）；
-        // 货币符号小字（原型 .invbal-num .cur 17px / 数字 30px）。
+        // 货币符号小字（对应原型 .invbal-num .cur，Flutter 字号 17 dp / 数字 30 dp）。
         XbFitText.rich(
           TextSpan(
             children: [
@@ -408,8 +412,7 @@ class _BalanceCard extends ConsumerWidget {
                 Flexible(
                   child: Text(
                     label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 13.5,
                       fontWeight: FontWeight.w600,
@@ -664,6 +667,7 @@ class _ShareLinksState extends ConsumerState<_ShareLinksSection> {
       }
     }
     final link = previous;
+    final code = widget.code?.trim();
     if (!async.hasError && !async.isLoading && link?.enabled != true) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -672,11 +676,15 @@ class _ShareLinksState extends ConsumerState<_ShareLinksSection> {
         if (async.isLoading) const LinearProgressIndicator(minHeight: 2),
         if (async.error is ShareServicePreparing) const Text('分享服务准备中…')
         else if (async.hasError) TextButton(onPressed: retry, child: const Text('分享链接加载失败 · 重试')),
-        if (link != null && link.enabled) XbShareLinksCard(
-          primaryUrl: link.primaryUrl,
-          backupUrl: link.backupUrl,
-          inviteCode: widget.code,
-        ),
+        if (link != null && link.enabled)
+          if (code == null || code.isEmpty)
+            const Text('取得有效邀请码后，才可复制邀请链接。')
+          else
+            XbShareLinksCard(
+              primaryUrl: link.primaryUrl,
+              backupUrl: link.backupUrl,
+              inviteCode: code,
+            ),
       ],
     );
   }
@@ -684,35 +692,15 @@ class _ShareLinksState extends ConsumerState<_ShareLinksSection> {
 
 // ───────────────────────── 邀请码卡 ─────────────────────────
 
-class _InviteCodeCard extends ConsumerStatefulWidget {
+class _InviteCodeCard extends ConsumerWidget {
   const _InviteCodeCard({required this.code});
   final String? code;
 
   @override
-  ConsumerState<_InviteCodeCard> createState() => _InviteCodeCardState();
-}
-
-class _InviteCodeCardState extends ConsumerState<_InviteCodeCard> {
-  bool copying = false;
-
-  Future<void> _copy(String code) async {
-    if (copying) return;
-    setState(() => copying = true);
-    try {
-      await Clipboard.setData(ClipboardData(text: code));
-      if (mounted && widget.code == code) xbToast(context, '邀请码已复制');
-    } catch (_) {
-      if (mounted && widget.code == code) xbToast(context, '复制失败，请重试');
-    } finally {
-      if (mounted) setState(() => copying = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final t = XbTokens.of(context);
     final brand = Theme.of(context).colorScheme.primary;
-    final code = widget.code ?? '';
+    final code = this.code?.trim() ?? '';
     final hasCode = code.isNotEmpty;
     return XbCard(
           child: Column(
@@ -768,7 +756,11 @@ class _InviteCodeCardState extends ConsumerState<_InviteCodeCard> {
                 ],
               ),
               const SizedBox(height: 12),
-              Container(
+              XbCopyAction(
+                label: '邀请码',
+                text: code,
+                primary: true,
+                builder: (button) => Container(
                 decoration: BoxDecoration(
                   color: Color.alphaBlend(brand.withValues(alpha: 0.06), t.sfc),
                   borderRadius: BorderRadius.circular(XbTokens.rMd),
@@ -805,24 +797,9 @@ class _InviteCodeCardState extends ConsumerState<_InviteCodeCard> {
                       ),
                     ),
                     const SizedBox(width: 10),
-                    XbGradientAction(
-                      busyLabel: copying ? '正在复制…' : null,
-                      radius: 12,
-                      height: 40,
-                      padding: const EdgeInsets.symmetric(horizontal: 15),
-                      keepMaterialDisabled: true,
-                      shadow: BoxShadow(
-                        color: brand.withValues(alpha: .5), blurRadius: 12,
-                        offset: const Offset(0, 5), spreadRadius: -6,
-                      ),
-                      onPressed: hasCode ? () => _copy(code) : null,
-                      child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                        Icon(Icons.content_copy, size: 15),
-                        SizedBox(width: 5),
-                        Text('复制', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                      ]),
-                    ),
+                    button,
                   ],
+                ),
                 ),
               ),
               const SizedBox(height: 11),
@@ -1197,9 +1174,12 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
       ),
       actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
       actions: [
-        _DialogActions(
+        XbPurchaseActions(
           confirmLabel: '确认划转',
-          submitting: _submitting,
+          cancelLabel: '取消',
+          labelSize: 14,
+          onCancel: _submitting ? null : () => Navigator.of(context).pop(),
+          busyLabel: _submitting ? '正在处理划转…' : null,
           onConfirm: _submit,
         ),
       ],
@@ -1274,52 +1254,5 @@ class _TransferRow extends StatelessWidget {
         ],
       ),
     );
-  }
-}
-
-class _DialogActions extends StatelessWidget {
-  const _DialogActions({
-    required this.confirmLabel,
-    required this.submitting,
-    required this.onConfirm,
-  });
-  final String confirmLabel;
-  final bool submitting;
-  final VoidCallback onConfirm;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = XbTokens.of(context);
-    return IntrinsicHeight(child: Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(
-          child: SizedBox(
-            height: 46,
-            child: FilledButton(
-              onPressed: submitting ? null : () => Navigator.of(context).pop(),
-              style: FilledButton.styleFrom(
-                backgroundColor: t.sfc,
-                foregroundColor: t.on,
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(XbTokens.rMd),
-                ),
-              ),
-              child: const Text('取消'),
-            ),
-          ),
-        ),
-        const SizedBox(width: 11),
-        Expanded(
-          child: XbGradientAction(
-            onPressed: onConfirm,
-            busyLabel: submitting ? '正在处理划转…' : null,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            child: Text(confirmLabel),
-          ),
-        ),
-      ],
-    ));
   }
 }

@@ -13,6 +13,7 @@ class XbIpStatus {
     this.ip,
     this.countryCode,
     this.failed = false,
+    this.networkChanged = false,
   });
 
   /// 检测中（首测 / 重测进行中）。
@@ -20,6 +21,7 @@ class XbIpStatus {
 
   /// Last lookup failed; a retained IP is historical, not a fresh success.
   final bool failed;
+  final bool networkChanged;
 
   /// 出口 IP（null = 未知 / 超时）。
   final String? ip;
@@ -43,14 +45,15 @@ class XbNetworkAdapter {
       ip: s.result?.ip,
       countryCode: s.result?.countryCode,
       failed: s.failed,
+      networkChanged: s.networkChanged,
     );
   }
 
   /// 强制重新检测（IP 卡刷新按钮用）。
   ///
-  /// 立即清空旧值并重测，不销毁 provider。
+  /// 同网络手动复核可显示上次结果；变化时由 provider 立即清空。
   void forceCheck(WidgetRef ref) {
-    ref.read(xbExitIpProvider.notifier).refresh(immediate: true);
+    ref.read(xbExitIpProvider.notifier).refresh(immediate: true, preserveResult: true);
   }
 }
 

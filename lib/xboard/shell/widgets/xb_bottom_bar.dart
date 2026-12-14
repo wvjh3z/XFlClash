@@ -9,6 +9,7 @@ library;
 import 'package:material_ui/material_ui.dart';
 
 import '../../widgets/xb_motion.dart';
+import '../../widgets/xb_theme.dart' show XbTokens;
 
 /// 底栏单项数据。
 class XbBottomBarItem {
@@ -103,16 +104,16 @@ class _XbBottomBarState extends State<XbBottomBar> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final t = XbTokens.of(context);
     return Material(
-      color: Color.alphaBlend(scheme.surfaceContainerLow.withValues(alpha: 0.72), scheme.surface),
+      color: t.actionSurface,
       child: SafeArea(
         top: false,
         minimum: const EdgeInsets.only(bottom: 12),
         child: Container(
-          height: 68,
+          constraints: const BoxConstraints(minHeight: 68),
           padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(border: Border(top: BorderSide(color: scheme.outlineVariant))),
+          decoration: BoxDecoration(border: Border(top: BorderSide(color: t.line))),
           child: Listener(
             onPointerDown: (event) => _pressed.add(event.pointer),
             onPointerUp: (event) => _pressed.remove(event.pointer),
@@ -151,26 +152,19 @@ class _XbBottomBarSlot extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     // 选中态主题色，未选中态 onSurfaceVariant（R1.5 / R8.1）。
-    final color = selected ? scheme.primary : scheme.onSurfaceVariant;
+    final color = selected
+        ? (scheme.brightness == Brightness.dark ? XbTokens.of(context).alertInk : scheme.primary)
+        : scheme.onSurfaceVariant;
     return InkResponse(
       onTap: onTap,
       radius: 48,
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          // 选中态图标底加品牌色药丸（原型 .nav .it.on .ic{background:brand 13%}）。
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
+          SizedBox(
             width: 60,
             height: 32,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: selected
-                  ? scheme.primary.withValues(alpha: 0.13)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(16),
-            ),
             // 选中图标轻微放大回弹（未选中 0.9 → 选中 1.0，emphasized 带过冲 = pop）。
             child: AnimatedScale(
               scale: selected ? 1.0 : 0.9,
@@ -179,7 +173,7 @@ class _XbBottomBarSlot extends StatelessWidget {
                   : const Duration(milliseconds: 260),
               curve: XbMotion.emphasized,
               child: Icon(selected ? item.selectedIcon : item.icon,
-                  color: color, size: 24),
+                  color: color, size: 22),
             ),
           ),
           const SizedBox(height: 4),

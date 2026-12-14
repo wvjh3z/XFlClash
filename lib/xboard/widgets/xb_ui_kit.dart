@@ -114,6 +114,51 @@ class XbBrandScaffold extends StatelessWidget {
   }
 }
 
+/// Secondary action on a neutral panel. Destructive and store options have
+/// their own semantics and must not inherit this style automatically.
+class XbSecondaryAction extends StatelessWidget {
+  const XbSecondaryAction({
+    super.key,
+    required this.onPressed,
+    this.height = 46,
+    this.labelSize = 14,
+    this.busyLabel,
+    required this.child,
+  });
+
+  final VoidCallback? onPressed;
+  final double height;
+  final double labelSize;
+  final String? busyLabel;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = XbTokens.of(context);
+    final enabled = onPressed != null && busyLabel == null;
+    return OutlinedButton(
+      onPressed: enabled ? onPressed : null,
+      style: OutlinedButton.styleFrom(
+        backgroundColor: t.actionSurface,
+        foregroundColor: t.on,
+        disabledForegroundColor: t.onv,
+        disabledBackgroundColor: t.sfc,
+        side: BorderSide(color: enabled ? t.actionEdge : t.line),
+        minimumSize: Size(0, height),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(XbTokens.rButton),
+        ),
+        textStyle: TextStyle(fontSize: labelSize, fontWeight: FontWeight.w600),
+      ),
+      child: busyLabel == null
+          ? child
+          : Text(busyLabel!, textAlign: TextAlign.center),
+    );
+  }
+}
+
 class XbGradientAction extends StatelessWidget {
   const XbGradientAction({super.key, required this.onPressed, required this.child, this.busyLabel, this.height = 46, this.padding, this.tintWhenDisabled = false, this.radius = XbTokens.rButton, this.shadow, this.keepMaterialDisabled = false});
   final VoidCallback? onPressed;

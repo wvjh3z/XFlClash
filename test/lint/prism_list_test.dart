@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'brand_compatibility.dart';
 import 'sources.dart';
 
 final _flutterList = RegExp(
@@ -20,6 +21,7 @@ const _allowed = {
 void main() {
   test('lazily built lists in lib use PrismListView or SliverPrismList', () {
     final offenders = <String>[];
+    final brand = BrandCompatibility('prism_list');
     for (final entity in sourceEntities()) {
       if (entity is! File || !entity.path.endsWith('.dart')) {
         continue;
@@ -29,14 +31,17 @@ void main() {
         continue;
       }
       final source = entity.readAsStringSync();
+      final lines = source.split('\n');
       for (final match in _flutterList.allMatches(source)) {
         final line = '\n'.allMatches(source.substring(0, match.start)).length;
+        if (brand.accepts(path, lines[line])) continue;
         offenders.add(
           '$path:${line + 1} — ${match[0]} lays out every row a scrollbar '
           'drag passes; use the prism_list equivalent.',
         );
       }
     }
+    offenders.addAll(brand.stale);
     expect(offenders, isEmpty, reason: offenders.join('\n'));
   });
 }

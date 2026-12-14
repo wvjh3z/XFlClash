@@ -9,7 +9,8 @@ import '../util/format.dart';
 import '../util/period_label.dart';
 import '../widgets/xb_feedback.dart' show xbBrandColor;
 import '../widgets/xb_theme.dart' show xbShowDialog, XbTokens;
-import '../widgets/xb_ui_kit.dart' show XbGradientAction;
+import '../widgets/xb_components.dart' show XbHairline;
+import '../widgets/xb_ui_kit.dart' show XbGradientAction, XbSecondaryAction;
 import 'sentry_bootstrap.dart';
 
 export '../models/confirmed_order.dart';
@@ -114,31 +115,21 @@ class _ExistingOrderDialog extends StatelessWidget {
               Text(conflict.sameSelection ? '本次套餐和周期与原订单相同。' : '本次选择与原订单不同',
                   textAlign: TextAlign.start, style: note),
               const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: t.sf,
-                  border: Border.all(color: t.line),
-                  borderRadius: BorderRadius.circular(XbTokens.rMd),
-                ),
-                child: Column(children: [
-                  comparison('待支付订单', conflict.existingPlanName,
-                      '${planPeriodLabel(conflict.existingPeriod)} · $due'),
-                  Divider(height: 17, thickness: 1, color: t.line),
-                  comparison('本次下单', conflict.quote.planName,
-                      '${planPeriodLabel(conflict.quote.period)} · $estimate'),
-                ]),
-              ),
+              const XbHairline(),
+              comparison('待支付订单', conflict.existingPlanName,
+                  '${planPeriodLabel(conflict.existingPeriod)} · $due'),
+              const XbHairline(),
+              comparison('本次下单', conflict.quote.planName,
+                  '${planPeriodLabel(conflict.quote.period)} · $estimate'),
+              const XbHairline(),
               const SizedBox(height: 10),
               Text('确认后，将取消原订单，按本次选择重新下单。', style: note),
             ]),
           )),
           const SizedBox(height: 16),
           IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Expanded(child: OutlinedButton(
-              style: OutlinedButton.styleFrom(foregroundColor: t.onv, side: BorderSide(color: t.line),
-                  minimumSize: const Size(0, 44), padding: buttonPadding,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            Expanded(child: XbSecondaryAction(
+              height: 44,
               onPressed: () => Navigator.of(context).pop(false),
               child: const Text('再想想', textAlign: TextAlign.center, style: buttonText),
             )),

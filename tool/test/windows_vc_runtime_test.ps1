@@ -24,6 +24,20 @@ function Case([string]$Name, [scriptblock]$Body) {
     Write-Output "PASS $Name"
 }
 try {
+    Case 'native and full policies use the same runner architecture and minimum' {
+        foreach ($arch in @('x64', 'arm64')) {
+            $selected = Read-XbRuntimeConfig (Join-Path $repoRoot 'tool/windows/vc_runtime.json') $arch
+            Write-XbRuntimePolicy $fixture $selected
+            $full = Read-XbRuntimeConfig (Join-Path $fixture 'vc_runtime.json')
+            $native = @(Get-Content (Join-Path $fixture 'vc_runtime_policy.iss'))
+            Assert-Equal $native.Count 2
+            Assert-Equal $native[0] ('#define XbVcArch "' + $arch + '"')
+            Assert-Equal $native[1] ('#define XbVcMinimum "' + $full.minimumVersion + '"')
+            Assert-Equal $full.architecture $arch
+        }
+        $selected.minimumVersion = '14.44.65536.0'
+        Assert-Throws { Write-XbRuntimePolicy $fixture $selected }
+    }
     Case 'numeric version comparison and optional v prefix' {
         Assert-Equal (ConvertTo-XbVersion 'v14.44.35211.0') $minimum
         Assert-Equal ((ConvertTo-XbVersion '14.9.99999.0') -lt $minimum) $true

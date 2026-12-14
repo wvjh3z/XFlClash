@@ -7,6 +7,7 @@ library;
 import 'package:fl_clash/xboard/widgets/xb_emoji_text.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
@@ -21,6 +22,8 @@ import 'package:fl_clash/xboard/widgets/xb_theme.dart' show xbPush;
 import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbBrandScaffold, XbGradientAction;
 import 'package:fl_clash/xboard/widgets/xb_update_dialog.dart';
 import 'legal_pages.dart';
+import '../providers/auth_state_provider.dart';
+import '../widgets/xb_copy_action.dart';
 import '../widgets/xb_network_read_recovery.dart';
 
 /// 自定义关于页。
@@ -33,12 +36,53 @@ class XbAboutPage extends ConsumerWidget {
   }
 }
 
+class _DesktopVersions extends ConsumerWidget {
+  const _DesktopVersions({required this.package});
+  final Future<PackageInfo> package;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(authStateProvider);
+    final revision = ref.read(authStateProvider.notifier).sessionRevision;
+    Widget version(IconData icon, String label, String value) => XbCopyAction(
+      key: ValueKey((revision, label)),
+      label: label,
+      text: value,
+      builder: (button) => Row(
+        children: [
+          Icon(icon, size: 18),
+          const SizedBox(width: 8),
+          Text(label),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(value.isEmpty ? '—' : value, textAlign: TextAlign.end),
+          ),
+          const SizedBox(width: 8),
+          button,
+        ],
+      ),
+    );
+    return Column(
+      children: [
+        version(Icons.desktop_windows, '客户端版本', xbDisplayVersionLabel()),
+        const SizedBox(height: 4),
+        FutureBuilder<PackageInfo>(
+          future: package,
+          builder: (_, result) =>
+              version(Icons.memory, '内核版本', result.data?.version ?? ''),
+        ),
+      ],
+    );
+  }
+}
+
 class _AboutBody extends ConsumerStatefulWidget {
   @override
   ConsumerState<_AboutBody> createState() => _AboutBodyState();
 }
 
 class _AboutBodyState extends ConsumerState<_AboutBody> {
+  late final _package = PackageInfo.fromPlatform();
   bool _checking = false;
   bool _pendingNetworkCheck = false;
 
@@ -144,15 +188,18 @@ class _AboutBodyState extends ConsumerState<_AboutBody> {
                 ),
               ),
               const SizedBox(height: 4),
-              // Version
-              Text(
-                xbDisplayVersionLabel(),
-                style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
-              ),
-              const SizedBox(height: 2),
-              XbBaseVersionLabel(
-                style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
-              ),
+              if (MediaQuery.sizeOf(context).width >= 600)
+                _DesktopVersions(package: _package)
+              else ...[
+                Text(
+                  xbDisplayVersionLabel(),
+                  style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+                ),
+                const SizedBox(height: 2),
+                XbBaseVersionLabel(
+                  style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+                ),
+              ],
               const SizedBox(height: 24),
               // Check Update Button（原型 .achk：限宽 300 居中）。
               ConstrainedBox(

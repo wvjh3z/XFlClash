@@ -8,6 +8,8 @@
 /// 直接证明空间没被平分（这才是 bug 的根因）。
 library;
 
+import 'dart:async';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -68,6 +70,38 @@ double _w(WidgetTester tester, Finder f) =>
     (tester.renderObject(f) as RenderBox).size.width;
 
 void main() {
+  testWidgets('剪贴板写入完成才提示成功，拒绝后可以重试', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final gate = Completer<void>();
+    var calls = 0;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData' && ++calls == 1) {
+        await gate.future;
+        throw PlatformException(code: 'denied');
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await _pump(tester, 'demo@example.invalid');
+    final copy = find.byIcon(Icons.content_copy);
+    await tester.tap(copy);
+    await tester.tap(copy);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(calls, 1);
+    expect(find.text('已复制邮箱'), findsNothing);
+    gate.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('邮箱复制失败，请重试'), findsOneWidget);
+    await tester.tap(copy);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(calls, 2);
+    expect(find.text('已复制邮箱'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('邮箱占套餐名之外的剩余空间（不与套餐名平分）', (tester) async {
     const email = 'demo@example.com';
     await _pump(tester, email);

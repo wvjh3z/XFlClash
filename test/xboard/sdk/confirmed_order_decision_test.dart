@@ -40,6 +40,23 @@ Map<String, dynamic> _wireOrder({
   'plan': {'name': 'previous plan'},
 };
 
+class _CouponQuote extends ConfirmedOrderQuote {
+  _CouponQuote()
+    : super(
+        planId: 7,
+        planName: 'current',
+        period: XbPlanPeriod.monthly,
+        catalogCents: 1000,
+        estimatedCents: 800,
+        couponCode: 'SALE',
+      );
+
+  bool expired = false;
+
+  @override
+  DateTime get couponEndsAt => DateTime.utc(expired ? 2000 : 2100);
+}
+
 class _Http extends Mock implements HttpService {
   static final _scope = Object();
 
@@ -260,6 +277,43 @@ void main() {
       else { expect(result.errorOrNull, isA<XbBusiness>()); h.noWrite(); }
     });
   }
+  for (final afterCancel in [false, true]) {
+    test('coupon expires during quote check (after cancel: $afterCancel)', () async {
+      final h = _Harness()..existing(_wireOrder(plan: 8));
+      final quote = _CouponQuote();
+      var cancelled = false;
+      h.cancel = () async {
+        cancelled = true;
+        h.existing(_wireOrder(plan: 8, status: 2));
+        return true;
+      };
+      h.catalogRead = (value) async {
+        if (cancelled == afterCancel) quote.expired = true;
+        return value;
+      };
+
+      final result = await h.submit(quote: quote);
+      expect(h.calls, [
+        'fetch', 'detail:OLD', 'confirm', 'fetch', 'detail:OLD', 'quote-check',
+        if (afterCancel) ...['cancel:OLD', 'detail:OLD', 'fetch', 'quote-check'],
+      ]);
+      if (afterCancel) {
+        expect(
+          result.errorOrNull,
+          isA<XbUnconfirmed>()
+              .having((e) => e.operation, 'operation', 'cancelOrder')
+              .having((e) => e.message, 'message', contains('旧单已取消，本次没有创建新订单')),
+        );
+      } else {
+        expect(
+          result.errorOrNull,
+          isA<XbBusiness>().having((e) => e.message, 'message', contains('优惠码已过期')),
+        );
+        h.noWrite();
+      }
+    });
+  }
+
   test('catalog change after confirmed cancellation blocks creation', () async {
     final h = _Harness()..existing(_wireOrder(plan: 8));
     h.cancel = () async {

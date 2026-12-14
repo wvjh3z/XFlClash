@@ -12,6 +12,7 @@
 library;
 
 import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -21,6 +22,9 @@ import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbBrandScaffold;
 import '../../../providers/sentry_reporting_preference_provider.dart';
 import '../../../services/sentry_bootstrap.dart';
 import '../../adapters/xb_native_page_adapter.dart';
+import '../../adapters/xb_support_diagnostic.dart';
+import '../../../widgets/xb_feedback.dart' show xbBrandColor, xbToast;
+import '../../../widgets/xb_theme.dart' show XbTokens, xbShowDialog;
 import '../../widgets/xb_content_header.dart';
 
 /// 语言设置入口可见性开关（用户 2026-06-20：默认强制简体中文，隐藏语言切换入口）。
@@ -32,7 +36,7 @@ const bool _kShowLanguageSetting = false;
 const bool _kShowOtherGroup = false;
 
 /// 形态 A 设置页。
-class XbSettingsPage extends ConsumerWidget {
+class XbSettingsPage extends ConsumerStatefulWidget {
   const XbSettingsPage({super.key, this.embedded = false});
 
   /// 桌面「内容区 Tab」嵌入态（C-分支）：去掉 Scaffold/AppBar，改用固定标题栏
@@ -41,14 +45,70 @@ class XbSettingsPage extends ConsumerWidget {
   final bool embedded;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    if (embedded) {
-      // 桌面 NavRail 第 4 Tab：固定标题栏 + 可滚动设置列表（不再嵌原生 ToolsView，
-      // 直接复用本页 = 与「我的」Tab 设置入口同一份内容，避免重复 + 规避原生页崩溃）。
+  ConsumerState<XbSettingsPage> createState() => _XbSettingsPageState();
+}
+
+class _XbSettingsPageState extends ConsumerState<XbSettingsPage> {
+  final _search = TextEditingController();
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _updateSearch() {
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.embedded) {
+      final t = XbTokens.of(context);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const XbContentHeader(title: '设置'),
+          XbContentHeader(
+            title: '设置',
+            trailing: Expanded(
+              flex: 2,
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: 268,
+                    maxHeight: 40,
+                  ),
+                  child: TextField(
+                    controller: _search,
+                    onChanged: (_) => _updateSearch(),
+                    style: TextStyle(fontSize: 13, color: t.on),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      filled: true,
+                      fillColor: t.card,
+                      hintText: '搜索设置名称或说明',
+                      contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                      prefixIcon: const Icon(Icons.search, size: 19),
+                      suffixIcon: _search.text.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: '清空搜索',
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: () {
+                                _search.clear();
+                                _updateSearch();
+                              },
+                            ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
           Expanded(child: _buildBody(context, ref)),
         ],
       );
@@ -57,159 +117,218 @@ class XbSettingsPage extends ConsumerWidget {
     return XbBrandScaffold(title: '设置', body: _buildBody(context, ref));
   }
 
+  Future<void> _previewDiagnostic(BuildContext context, WidgetRef ref) async {
+    final snapshot = xbSupportDiagnostic(ref);
+    final copy = await xbShowDialog<bool>(
+      context: context,
+      brandColor: xbBrandColor(),
+      builder: (dialog) => AlertDialog(
+        title: const Text('客服诊断信息'),
+        scrollable: true,
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(snapshot),
+            const SizedBox(height: 12),
+            const Text('仅复制以上信息，不含账号、IP、节点名称或原始日志，不会自动发送。'),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('复制'),
+          ),
+        ],
+      ),
+    );
+    if (copy != true || !context.mounted) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: snapshot));
+    } catch (_) {
+      if (context.mounted) xbToast(context, '无法写入剪贴板，请重试');
+      return;
+    }
+    if (context.mounted) xbToast(context, '已复制诊断信息');
+  }
+
   Widget _buildBody(BuildContext context, WidgetRef ref) {
     final adapter = ref.read(xbNativePageAdapterProvider);
     // 桌面（宽≥600，含内容区嵌入态）行放大，与「我的」菜单一致；移动端紧凑。
     final large = MediaQuery.sizeOf(context).width >= 600;
-    final mobile = !embedded && !large;
-    final diagnostics = XbListCard(
-      rows: [
+    final mobile = !widget.embedded && !large;
+    final query = widget.embedded ? _search.text.trim().toLowerCase() : '';
+    final groups = <Widget>[];
+    void addGroup(String title, List<XbListRow> rows) {
+      final matches = query.isEmpty
+          ? rows
+          : rows
+                .where(
+                  (row) =>
+                      row.label.toLowerCase().contains(query) ||
+                      (row.subtitle?.toLowerCase().contains(query) ?? false),
+                )
+                .toList();
+      if (matches.isEmpty) return;
+      groups.add(XbGroupLabel(title));
+      groups.add(XbListCard(rows: matches));
+    }
+
+    final diagnostics = <XbListRow>[
+      XbListRow(
+        icon: Icons.content_copy_rounded,
+        label: '客服诊断信息',
+        subtitle: '预览并复制当前运行状态',
+        large: large,
+        onTap: () => _previewDiagnostic(context, ref),
+      ),
+      XbListRow(
+        icon: Icons.view_timeline_outlined,
+        label: '请求',
+        subtitle: mobile ? '实时流量请求记录' : '查看最近请求记录',
+        large: large,
+        onTap: () => adapter.openRequests(context),
+      ),
+      XbListRow(
+        icon: Icons.ballot_outlined,
+        label: '连接',
+        subtitle: mobile ? '当前活动连接' : '查看当前连接数据',
+        large: large,
+        onTap: () => adapter.openConnections(context),
+      ),
+      XbListRow(
+        icon: Icons.storage_outlined,
+        label: '资源',
+        subtitle: mobile ? 'GEOIP / GEOSITE / MMDB / ASN 数据' : '外部资源相关信息',
+        large: large,
+        onTap: () => adapter.openResources(context),
+      ),
+    ];
+    if (!mobile) addGroup('更多', diagnostics);
+    addGroup('设置', [
+      // 语言入口：默认隐藏（强制简体中文）。隐藏而非删除，置 _kShowLanguageSetting=true 可恢复。
+      if (_kShowLanguageSetting)
         XbListRow(
-          icon: Icons.view_timeline_outlined,
-          label: '请求',
-          subtitle: mobile ? '实时流量请求记录' : '查看最近请求记录',
+          icon: Icons.language,
+          label: '语言',
+          subtitle: '界面显示语言',
           large: large,
-          onTap: () => adapter.openRequests(context),
+          badge: adapter.localeLabel(ref),
+          showChevron: false,
+          onTap: () => adapter.pickLocale(context, ref),
+        ),
+      XbListRow(
+        icon: Icons.palette_outlined,
+        label: '主题',
+        subtitle: mobile ? '深浅色 / 主题色 / 字号' : '设置深色模式，调整色彩',
+        trailing: mobile
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    adapter.themeModeLabel(ref),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const Icon(Icons.chevron_right, size: 20),
+                ],
+              )
+            : null,
+        large: large,
+        onTap: () => adapter.openTheme(context),
+      ),
+      XbListRow(
+        icon: Icons.cloud_sync_outlined,
+        label: '备份与恢复',
+        subtitle: mobile ? '导出 / 导入应用数据' : '通过 WebDAV 或文件同步数据',
+        large: large,
+        onTap: () => adapter.openBackup(context),
+      ),
+      if (adapter.isAndroid)
+        XbListRow(
+          icon: Icons.apps,
+          label: '访问控制',
+          subtitle: '按应用分流（仅 Android）',
+          large: large,
+          onTap: () => adapter.openAccessControl(context),
+        ),
+      XbListRow(
+        icon: Icons.edit_outlined,
+        label: '通用设置',
+        subtitle: '启动、连接及应用设置',
+        large: large,
+        onTap: () => adapter.openGeneralSettings(context),
+      ),
+      XbListRow(
+        icon: Icons.build_outlined,
+        label: '进阶配置',
+        subtitle: '提供多样化配置',
+        large: large,
+        onTap: () => adapter.openAdvancedConfig(context),
+      ),
+    ]);
+    if (mobile) addGroup('数据与诊断', diagnostics);
+    addGroup('隐私', [_buildCrashReportingRow(context, ref, large)]);
+    if (_kShowOtherGroup) {
+      addGroup('其他', [
+        XbListRow(
+          icon: Icons.gavel,
+          label: '免责声明',
+          large: large,
+          onTap: () => adapter.showDisclaimer(),
         ),
         XbListRow(
-          icon: Icons.ballot_outlined,
-          label: '连接',
-          subtitle: mobile ? '当前活动连接' : '查看当前连接数据',
+          icon: Icons.info_outline,
+          label: '关于',
           large: large,
-          onTap: () => adapter.openConnections(context),
+          onTap: () => adapter.openAbout(context),
         ),
+      ]);
+    }
+    if (kDebugMode) {
+      addGroup('诊断（仅调试）', [
         XbListRow(
-          icon: Icons.storage_outlined,
-          label: '资源',
-          subtitle: mobile ? 'GEOIP / GEOSITE / MMDB / ASN 数据' : '外部资源相关信息',
+          icon: Icons.bug_report_outlined,
+          label: '触发测试异常',
+          subtitle: SentryBootstrap.isEnabled
+              ? '抛出未捕获异常，验证 Sentry 上报（DSN 已启用）'
+              : 'Sentry 上报已关闭，本次不会上报',
           large: large,
-          onTap: () => adapter.openResources(context),
+          showChevron: false,
+          onTap: () {
+            // 抛未捕获异常：经 FlutterError.onError → rechain → Sentry，
+            // 验证完整崩溃上报链路（含 attach 后的重链补回）。
+            throw StateError(
+              'Sentry verify: 测试异常 @ ${DateTime.now().toIso8601String()}',
+            );
+          },
         ),
-      ],
-    );
+      ]);
+    }
+    if (groups.isEmpty) {
+      groups.add(
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 32),
+          child: Text('没有匹配的设置，请换个关键词。', textAlign: TextAlign.center),
+        ),
+      );
+    }
     return Center(
       child: ConstrainedBox(
-        // 原型屏8 `.setlist{max-width:720px;margin:0 auto}`。
         constraints: const BoxConstraints(maxWidth: 720),
         child: ListView(
+          controller: widget.embedded ? _scroll : null,
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-          children: [
-            if (!mobile) ...[const XbGroupLabel('更多'), diagnostics],
-            // ── 设置组 ──
-            const XbGroupLabel('设置'),
-            XbListCard(
-              rows: [
-                // 语言入口：默认隐藏（强制简体中文）。隐藏而非删除，置 _kShowLanguageSetting=true 可恢复。
-                if (_kShowLanguageSetting)
-                  XbListRow(
-                    icon: Icons.language,
-                    label: '语言',
-                    subtitle: '界面显示语言',
-                    large: large,
-                    badge: adapter.localeLabel(ref),
-                    showChevron: false,
-                    onTap: () => adapter.pickLocale(context, ref),
-                  ),
-                XbListRow(
-                  icon: Icons.palette_outlined,
-                  label: '主题',
-                  subtitle: mobile ? '深浅色 / 主题色 / 字号' : '设置深色模式，调整色彩',
-                  trailing: mobile ? Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(adapter.themeModeLabel(ref),
-                          style: Theme.of(context).textTheme.bodySmall),
-                      const Icon(Icons.chevron_right, size: 20),
-                    ],
-                  ) : null,
-                  large: large,
-                  onTap: () => adapter.openTheme(context),
-                ),
-                XbListRow(
-                  icon: Icons.cloud_sync_outlined,
-                  label: '备份与恢复',
-                  subtitle: mobile ? '导出 / 导入应用数据' : '通过 WebDAV 或文件同步数据',
-                  large: large,
-                  onTap: () => adapter.openBackup(context),
-                ),
-                if (adapter.isAndroid)
-                  XbListRow(
-                    icon: Icons.apps,
-                    label: '访问控制',
-                    subtitle: '按应用分流（仅 Android）',
-                    large: large,
-                    onTap: () => adapter.openAccessControl(context),
-                  ),
-                XbListRow(
-                  icon: Icons.edit_outlined,
-                  label: '通用设置',
-                  subtitle: '启动、连接及应用设置',
-                  large: large,
-                  onTap: () => adapter.openGeneralSettings(context),
-                ),
-                XbListRow(
-                  icon: Icons.build_outlined,
-                  label: '进阶配置',
-                  subtitle: '提供多样化配置',
-                  large: large,
-                  onTap: () => adapter.openAdvancedConfig(context),
-                ),
-              ],
-            ),
-            if (mobile) ...[const XbGroupLabel('数据与诊断'), diagnostics],
-            const XbGroupLabel('隐私'),
-            XbListCard(rows: [_buildCrashReportingRow(context, ref, large)]),
-            // ── 其他组（用户 2026-06-29：全平台隐藏；置 _kShowOtherGroup=true 恢复）──
-            if (_kShowOtherGroup) ...[
-              const XbGroupLabel('其他'),
-              XbListCard(
-                rows: [
-                  XbListRow(
-                    icon: Icons.gavel,
-                    label: '免责声明',
-                    large: large,
-                    onTap: () => adapter.showDisclaimer(),
-                  ),
-                  XbListRow(
-                    icon: Icons.info_outline,
-                    label: '关于',
-                    large: large,
-                    onTap: () => adapter.openAbout(context),
-                  ),
-                ],
-              ),
-            ],
-            // ── 诊断组（仅 debug 构建可见，验证 Sentry 上报链路；正式用户不可见）──
-            if (kDebugMode) ...[
-              const XbGroupLabel('诊断（仅调试）'),
-              XbListCard(
-                rows: [
-                  XbListRow(
-                    icon: Icons.bug_report_outlined,
-                    label: '触发测试异常',
-                    subtitle: SentryBootstrap.isEnabled
-                        ? '抛出未捕获异常，验证 Sentry 上报（DSN 已启用）'
-                        : 'Sentry 上报已关闭，本次不会上报',
-                    large: large,
-                    showChevron: false,
-                    onTap: () {
-                      // 抛未捕获异常：经 FlutterError.onError → rechain → Sentry，
-                      // 验证完整崩溃上报链路（含 attach 后的重链补回）。
-                      throw StateError(
-                        'Sentry verify: 测试异常 @ ${DateTime.now().toIso8601String()}',
-                      );
-                    },
-                  ),
-                ],
-              ),
-            ],
-          ],
+          children: groups,
         ),
       ),
     );
   }
 
-  Widget _buildCrashReportingRow(
+  XbListRow _buildCrashReportingRow(
     BuildContext context,
     WidgetRef ref,
     bool large,

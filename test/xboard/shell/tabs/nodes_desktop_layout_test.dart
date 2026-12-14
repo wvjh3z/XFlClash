@@ -87,6 +87,8 @@ void main() {
       // 选中「香港」组的两节点都在，双列并排。
       final aRect = tester.getRect(find.text('港A', findRichText: true));
       final bRect = tester.getRect(find.text('港B', findRichText: true));
+      expect(find.text('已选'), findsOneWidget);
+      expect(find.text('当前线路'), findsNothing);
       expect(find.text('12 ms'), findsNWidgets(2));
       expect(find.text('48 ms'), findsNothing);
       expect(

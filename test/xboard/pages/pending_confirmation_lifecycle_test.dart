@@ -41,7 +41,9 @@ void main() {
       if(mode=='session') {container.read(authStateProvider.notifier).markAuthenticated();}
       if(mode=='service'){current=b;container.invalidate(xboardServiceProvider);}
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilledButton,mode=='dismiss'?'再想想':'取消订单'));
+      await tester.tap(mode == 'dismiss'
+          ? find.widgetWithText(OutlinedButton, '再想想')
+          : find.widgetWithText(FilledButton, '取消订单'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds:400));
       final dispatched=mode=='normal'||mode.startsWith('late-');

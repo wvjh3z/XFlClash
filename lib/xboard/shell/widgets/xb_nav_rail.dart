@@ -13,6 +13,7 @@
 library;
 
 import 'package:fl_clash/xboard/widgets/xb_emoji_text.dart';
+import 'package:fl_clash/xboard/widgets/xb_theme.dart' show XbTokens;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -22,7 +23,7 @@ import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/util/app_version.dart';
 import 'package:fl_clash/xboard/widgets/xb_base_version_label.dart';
-import 'package:fl_clash/xboard/util/format.dart';
+import 'package:fl_clash/xboard/providers/subscription_expiry.dart';
 
 import 'xb_bottom_bar.dart' show XbBottomBar, XbBottomBarItem;
 
@@ -62,7 +63,7 @@ class XbNavRail extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Material(
-      color: scheme.surfaceContainerLow,
+      color: XbTokens.of(context).actionSurface,
       child: Container(
         width: width,
         padding: const EdgeInsets.fromLTRB(12, 16, 12, 14),
@@ -164,7 +165,9 @@ class _RailItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final fg = selected ? scheme.primary : scheme.onSurface;
+    final fg = selected
+        ? (scheme.brightness == Brightness.dark ? XbTokens.of(context).alertInk : scheme.primary)
+        : scheme.onSurfaceVariant;
     return Material(
       color: selected
           ? scheme.primary.withValues(alpha: 0.12)
@@ -175,30 +178,21 @@ class _RailItem extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
         child: SizedBox(
           height: 52,
-          // Stack：图标绝对靠左 + 文字整宽居中（图标不挤压文字重心）。
-          child: Stack(
-            alignment: Alignment.center,
+          child: Row(
             children: [
-              Positioned(
-                left: 18,
-                top: 0,
-                bottom: 0,
-                child: Icon(
-                  selected ? item.selectedIcon : item.icon,
-                  size: 26,
-                  color: fg,
-                ),
-              ),
-              Text(
+              const SizedBox(width: 18),
+              Icon(selected ? item.selectedIcon : item.icon, size: 21, color: fg),
+              const SizedBox(width: 18),
+              Flexible(child: Text(
                 item.label,
-                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 17,
-                  letterSpacing: 2,
-                  fontWeight: FontWeight.w700,
+                  fontSize: 15,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                   color: fg,
                 ),
-              ),
+              )),
             ],
           ),
         ),
@@ -217,12 +211,25 @@ class _RailAccountChip extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
     final isGuest = ref.watch(authStateProvider) != AuthState.authenticated;
+    final profile = isGuest ? null : ref.watch(userProfileProvider);
+    final failed = profile != null && profile.hasError && !profile.isLoading;
+    final stale = profile != null && (failed || profile.isLoading)
+        ? ref.watch(staleAccountDisplayProvider)
+        : null;
+
+    void retry() {
+      if (ref.read(authStateProvider) != AuthState.authenticated) return;
+      final current = ref.read(userProfileProvider);
+      if (current.hasError && !current.isLoading) {
+        ref.invalidate(userProfileProvider);
+      }
+    }
 
     return Material(
       color: scheme.surfaceContainer,
       borderRadius: BorderRadius.circular(14),
       child: InkWell(
-        onTap: onTap,
+        onTap: failed ? retry : onTap,
         borderRadius: BorderRadius.circular(14),
         child: Container(
           padding: const EdgeInsets.fromLTRB(11, 11, 11, 12),
@@ -232,9 +239,14 @@ class _RailAccountChip extends ConsumerWidget {
           ),
           child: isGuest
               ? const _AccountChipBody(title: '未登录', subtitle: '点击登录 / 注册')
-              : ref
-                    .watch(userProfileProvider)
-                    .when(
+              : stale != null
+              ? _AccountChipBody(
+                  title: stale.planName ?? '未订阅套餐',
+                  subtitle: failed ? '上次资料 · 点击重试' : '正在同步账号信息',
+                  sub: stale,
+                )
+              : profile!.when(
+                      skipLoadingOnRefresh: false,
                       loading: () => const _AccountChipBody(
                         title: '加载中…',
                         subtitle: '正在同步账号信息',
@@ -347,7 +359,7 @@ class _ChipTraffic extends StatelessWidget {
               style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant),
             ),
             Text(
-              '已用 ${(usedPct * 100).round()}%',
+              '已用 ${_usageLabel(sub.usedBytes, sub.totalBytes)}%',
               style: TextStyle(
                 fontSize: 10.5,
                 fontWeight: FontWeight.w600,
@@ -372,17 +384,26 @@ class _ChipTraffic extends StatelessWidget {
   }
 }
 
+// Do not round a still-usable plan into the next reset threshold.
+String _usageLabel(int used, int total) {
+  if (total <= 0 || used <= 0) return '0';
+  if (used >= total) return '100';
+  final tenths = (BigInt.from(used) * BigInt.from(1000) ~/ BigInt.from(total)).toInt();
+  return tenths % 10 == 0 ? '${tenths ~/ 10}' : '${tenths ~/ 10}.${tenths % 10}';
+}
+
 /// 芯片内到期行（左「剩余…」+ 右日期）。
-class _ChipExpiry extends StatelessWidget {
+class _ChipExpiry extends ConsumerWidget {
   const _ChipExpiry({required this.expiredAt});
 
   final DateTime expiredAt;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
-    final expired = !expiredAt.isAfter(DateTime.now());
-    final left = expired ? '已过期' : xbRemainLabel(expiredAt);
+    final expiry = ref.watch(subscriptionExpiryProvider(expiredAt));
+    final expired = expiry.expired;
+    final left = expiry.remaining;
     final date =
         '${expiredAt.month.toString().padLeft(2, '0')}-${expiredAt.day.toString().padLeft(2, '0')} 到期';
     return Row(
@@ -393,15 +414,21 @@ class _ChipExpiry extends StatelessWidget {
           color: expired ? scheme.error : scheme.onSurfaceVariant,
         ),
         const SizedBox(width: 5),
-        Text(
-          left,
-          style: TextStyle(
-            fontSize: 10.5,
-            fontWeight: FontWeight.w600,
-            color: expired ? scheme.error : scheme.onSurface,
+        Expanded(
+          child: FittedBox(
+            alignment: Alignment.centerLeft,
+            fit: BoxFit.scaleDown,
+            child: Text(
+              left,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                color: expired ? scheme.error : scheme.onSurface,
+              ),
+            ),
           ),
         ),
-        const Spacer(),
+        const SizedBox(width: 4),
         Text(
           date,
           style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant),

@@ -368,6 +368,18 @@ class _PlanDetailPageState extends ConsumerState<PlanDetailPage> {
   }
 
   List<Widget> _reviewChildren(BuildContext context) => [
+    Semantics(
+      liveRegion: true,
+      child: XbEmojiText(
+        '${plan.name} · ${planPeriodLabel(_selected.period)} · ${xbYuan(_estimatedCents / 100)}',
+        style: TextStyle(
+          color: XbTokens.of(context).on,
+          fontSize: 16,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    ),
+    const SizedBox(height: XbTokens.s3),
     _checkoutActions(context),
     const SizedBox(height: 14),
     XbSectionCard(title: '优惠码', child: _couponSection(context)),
@@ -387,7 +399,7 @@ class _PlanDetailPageState extends ConsumerState<PlanDetailPage> {
           ),
           const SizedBox(height: 11),
 
-          _checkoutActions(context),
+          _checkoutActions(context, showQuote: true),
           const SizedBox(height: 12),
           XbSectionCard(
             title: '优惠码',
@@ -398,31 +410,19 @@ class _PlanDetailPageState extends ConsumerState<PlanDetailPage> {
     );
   }
 
-  Widget _checkoutActions(BuildContext context) {
-    final theme = Theme.of(context);
+  Widget _checkoutActions(BuildContext context, {bool showQuote = false}) {
     final t = XbTokens.of(context);
     final enabled = !_checkingCoupon && !_submitting && !ref.read(isOfflineProvider);
-    final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(XbTokens.rButton),
-    );
-    final backColor = theme.brightness == Brightness.dark
-        ? Color.lerp(theme.colorScheme.primary, t.on, .4)!
-        : theme.colorScheme.primary;
     return IntrinsicHeight(
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
             SizedBox(
               width: 72,
-              child: OutlinedButton(
+              child: XbSecondaryAction(
                 onPressed: _submitting ? null : () => Navigator.maybePop(context),
-                style: OutlinedButton.styleFrom(
-                  backgroundColor: Colors.transparent, foregroundColor: backColor,
-                  disabledForegroundColor: t.onv, minimumSize: const Size(0, 48),
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8), shape: shape,
-                  side: BorderSide(color: _submitting ? t.line : Color.lerp(t.line, backColor, .32)!, width: 1.5),
-                  textStyle: theme.textTheme.labelLarge?.copyWith(fontSize: 15, fontWeight: FontWeight.w700),
-                ),
+                height: 48,
+                labelSize: 15,
                 child: const Text('返回', textAlign: TextAlign.center),
               ),
             ),
@@ -439,10 +439,13 @@ class _PlanDetailPageState extends ConsumerState<PlanDetailPage> {
                   Icon(Icons.shopping_cart_checkout_rounded, size: 19,
                       color: enabled ? Colors.white : t.onv),
                   const SizedBox(width: 6),
-                  Flexible(child: Text(
-                    widget.renew ? '确认续费' : '提交订单',
-                    textAlign: TextAlign.center,
+                  Flexible(child: DefaultTextStyle.merge(
                     style: TextStyle(color: enabled ? Colors.white : t.onv, fontSize: 15, fontWeight: FontWeight.w700),
+                    child: Wrap(alignment: WrapAlignment.center, spacing: 6, children: [
+                      Text(widget.renew ? '确认续费' : '提交订单'),
+                      if (showQuote && _selection != null)
+                        Text(xbYuan(_estimatedCents / 100)),
+                    ]),
                   )),
                 ],
               ),
@@ -584,7 +587,7 @@ class _PlanDetailPageState extends ConsumerState<PlanDetailPage> {
         children: [
           Center(child: periodLabel),
           const SizedBox(height: 1),
-          // 价格恒为一行（长价格如 ¥142.50 在半宽卡里若换行 → 行高比短价格多 26px、整行变形，
+          // 价格恒为一行（长价格如 ¥142.50 在半宽卡里若换行 → 行高比短价格多 26dp、整行变形，
           // 已被 plan_period_grid_test 尺寸断言锁定）。固定行高 26 + XbFitText 仅在放不下时等比缩，
           // 不换行；固定高消除「短价格不缩/长价格缩」的亚像素行高差，所有卡严格等高。
           SizedBox(
@@ -695,7 +698,6 @@ class _PlanDetailPageState extends ConsumerState<PlanDetailPage> {
                   focusNode: _couponFocus,
                   enabled: enabled,
                   autocorrect: false,
-                  enableSuggestions: false,
                   textInputAction: TextInputAction.done,
                   onSubmitted: (_) => _checkCoupon(),
                   minLines: 1,

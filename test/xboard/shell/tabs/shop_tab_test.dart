@@ -473,7 +473,7 @@ void main() {
           expect(_text('不会改变'), findsOneWidget);
           expect(_text('按购买周期增加'), findsOneWidget);
           expect(t.getSize(find.widgetWithText(FilledButton,'继续续费')).width,
-              closeTo(t.getSize(find.widgetWithText(FilledButton,'再想想')).width, 0.1));
+              closeTo(t.getSize(find.widgetWithText(OutlinedButton, '再想想')).width, 0.1));
         }
         await _tap(t, '再想想');
         expect(_text(title), findsNothing);

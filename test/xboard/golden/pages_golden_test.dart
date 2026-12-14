@@ -35,14 +35,7 @@ class _MockService extends Mock implements XboardService {}
 final _fixedCreated = DateTime(2026, 6, 5, 12, 30);
 
 // 确定性账号夹具：98%用量；告警入口已移到首页，不应在“我的”重现旧卡片。
-// 到期/重置时间用「相对当前日期的固定偏移」→ 「剩 N 天」恒定，golden 不随运行日期飘移
-// （xbResetText / _expireText 内部用 DateTime.now() 算剩余天数，固定日期会导致每天像素漂移）。
-/// golden 固定基准时刻（绝对,不随真实日期漂移）。账号卡到期/重置「剩余N天」按它计算。
-final _goldenNow = DateTime(2026, 1, 1, 12, 0);
-
 XbDomainSubscription get _sub {
-  // 固定绝对基准（不再用 DateTime.now()）：保证「到期绝对日期」与「剩余N天」双双稳定，
-  // 配合下方 MineTab(now: _goldenNow) 渲染，golden 任何一天跑都一致。
   final base = DateTime(2026, 1, 1);
   return XbDomainSubscription(
       email: '123456@qq.com',
@@ -253,7 +246,7 @@ void main() {
     await pumpHome(t, auth: AuthState.authenticated, core: CoreStatus.connected,
       isStart: true, service: svc,
       sub: _sub.copyWith(usedBytes: _sub.totalBytes * 9 ~/ 10, expiredAt: null, nextResetAt: null, resetDay: 6));
-    await t.tap(find.text('重置流量'));
+    await t.tap(find.text('重置'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 400));
     expect(find.byType(AlertDialog), findsOneWidget);
@@ -264,25 +257,31 @@ void main() {
     await t.tap(find.text('再想想'));
     await t.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
-    expect(find.text('重置流量'), findsOneWidget);
+    expect(find.text('重置'), findsOneWidget);
     verify(svc.getPlans).called(1);
     verifyNever(() => svc.createOrder(1, XbPlanPeriod.resetTraffic));
   });
 
   testWidgets('我的（游客态）golden', (t) async {
+    var loginRequests = 0;
     await pump(
       t,
       ProviderScope(
         overrides: [
           authStateProvider.overrideWith(_GuestAuth.new),
         ],
-        child: app(const XbBrandTheme(
-          brandColor: Color(0xFFD92E1A),
-          child: MineTab(),
+        child: app(XbBrandTheme(
+          brandColor: const Color(0xFFD92E1A),
+          child: MineTab(onTapLogin: () => loginRequests++),
         )),
       ),
     );
     expect(t.takeException(), isNull);
+    final login = find.text('登录 / 注册');
+    expect(login.hitTestable(), findsOneWidget);
+    await t.tap(login);
+    await t.pumpAndSettle();
+    expect(loginRequests, 1);
     await expectXbGolden(t, find.byType(MineTab), 'goldens/page_mine_guest.png');
   });
 }

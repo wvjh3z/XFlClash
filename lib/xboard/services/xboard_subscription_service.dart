@@ -14,7 +14,7 @@
 /// （file profile 无 url，无需重拼，直接从新竞速候选重拉重写文件），不再有独立 refreshUrl 路径。
 ///
 /// **single-flight（B5）**：进行中复用同一 in-flight Future；force=true 在当前完成后补一次
-/// （force 队列上限 1，多个合并）。**永不抛**（Property 1）。
+/// （普通 force 上限 1，多个合并）。T3 到账后必须有一次新的元数据请求。**永不抛**（Property 1）。
 library;
 
 import 'dart:async';
@@ -57,7 +57,7 @@ enum XbSyncOutcome {
 /// 空列表 → [EncryptedSubscriptionService] 退回原 URL host 兜底。
 typedef SubscriptionCandidatesProvider = List<String> Function();
 
-enum _ForcedRefresh { none, queued, running }
+enum _ForcedRefresh { none, queued, preparing, running }
 
 /// A storage read failed twice without establishing ownership or logout.
 final class _IdentityUnavailable implements Exception {
@@ -298,9 +298,25 @@ class XboardSubscriptionService {
   bool _loggingOut = false;
   Future<void>? _cleanupFuture;
   String? _cleanupOwnerHash;
+  Future<bool>? _deferredSessionCleanup;
+
+  /// Final result if logout returned after stopping, before deleting files.
+  Future<bool>? get deferredSessionCleanup => _deferredSessionCleanup;
+
+  /// A request sent before payment may still return the old entitlement.
+  /// Reopen only an issued follow-up; a queued/preparing one is fresh enough.
+  Future<XbSyncOutcome> syncAfterPayment() {
+    if (!_waitingForCleanup && _forcedRefresh == _ForcedRefresh.running) {
+      _forcedRefresh = _ForcedRefresh.queued;
+    }
+    return sync(force: true);
+  }
 
   /// R7 主同步（single-flight + force 队列，§ A）。
   Future<XbSyncOutcome> sync({bool force = false}) {
+    if (force && _service is XboardDisplayReads) {
+      (_service as XboardDisplayReads).endLoginRead();
+    }
     if (_waitingForCleanup) {
       final revision = _sessionRevision();
       if (!_isCurrent(revision)) return Future.value(XbSyncOutcome.skipped);
@@ -341,7 +357,7 @@ class XboardSubscriptionService {
     }
     final inFlight = _inFlight;
     if (inFlight != null) {
-      // One follow-up per shared flight. Later clicks join that follow-up;
+      // One ordinary follow-up per shared flight. Later clicks join it;
       // they must not invalidate the only copy it can validate offline.
       if (force && _forcedRefresh == _ForcedRefresh.none) {
         _clearCandidate();
@@ -393,9 +409,9 @@ class XboardSubscriptionService {
               _forcedRefresh == _ForcedRefresh.queued) {
             // Payment/manual refresh is a new read, not an acknowledgement of
             // the old write. Run it outside the local mutation queue.
-            _forcedRefresh = _ForcedRefresh.running;
-            _beginFreshRound();
-            outcome = await _doSync(pending.owner, revision);
+            do {
+              outcome = await _runFollowUp(pending.owner, revision);
+            } while (_forcedRefresh == _ForcedRefresh.queued);
           } else if (outcome == XbSyncOutcome.ok && pending.winnerHost != null &&
               pending.vpnActive == _vpnActive()) {
             pending.recordWinner?.call(pending.winnerHost!);
@@ -472,10 +488,8 @@ class XboardSubscriptionService {
       } else {
         outcome = await _doSync(ownerHash, revision);
       }
-      if (_forcedRefresh == _ForcedRefresh.queued && await _ownsSession(ownerHash, revision)) {
-        _forcedRefresh = _ForcedRefresh.running;
-        _beginFreshRound();
-        outcome = await _doSync(ownerHash, revision);
+      while (_forcedRefresh == _ForcedRefresh.queued && await _ownsSession(ownerHash, revision)) {
+        outcome = await _runFollowUp(ownerHash, revision);
       }
       final didFreshRead = validation == null || _forcedRefresh == _ForcedRefresh.running;
       if (recovering && didFreshRead && _isCurrent(revision) &&
@@ -588,12 +602,19 @@ class XboardSubscriptionService {
         return XbSyncOutcome.ok;
       });
 
+  Future<XbSyncOutcome> _runFollowUp(String ownerHash, int revision) {
+    _forcedRefresh = _ForcedRefresh.preparing;
+    _beginFreshRound();
+    return _doSync(ownerHash, revision);
+  }
+
   Future<XbSyncOutcome> _doSync(String ownerHash, int revision) async {
     _retryable = false;
     _transportFailure = false;
     _stage = 'get_url';
     if (!await _ownsSession(ownerHash, revision)) return XbSyncOutcome.skipped;
-    if (_retriedIdentity && _forcedRefresh == _ForcedRefresh.queued) {
+    if (_forcedRefresh == _ForcedRefresh.preparing ||
+        (_retriedIdentity && _forcedRefresh == _ForcedRefresh.queued)) {
       // The fetch is still ahead of us. It serves a click queued during
       // credential recovery, but not one that arrives after we send it.
       _forcedRefresh = _ForcedRefresh.running;
@@ -699,6 +720,11 @@ class XboardSubscriptionService {
           if (!await _ownsSession(ownerHash, revision)) {
             return XbSyncOutcome.skipped;
           }
+          // Profile lookup and session reads may outlive the connection.
+          if (_validationCoreReady?.call() == false) {
+            _stage = 'await_core_ready';
+            return XbSyncOutcome.coreUnavailable;
+          }
           _stage = 'write_apply_profile';
           final newId = await _port.putFileProfile(
             profileId: existingId,
@@ -744,6 +770,9 @@ class XboardSubscriptionService {
           }
         } on _IdentityUnavailable {
           rethrow; // Neither a bad profile nor proof of account change.
+        } on ProfileValidationDeferred {
+          _stage = 'await_core_ready';
+          return XbSyncOutcome.coreUnavailable;
         } on ProfileSyncCancelled {
           if (reservedId != null) await _discardProfile(reservedId!, ownerHash);
           return XbSyncOutcome.skipped;
@@ -843,14 +872,16 @@ class XboardSubscriptionService {
     // Do not hold logout UI behind an uninterruptible file/core operation.
     // The queued cleanup precedes subsequent same-owner writes, even after the
     // provider is disposed. Its errors are observed and ownership is retained.
-    unawaited(
-      cleanup.catchError((Object error, StackTrace stack) {
+    _deferredSessionCleanup = cleanup.then<bool>(
+      (_) => true,
+      onError: (Object error, StackTrace stack) {
         SentryBootstrap.captureException(
           error,
           stackTrace: stack,
           where: 'subscription deferred session cleanup',
         );
-      }),
+        return false;
+      },
     );
     // Preserve logout's immediate stop of the selected owned VPN Profile.
     // Only destructive disk cleanup waits for the persistence lane.

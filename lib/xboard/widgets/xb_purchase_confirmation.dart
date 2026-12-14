@@ -1,9 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../shell/widgets/xb_responsive.dart' show XbBreakpoints;
+import 'xb_components.dart' show XbHairline;
 import 'xb_theme.dart';
 import 'xb_plan_details.dart' show XbPlanComparison;
-import 'xb_ui_kit.dart' show XbGradientAction;
+import 'xb_ui_kit.dart' show XbGradientAction, XbSecondaryAction;
 
 /// Shared footer for the renewal and traffic-reset notices. Uses the same
 /// brand gradient as other primary actions, not an independently darkened tint.
@@ -22,13 +23,9 @@ class XbPurchaseActions extends StatelessWidget {
     final t = XbTokens.of(context);
     final label = TextStyle(fontSize: labelSize, fontWeight: FontWeight.w600);
     return IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Expanded(child: FilledButton(
+      Expanded(child: XbSecondaryAction(
         onPressed: onCancel,
-        style: FilledButton.styleFrom(backgroundColor: Color.lerp(t.sf2, t.sfc, 0.64),
-          foregroundColor: t.on, minimumSize: const Size(0,46), elevation: 0,
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(XbTokens.rMd))),
+        labelSize: labelSize,
         child: Text(cancelLabel, textAlign: TextAlign.center, style: label),
       )),
       const SizedBox(width: 8),
@@ -70,10 +67,28 @@ class XbPlanConfirmation extends StatelessWidget {
         Text(renew ? '当前的$planName仍在有效期内。' : '当前套餐「$planName」尚未到期。', textAlign: TextAlign.center, style:TextStyle(color:t.onv,fontSize:13,height:1.4)),
       ]),
       content: Column(mainAxisSize: MainAxisSize.min, children: [
-        if (!renew) ...[XbPlanComparison(current: planName, target: targetName!), const SizedBox(height: 8)],
-        Container(padding:const EdgeInsets.symmetric(horizontal:10), decoration:BoxDecoration(
-          color:Color.lerp(t.sf2,t.sfc,0.64),borderRadius:BorderRadius.circular(XbTokens.rMd)),
-          child:Column(children:[row('已用流量',renew ? '不会改变' : '清零'),Divider(height:1,thickness:1,color:t.line),row('套餐时长',renew ? '按购买周期增加' : '按购买周期重新计算')])),
+        if (renew) ...[
+          const XbHairline(margin: 0),
+          row('已用流量', '不会改变'),
+          const XbHairline(margin: 0),
+          row('套餐时长', '按购买周期增加'),
+          const XbHairline(margin: 0),
+        ] else ...[
+          XbPlanComparison(current: planName, target: targetName!),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: Color.lerp(t.sf2, t.sfc, 0.64),
+              borderRadius: BorderRadius.circular(XbTokens.rMd),
+            ),
+            child: Column(children: [
+              row('已用流量', '清零'),
+              Divider(height: 1, thickness: 1, color: t.line),
+              row('套餐时长', '按购买周期重新计算'),
+            ]),
+          ),
+        ],
         const SizedBox(height:11),
         Row(crossAxisAlignment:CrossAxisAlignment.start,children:[Icon(renew ? Icons.event_repeat_outlined : Icons.warning_amber_rounded,size:16,color:t.onv),
           const SizedBox(width:6),Expanded(child: Text.rich(TextSpan(style:TextStyle(color:t.onv,fontSize:12,height:1.55),children:[

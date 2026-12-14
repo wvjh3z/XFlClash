@@ -15,6 +15,8 @@
 /// 会话结束永久封住旧实例；每次请求还核对 SDK revision，拒绝旧响应与跨账号重试。
 library;
 
+import 'dart:async';
+
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart';
 
 import '../config/xboard_config.dart';
@@ -44,9 +46,23 @@ part 'confirmed_order_decision.dart';
 const String _kTutorialCategory = '官方客户端';
 const String _ipTutorialCategory = '改IP教程';
 
+class _LoginRead {
+  Future<SubscriptionModel>? pending;
+  String? endpoint;
+  bool profile = false;
+}
+
+// A service can be rebuilt without changing the SDK session. Order all
+// successful cache submissions, including direct reads, across those instances.
+class _SubscriptionWrites {
+  int issued = 0;
+  int accepted = 0;
+}
+
 class XboardServiceImpl
     implements
         XboardService,
+        XboardDisplayReads,
         XboardSessionLifecycle,
         XboardTutorialRequestControl,
         XboardInviteRequestControl,
@@ -123,6 +139,7 @@ class XboardServiceImpl
 
   @override
   void invalidateSessionRequests() {
+    endLoginRead();
     _operationEpoch++;
     _isLoggingOut = true;
   }
@@ -132,23 +149,24 @@ class XboardServiceImpl
     required String? ownerHash,
     required int? sdkRevision,
     required bool expired,
+    bool tolerateTokenFailure = false,
   }) async {
     invalidateSessionRequests();
     // SDK 已自动失效时不再清 Token；手动退出只清被捕获的 revision。
     // 不能在慢 Profile/cache 清理完成后无条件清当前 Token。
-    if (!expired && sdkRevision != null) {
-      try {
+    try {
+      if (!expired && sdkRevision != null) {
         await _sdk.clearTokenIfSession(sdkRevision);
-      } catch (e, s) {
-        SentryBootstrap.captureException(
-          e,
-          stackTrace: s,
-          where: 'auth token delete',
-        );
       }
-    }
-    if (ownerHash != null && ownerHash != 'anon') {
-      await _subscriptionCache.clearForOwner(ownerHash);
+    } catch (error, stack) {
+      if (!tolerateTokenFailure) rethrow;
+      SentryBootstrap.captureException(error, stackTrace: stack, where: 'auth token delete');
+    } finally {
+      // Still clear the account snapshot if secure storage failed. The caller
+      // records the failure and can warn the guest without restoring auth.
+      if (ownerHash != null && ownerHash != 'anon') {
+        await _subscriptionCache.clearForOwner(ownerHash);
+      }
     }
   }
 
@@ -669,6 +687,9 @@ class XboardServiceImpl
         ownerHash: owner,
         sdkRevision: snapshot.revision,
         expired: false,
+        // Legacy logout reports whether the in-memory session ended. The
+        // lifecycle path above also surfaces persistence failures to the UI.
+        tolerateTokenFailure: true,
       );
       return XbResult.success(null);
     } catch (e, s) {
@@ -692,8 +713,54 @@ class XboardServiceImpl
         return cfg.emailWhitelistSuffix;
       });
 
+  // Only the two complementary reads of one login may share a pending GET.
+  // A second read from either side starts fresh, even before the first returns.
+  _LoginRead? _loginRead;
+  int _displayGeneration = 0;
+  static final _subscriptionWrites = Expando<_SubscriptionWrites>();
+
   @override
-  Future<XbResult<XbDomainSubscription>> getSubscription() async {
+  void Function() beginLoginRead() {
+    final round = _loginRead = _LoginRead();
+    return () {
+      if (identical(round, _loginRead)) endLoginRead();
+    };
+  }
+
+  @override
+  void endLoginRead() {
+    _loginRead?.pending = null;
+    _loginRead = null;
+  }
+
+  Future<SubscriptionModel> _metadata(_LoginRead? round, {required bool profile}) {
+    if (round == null || !identical(round, _loginRead)) {
+      return _sdk.subscription.getSubscription();
+    }
+    final pending = round.pending;
+    if (pending != null) {
+      endLoginRead();
+      if (round.profile != profile && round.endpoint == _sdk.baseUrl) return pending;
+      return _sdk.subscription.getSubscription();
+    }
+    round.profile = profile;
+    round.endpoint = _sdk.baseUrl;
+    return round.pending = Future.sync(_sdk.subscription.getSubscription).whenComplete(() {
+      if (identical(round, _loginRead)) endLoginRead();
+    });
+  }
+
+  @override
+  Future<XbResult<XbDomainSubscription>> getSubscription() => _subscription(display: false);
+
+  @override
+  Future<XbResult<XbDomainSubscription>> getDisplaySubscription() => _subscription(display: true);
+
+  Future<XbResult<XbDomainSubscription>> _subscription({required bool display}) async {
+    final writes = _subscriptionWrites[_sdk] ??= _SubscriptionWrites();
+    final ticket = ++writes.issued;
+    final generation = display ? ++_displayGeneration : null;
+    final round = display ? _loginRead : null;
     final epoch = _operationEpoch;
     final revision = _sdkRevision;
     String? token;
@@ -702,10 +769,12 @@ class XboardServiceImpl
     } catch (_) {
       // 缓存不可用不影响在线错误归一。
     }
-    if (!_isCurrent(epoch, revision)) return _stale<XbDomainSubscription>();
+    bool current() => _isCurrent(epoch, revision) &&
+        (generation == null || generation == _displayGeneration);
+    if (!current()) return _stale<XbDomainSubscription>();
     // 网络发起前捕获原归属，不能响应后读取新账号 Token。
     final result = await _guard('getSubscription', () async {
-      final m = await _sdk.subscription.getSubscription();
+      final m = await _metadata(round, profile: true);
       return XbDomainSubscription(
         email: m.email ?? '',
         uuid: m.uuid ?? '',
@@ -718,27 +787,44 @@ class XboardServiceImpl
         planId: m.planId,
       );
     });
+    if (!current()) return _stale<XbDomainSubscription>();
     // R6 离线缓存 success 即写（决策 #11 / W4.4）：θ-8 守卫 logout 期间丢弃。
     // 缓存写失败绝不影响返回结果（Property 1 永不抛）—— 整体 try/catch 吞掉。
     if (result case XbSuccess(:final data)) {
-      try {
-        await _subscriptionCache.write(
-          data,
-          token: token,
-          isSessionCurrent: () => _isCurrent(epoch, revision),
-        );
-      } catch (_) {
-        // 缓存写失败（storage 异常 / 平台 binding 未初始化等）不影响在线数据返回。
+      // Check at admission, not when disk I/O completes: SubscriptionCache
+      // serializes accepted writes by owner and handles logout compensation.
+      if (ticket < writes.accepted) return result;
+      writes.accepted = ticket;
+      Future<void> persist() async {
+        try {
+          await _subscriptionCache.write(
+            data,
+            token: token,
+            isSessionCurrent: () => _isCurrent(epoch, revision),
+          );
+        } catch (_) {
+          // Display cache failures must not turn a live response into an error.
+        }
+      }
+      if (display) {
+        unawaited(persist());
+      } else {
+        await persist();
       }
     }
-    return _isCurrent(epoch, revision)
-        ? result
-        : _stale<XbDomainSubscription>();
+    return current() ? result : _stale<XbDomainSubscription>();
   }
 
   @override
-  Future<XbResult<String>> getSubscribeUrl() async =>
-      _guard('getSubscribeUrl', () => _sdk.subscription.getSubscribeUrl());
+  Future<XbResult<String>> getSubscribeUrl() {
+    final round = _loginRead;
+    return _guard('getSubscribeUrl', () async {
+      if (round == null || !identical(round, _loginRead)) {
+        return _sdk.subscription.getSubscribeUrl();
+      }
+      return (await _metadata(round, profile: false)).subscribeUrl ?? '';
+    });
+  }
 
   @override
   Future<XbResult<XbCheckLogin>> checkLogin() async =>
@@ -918,6 +1004,10 @@ class XboardServiceImpl
   }
 
   // ───────── 邀请返佣 + 分享好友（form-a 邀请功能）─────────
+
+  @override
+  Future<XbResult<int>> getCommissionRate() =>
+      _guard('getInviteInfo', () async => (await _sdk.invite.getInviteInfo()).commissionRate);
 
   @override
   Future<XbResult<XbInviteInfo>> getInviteInfo() async =>

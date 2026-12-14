@@ -225,7 +225,7 @@ class _PlanOptCard extends StatelessWidget {
         decoration: BoxDecoration(
           color: t.card,
           borderRadius: BorderRadius.circular(XbTokens.rMd),
-          // 原型 .planopt 边框 1.8px。
+          // 对应原型 .planopt，Flutter 边框宽 1.8 dp。
           border: Border.all(color: t.line, width: 1.8),
         ),
         child: Row(

@@ -2,7 +2,7 @@
 library;
 
 import 'dart:async';
-import '../../_fixtures/xb_action_finders.dart';
+import 'xb_action_finders.dart';
 
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart'

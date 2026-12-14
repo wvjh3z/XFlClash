@@ -15,6 +15,7 @@ class _MockSDK extends Mock implements XBoardSDK {}
 class _MockAuthApi extends Mock implements AuthApi {}
 
 class _MockSubscriptionApi extends Mock implements SubscriptionApi {}
+class _MockInviteApi extends Mock implements InviteApi {}
 
 class _MockPreferences extends Mock implements SharedPreferences {}
 
@@ -22,6 +23,186 @@ const _tokenA = 'account-a-fixture';
 const _tokenB = 'account-b-fixture';
 
 void main() {
+  for (final firstDisplay in [false, true]) {
+    for (final rebuild in [false, true]) {
+      test('late read cannot replace fresher cache: displayFirst=$firstDisplay rebuild=$rebuild', () async {
+        final h = _SessionHarness();
+        final started = Completer<void>();
+        final pending = Completer<SubscriptionModel>();
+        when(h.subscription.getSubscription).thenAnswer((_) {
+          started.complete();
+          return pending.future;
+        });
+        final old = firstDisplay
+            ? h.service.getDisplaySubscription()
+            : h.service.getSubscription();
+        await started.future;
+        when(h.subscription.getSubscription).thenAnswer((_) async => _subscription('current'));
+        final next = rebuild ? h.newService() : h.service;
+        final fresh = await (firstDisplay
+            ? next.getSubscription()
+            : next.getDisplaySubscription());
+        expect(fresh.dataOrNull?.planName, 'current');
+        pending.complete(_subscription('previous'));
+        expect((await old).dataOrNull?.planName, 'previous');
+        await Future<void>.delayed(Duration.zero);
+        expect(h.values.values.single, contains('current'));
+        verify(() => h.preferences.setString(any(), any())).called(1);
+      });
+    }
+  }
+
+  test('failed newer lookup does not discard an earlier successful cache fill', () async {
+    final h = _SessionHarness();
+    final started = Completer<void>();
+    final pending = Completer<SubscriptionModel>();
+    when(h.subscription.getSubscription).thenAnswer((_) {
+      started.complete();
+      return pending.future;
+    });
+    final old = h.service.getSubscription();
+    await started.future;
+    when(h.subscription.getSubscription).thenThrow(StateError('unavailable'));
+    expect((await h.service.getDisplaySubscription()).errorOrNull, isNotNull);
+    pending.complete(_subscription('available'));
+    await old;
+    expect(h.values.values.single, contains('available'));
+  });
+
+  test('credential deletion failure reaches the lifecycle without skipping cache cleanup', () async {
+    final h = _SessionHarness();
+    final key = SubscriptionCache.keyFor(userIdHashFromToken(_tokenA));
+    h.values[key] = 'cached';
+    when(() => h.sdk.clearTokenIfSession(h.revision)).thenThrow(StateError('unavailable'));
+    await expectLater(
+      h.service.endSession(
+        ownerHash: userIdHashFromToken(_tokenA),
+        sdkRevision: h.revision,
+        expired: false,
+      ),
+      throwsStateError,
+    );
+    expect(h.values, isEmpty);
+  });
+
+  test('rate badge reads invite statistics without balance or code generation', () async {
+    final h = _SessionHarness();
+    final invite = _MockInviteApi();
+    when(() => h.sdk.invite).thenReturn(invite);
+    when(invite.getInviteInfo).thenAnswer((_) async =>
+        const InviteInfoModel(codes: [], stat: [0, 0, 0, 17]));
+    expect((await h.service.getCommissionRate()).dataOrNull, 17);
+    verify(invite.getInviteInfo).called(1);
+    verifyNoMoreInteractions(invite);
+    verifyNever(() => h.sdk.user);
+  });
+
+  for (final boundary in ['join', 'refresh', 'endpoint', 'logout', 'second profile']) {
+    test('login metadata: $boundary', () async {
+      final h = _SessionHarness();
+      var endpoint = 'https://one.invalid';
+      when(() => h.sdk.baseUrl).thenAnswer((_) => endpoint);
+      final pending = Completer<SubscriptionModel>();
+      final entered = Completer<void>();
+      var calls = 0;
+      when(h.subscription.getSubscription).thenAnswer((_) async {
+        if (++calls > 1) return _subscription('new').copyWith(subscribeUrl: 'new');
+        entered.complete();
+        return pending.future;
+      });
+      when(h.subscription.getSubscribeUrl).thenAnswer((_) async => 'new');
+      h.service.beginLoginRead();
+      final first = h.service.getDisplaySubscription();
+      await entered.future;
+      if (boundary == 'refresh') h.service.endLoginRead();
+      if (boundary == 'endpoint') endpoint = 'https://two.invalid';
+      if (boundary == 'logout') h.switchAccount();
+      if (boundary == 'second profile') {
+        expect((await h.service.getDisplaySubscription()).dataOrNull?.planName, 'new');
+      }
+      final url = h.service.getSubscribeUrl();
+      pending.complete(_subscription('old').copyWith(subscribeUrl: 'old'));
+      if (boundary == 'logout') {
+        _expectCancelled(await first);
+        _expectCancelled(await url);
+      } else {
+        expect((await url).dataOrNull, boundary == 'join' ? 'old' : 'new');
+        if (boundary == 'second profile') {
+          _expectCancelled(await first);
+          await Future<void>.delayed(Duration.zero);
+          expect(h.values.values.single, contains('new'));
+        } else {
+          expect((await first).dataOrNull?.planName, 'old');
+        }
+        expect((await h.service.getSubscribeUrl()).dataOrNull, 'new');
+      }
+    });
+  }
+
+  test('URL-first login shares only the pending GET, never the completed result', () async {
+    final h = _SessionHarness();
+    when(() => h.sdk.baseUrl).thenReturn('https://one.invalid');
+    final response = Completer<SubscriptionModel>();
+    var calls = 0;
+    when(h.subscription.getSubscription).thenAnswer((_) async {
+      if (++calls == 1) return response.future;
+      return _subscription('refreshed');
+    });
+    h.service.beginLoginRead();
+    final url = h.service.getSubscribeUrl();
+    final profile = h.service.getDisplaySubscription();
+    await Future<void>.delayed(Duration.zero);
+    response.complete(_subscription('first').copyWith(subscribeUrl: 'fixture-url'));
+    expect((await url).dataOrNull, 'fixture-url');
+    expect((await profile).dataOrNull?.planName, 'first');
+    expect(calls, 1);
+    expect((await h.service.getDisplaySubscription()).dataOrNull?.planName, 'refreshed');
+    expect(calls, 2);
+  });
+
+  test('logout after displaying online data rolls back a late disk write', () async {
+    final h = _SessionHarness();
+    final started = Completer<void>();
+    final release = Completer<void>();
+    final removed = Completer<void>();
+    final key = SubscriptionCache.keyFor(userIdHashFromToken(_tokenA));
+    when(() => h.preferences.setString(key, any())).thenAnswer((call) async {
+      started.complete();
+      await release.future;
+      h.values[key] = call.positionalArguments[1] as String;
+      return true;
+    });
+    when(() => h.preferences.remove(key)).thenAnswer((_) async {
+      h.values.remove(key);
+      removed.complete();
+      return true;
+    });
+    when(h.subscription.getSubscription).thenAnswer((_) async => _subscription('online'));
+    final profile = h.service.getDisplaySubscription();
+    await started.future;
+    expect((await profile.timeout(const Duration(seconds: 2))).dataOrNull?.planName, 'online');
+    h.service.invalidateSessionRequests();
+    release.complete();
+    await removed.future.timeout(const Duration(seconds: 2));
+    expect(h.values, isEmpty);
+  });
+
+  test('display data is ready before slow storage and survives write failure', () async {
+    final h = _SessionHarness();
+    final gate = Completer<bool>();
+    final entered = Completer<void>();
+    when(() => h.preferences.setString(any(), any())).thenAnswer((_) {
+      entered.complete();
+      return gate.future;
+    });
+    when(h.subscription.getSubscription).thenAnswer((_) async => _subscription('online'));
+    final profile = h.service.getDisplaySubscription();
+    await entered.future;
+    expect((await profile.timeout(const Duration(seconds: 2))).dataOrNull?.planName, 'online');
+    gate.completeError(StateError('storage unavailable'));
+    await Future<void>.delayed(Duration.zero);
+  });
+
   test('superseded login response is rejected before token save', () async {
     final harness = _SessionHarness();
     final reply = Completer<SdkResult<String>>();

@@ -8,12 +8,15 @@ import '../widgets/xb_feedback.dart' show xbToast;
 import '../shell/tabs/shop/xb_shop_navigation.dart';
 
 /// App entry policy, not a purchase restriction imposed by the panel.
-const trafficResetEntryPercent = 80;
+const trafficResetEntryPercent = 90;
+
+// Round the required byte count up, without overflowing totalBytes * percent.
+int trafficThresholdBytes(int totalBytes, int percent) =>
+    (totalBytes ~/ 100) * percent + ((totalBytes % 100) * percent + 99) ~/ 100;
 
 bool meetsTrafficResetThreshold(int usedBytes, int totalBytes) =>
     totalBytes > 0 &&
-    usedBytes >= 0 &&
-    usedBytes * 100 >= totalBytes * trafficResetEntryPercent;
+    usedBytes >= trafficThresholdBytes(totalBytes, trafficResetEntryPercent);
 
 /// Browse the shop without opening a purchase confirmation or a checkout.
 void openCurrentPlanRenew(BuildContext context, WidgetRef ref) {
@@ -32,7 +35,7 @@ void openCurrentPlanRenew(BuildContext context, WidgetRef ref) {
   );
 }
 
-void openCurrentTrafficReset(BuildContext context, WidgetRef ref) {
+void openCurrentTrafficReset(BuildContext context, WidgetRef ref, {bool fromNodes = false}) {
   if (ref.read(authStateProvider) != AuthState.authenticated) return;
   final profile = ref.read(userProfileProvider);
   if (profile.isLoading || profile.hasError) {
@@ -40,9 +43,18 @@ void openCurrentTrafficReset(BuildContext context, WidgetRef ref) {
     return;
   }
   final sub = profile.asData?.value;
-  if (sub == null ||
-      sub.planId == null ||
-      !meetsTrafficResetThreshold(sub.usedBytes, sub.totalBytes)) {
+  if (sub == null || sub.planId == null) {
+    xbToast(context, '未获取到当前套餐，请到「我的」刷新账号资料');
+    return;
+  }
+  if (sub.expiredAt?.isAfter(DateTime.now()) == false) {
+    xbToast(context, '套餐已过期，请先续费或更改套餐');
+    return;
+  }
+  if (!meetsTrafficResetThreshold(sub.usedBytes, sub.totalBytes)) {
+    xbToast(context, fromNodes
+        ? '线路与账号的流量信息不一致，请到「我的」刷新账号资料后重试'
+        : '当前用量未达到 $trafficResetEntryPercent%，暂不能重置流量');
     return;
   }
   showTrafficResetDialog(

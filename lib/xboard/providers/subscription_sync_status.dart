@@ -8,9 +8,29 @@ typedef SubscriptionSyncStatus = ({int revision, XbSyncOutcome outcome});
 enum NodeReadPhase { idle, loading, failed, refreshQueued, waitingForCore, coreUnavailable }
 final nodeReadPhaseProvider = NotifierProvider<NodeReadPhaseNotifier, NodeReadPhase>(NodeReadPhaseNotifier.new);
 class NodeReadPhaseNotifier extends Notifier<NodeReadPhase> {
+  DateTime? _changedAt;
+  DateTime? get changedAt => _changedAt;
+  ({NodeReadPhase phase, DateTime at})? _lastFailure;
+  ({NodeReadPhase phase, DateTime at})? get lastFailure => _lastFailure;
+  XbSyncOutcome? _outcome;
+  XbSyncOutcome? get outcome => _outcome;
   @override
-  NodeReadPhase build() { ref.watch(authStateProvider); return NodeReadPhase.idle; }
-  void set(NodeReadPhase phase) => state = phase;
+  NodeReadPhase build() {
+    ref.watch(authStateProvider);
+    _changedAt = null;
+    _lastFailure = null;
+    _outcome = null;
+    return NodeReadPhase.idle;
+  }
+  void set(NodeReadPhase phase, {XbSyncOutcome? outcome}) {
+    final now = DateTime.now();
+    _changedAt = now;
+    if (phase == NodeReadPhase.failed || phase == NodeReadPhase.coreUnavailable) {
+      _lastFailure = (phase: phase, at: now);
+    }
+    _outcome = outcome;
+    state = phase;
+  }
 }
 
 /// Shared meaningful completion status for both manual and background sync.
@@ -41,9 +61,14 @@ class SubscriptionSyncStatusNotifier extends Notifier<SubscriptionSyncStatus?> {
       ref.read(nodeReadPhaseProvider.notifier).set(NodeReadPhase.coreUnavailable);
       return;
     }
-    ref.read(nodeReadPhaseProvider.notifier).set(outcome == XbSyncOutcome.failed ? NodeReadPhase.failed : NodeReadPhase.idle);
+    ref.read(nodeReadPhaseProvider.notifier).set(
+      outcome == XbSyncOutcome.failed ? NodeReadPhase.failed : NodeReadPhase.idle,
+      outcome: outcome,
+    );
     if (outcome == XbSyncOutcome.failed || outcome == XbSyncOutcome.skipped ||
-        outcome == XbSyncOutcome.confirmationPending) return;
+        outcome == XbSyncOutcome.confirmationPending) {
+      return;
+    }
     completion++;
     state = (revision: revision, outcome: outcome);
   }

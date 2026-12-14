@@ -9,6 +9,7 @@ import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/providers/email_suffixes_provider.dart';
 import 'package:fl_clash/xboard/shell/sheets/register_sheet.dart';
 import 'package:fl_clash/xboard/shell/sheets/forgot_pwd_sheet.dart';
+import 'package:fl_clash/xboard/shell/sheets/sheet_scaffold.dart';
 
 class _Service extends Mock implements XboardService {}
 
@@ -62,14 +63,40 @@ void main() {
           find.byType(TextField).first,
           'fixture@example.test',
         );
-        await tester.tap(find.text('获取验证码'));
+        final send = find.widgetWithText(OutlinedButton, '获取验证码');
+        expect(tester.widget<OutlinedButton>(send).onPressed, isNull);
+        final container = ProviderScope.containerOf(
+          tester.element(send),
+          listen: false,
+        );
+        container.read(bootstrapReadyProvider.notifier).set(true);
+        await tester.pump();
+        expect(tester.widget<OutlinedButton>(send).onPressed, isNotNull);
+        await tester.tap(send);
         await tester.pump();
         expect(calls, 1);
+        verify(
+          () => service.sendEmailVerifyCode('fixture@example.test'),
+        ).called(1);
+        final banner = tester.widget<XbSheetScaffold>(
+          find.byType(XbSheetScaffold),
+        ).banner;
+        expect(banner, isNotNull);
+        expect(banner, isNotEmpty);
+        expect(find.text(banner!), findsOneWidget);
+        if (scenario == 'business') expect(banner, '邮箱格式错误');
+        if (scenario == 'unknown') expect(banner, '请检查邮箱');
+        if (scenario == 'legacyFalse') expect(banner, contains('尚未确认'));
         if (uncertain) {
           expect(find.text('60s'), findsOneWidget);
-          await tester.pump(const Duration(seconds: 60));
+          await tester.pump(const Duration(seconds: 59));
+          final cooling = find.widgetWithText(OutlinedButton, '1s');
+          expect(tester.widget<OutlinedButton>(cooling).onPressed, isNull);
+          await tester.pump(const Duration(seconds: 1));
         }
-        expect(find.text('获取验证码'), findsOneWidget);
+        expect(tester.widget<OutlinedButton>(send).onPressed, isNotNull);
+        expect(calls, 1);
+        expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       });
     }

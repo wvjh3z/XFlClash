@@ -117,6 +117,7 @@ void main() {
           await t.enterText(find.byType(TextField).at(1), 'password');
           await t.tap(find.text('登录').last);
           await t.pumpAndSettle();
+          expect(find.text('暂时连不上登录服务'), findsOneWidget);
           final action = t
               .widget<TextButton>(
                 find.ancestor(
@@ -129,6 +130,8 @@ void main() {
           action();
           await t.pump();
           expect(calls, 1);
+          expect(find.text('正在检测登录线路'), findsOneWidget);
+          expect(find.text('重新检测'), findsNothing);
           expect(
             t.widget<FilledButton>(find.byType(FilledButton).last).onPressed,
             isNull,
@@ -194,14 +197,15 @@ void main() {
           probe.complete(change != 'failure');
           await t.pumpAndSettle();
           if (change == 'success' || change == 'authrebuild') {
-            expect(find.text('线路已更新，请重新登录。'), findsOneWidget);
+            expect(find.text('已找到可用线路'), findsOneWidget);
             expect(selected, ['https://fixture.test']);
           } else {
-            expect(find.text('线路已更新，请重新登录。'), findsNothing);
+            expect(find.text('已找到可用线路'), findsNothing);
             expect(selected, isEmpty);
           }
           if (change == 'failure' || change == 'timeout') {
             expect(find.textContaining('暂未找到'), findsOneWidget);
+            expect(find.text('再试一次'), findsOneWidget);
           }
           if (change != 'dispose' && !closing) {
             expect(

@@ -122,7 +122,7 @@ final class HelperClient {
     if (!Platform.isWindows) {
       return helperPort;
     }
-    final fallback = helperServiceIdentity == appHelperService ? helperPort : 0;
+    const fallback = helperServiceIdentity == appHelperService ? helperPort : 0;
     try {
       return rust_api.readLocalMachineDword(key: helperPortKey, value: helperPortValue) ?? fallback;
     } catch (_) {

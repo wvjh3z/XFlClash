@@ -39,7 +39,9 @@ Future<XbDomainSubscription> userProfile(Ref ref) async {
   final recovery = retryReadOnRecovery(ref, current: () =>
       ref.read(authStateProvider) == AuthState.authenticated &&
       auth.sessionRevision == revision && identical(ref.read(xboardServiceProvider), service));
-  final result = await service.getSubscription();
+  final result = await (service is XboardDisplayReads
+      ? (service as XboardDisplayReads).getDisplaySubscription()
+      : service.getSubscription());
   if (!ref.mounted || !identical(ref.read(authStateProvider.notifier), auth) ||
       auth.sessionRevision != revision ||
       !identical(ref.read(xboardServiceProvider), service)) {

@@ -47,6 +47,7 @@ class _ForgotPwdSheetState extends ConsumerState<ForgotPwdSheet>
   bool _obscure = true;
   String? _banner;
   bool _offerProbe = false;
+  int _mailRequest = 0;
 
   @override
   void dispose() {
@@ -60,18 +61,27 @@ class _ForgotPwdSheetState extends ConsumerState<ForgotPwdSheet>
       xbComposeEmail(_prefixCtrl.text, suffixes, _suffix);
 
   Future<void> _sendCode(List<String> suffixes) async {
-    if (cooling) return;
+    if (cooling || submitting || !ref.read(bootstrapReadyProvider)) return;
+    _offerProbe = false;
     if (_offline()) return;
     final email = _composeEmail(suffixes);
     if (email == null) {
       setState(() => _banner = xbEmailValidationMessage(suffixes));
       return;
     }
+    final request = ++_mailRequest;
+    final current = authFormCurrent(context, ref);
+    setState(() => _banner = null);
     startCooldown();
     final result = await ref
         .read(xboardServiceProvider)
         .sendEmailVerifyCode(email);
-    if (!mounted) return;
+    if (!mounted ||
+        !current() ||
+        request != _mailRequest ||
+        email != _composeEmail(suffixes)) {
+      return;
+    }
     final error = switch (result) {
       XbSuccess(data: true) => null,
       XbFailure(:final error) => error,
@@ -81,7 +91,8 @@ class _ForgotPwdSheetState extends ConsumerState<ForgotPwdSheet>
       ),
     };
     if (error != null) {
-      _offerProbe = error is XbNetwork || error is XbServer || error is XbUnconfirmed;
+      _offerProbe =
+          error is XbNetwork || error is XbServer || error is XbUnconfirmed;
       // A lost response may still have delivered mail; preserve the cooldown.
       if (error is! XbUnconfirmed &&
           error is! XbRateLimit &&
@@ -94,6 +105,9 @@ class _ForgotPwdSheetState extends ConsumerState<ForgotPwdSheet>
   }
 
   Future<void> _submit(List<String> suffixes) async {
+    if (submitting || !ref.read(bootstrapReadyProvider)) return;
+    _offerProbe = false;
+    _mailRequest++;
     if (_offline()) return;
     final email = _composeEmail(suffixes);
     final code = _codeCtrl.text.trim();
@@ -111,11 +125,12 @@ class _ForgotPwdSheetState extends ConsumerState<ForgotPwdSheet>
       return;
     }
     setState(() => _banner = null);
+    final current = authFormCurrent(context, ref);
     await runSubmit(() async {
       final result = await ref
           .read(xboardServiceProvider)
           .forgotPassword(email, code, pw);
-      if (!mounted) return;
+      if (!mounted || !current() || email != _composeEmail(suffixes)) return;
       switch (result) {
         case XbSuccess(data: true):
           // 先抓根 messenger 引用再 pop（pop 后本 sheet context 失效，直接用会丢 toast）。
@@ -127,7 +142,8 @@ class _ForgotPwdSheetState extends ConsumerState<ForgotPwdSheet>
         case XbSuccess():
           setState(() => _banner = '操作结果尚未确认，请先核对结果。如问题持续，请向客服反馈此问题。');
         case XbFailure(:final error):
-          _offerProbe = error is XbNetwork || error is XbServer || error is XbUnconfirmed;
+          _offerProbe =
+              error is XbNetwork || error is XbServer || error is XbUnconfirmed;
           setState(
             () => _banner = resolveErrorText(error, fallback: '重置失败，请重试'),
           );
@@ -145,24 +161,34 @@ class _ForgotPwdSheetState extends ConsumerState<ForgotPwdSheet>
       title: '重置密码',
       subtitle: '通过注册邮箱验证身份并设置新密码',
       banner: _banner,
-      footer: XbAuthLinks(prompt: '想起来了？', links: [
-        ('返回登录', submitting ? null : () => switchXbAuthSheet(context, showLoginSheet)),
-      ]),
+      footer: XbAuthLinks(
+        prompt: '想起来了？',
+        links: [
+          (
+            '返回登录',
+            submitting
+                ? null
+                : () => switchXbAuthSheet(context, showLoginSheet),
+          ),
+        ],
+      ),
       children: [
-        if (_offerProbe && !submitting && _banner != null) const AuthNetworkHint(),
+        if (_offerProbe && !submitting && _banner != null)
+          const AuthNetworkHint(),
         XbEmailAccountField(
           prefixController: _prefixCtrl,
           suffixes: suffixes,
           selectedSuffix: _suffix,
           onSuffixChanged: (v) => setState(() => _suffix = v),
         ),
-        if (suffixState.hasError || ref.watch(suffixLookupFailedProvider)) const XbEmailSuffixHint('邮箱后缀暂未加载，请输入完整邮箱；网络恢复后会重新获取。'),
+        if (suffixState.hasError || ref.watch(suffixLookupFailedProvider))
+          const XbEmailSuffixHint('邮箱后缀暂未加载，请输入完整邮箱；网络恢复后会重新获取。'),
         if (suffixes.isNotEmpty) const XbEmailSuffixHint('请选择注册时使用的邮箱后缀'),
         const SizedBox(height: 12),
         XbVerifyCodeField(
           controller: _codeCtrl,
           cooldownSeconds: cooldownSeconds,
-          onSend: () => _sendCode(suffixes),
+          onSend: ready && !submitting ? () => _sendCode(suffixes) : null,
         ),
         const SizedBox(height: 12),
         TextField(
@@ -192,7 +218,10 @@ class _ForgotPwdSheetState extends ConsumerState<ForgotPwdSheet>
 
   bool _offline() {
     if (!ref.read(interfaceUnavailableProvider)) return false;
-    setState(() { _offerProbe = true; _banner = '未检测到网络连接，本次请求尚未发送。'; });
+    setState(() {
+      _offerProbe = true;
+      _banner = '未检测到网络连接，本次请求尚未发送。';
+    });
     return true;
   }
 }

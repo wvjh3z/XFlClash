@@ -9,6 +9,7 @@ import 'package:fl_clash/xboard/models/xb_invite.dart';
 import 'package:fl_clash/xboard/models/xb_result.dart';
 import 'package:fl_clash/xboard/models/xb_domain_error.dart';
 import 'package:fl_clash/xboard/pages/invite_commission_page.dart';
+import 'package:fl_clash/xboard/pages/commission_records_page.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/providers/invite_provider.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
@@ -23,6 +24,59 @@ class _Auth extends AuthStateNotifier {
 }
 
 void main() {
+  testWidgets('320 宽双倍字号下两种余额与操作均可见', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        inviteInfoProvider.overrideWith((_) async => const XbInviteInfo(
+          code: 'fixture', registeredCount: 1, pendingYuan: 0, totalYuan: 200,
+          commissionRate: 10, commissionBalanceYuan: 200, accountBalanceYuan: 75,
+        )),
+        commissionRecordsProvider.overrideWith((_) async => []),
+        shareLinkProvider.overrideWith((_) async =>
+            const XbShareLink(enabled: false, primaryUrl: '', backupUrl: '')),
+      ],
+      child: MaterialApp(
+        theme: ThemeData.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: const InviteCommissionPage(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    for (final label in ['佣金余额', '账户余额', '佣金提现', '划转到余额']) {
+      expect(find.text(label).hitTestable(), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('返佣宽窗按当前页逐笔分值合计，缩窄后恢复单列', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        commissionRecordsProvider.overrideWith((_) async => [
+          for (final (id, amount) in [(1, 0.1), (2, 0.2), (3, 10.01)])
+            XbCommissionRecord(id: id, getAmountYuan: amount, createdAt: DateTime(2026)),
+        ]),
+      ],
+      child: const MaterialApp(home: CommissionRecordsPage()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('本页返佣 · 3 条记录'), findsOneWidget);
+    expect(find.text('+¥10.31'), findsOneWidget);
+    tester.view.physicalSize = const Size(320, 800);
+    await tester.pumpAndSettle();
+    expect(find.text('+¥10.31'), findsNothing);
+    expect(find.text('套餐订单返佣'), findsNWidgets(3));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('返佣首读失败后只读恢复，慢分享不挡主内容，也不自动生成邀请码', (tester) async {
     final service = _Service();
     final share = Completer<XbShareLink>();
@@ -143,6 +197,8 @@ void main() {
         expect(writes, 1);
         release.complete();
         await tester.pumpAndSettle();
+        expect(find.text('已复制'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 3));
         expect(copy, findsOneWidget);
       }
       await tester.scrollUntilVisible(find.text('查看返佣记录'), 320);

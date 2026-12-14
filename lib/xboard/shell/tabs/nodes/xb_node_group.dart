@@ -130,9 +130,9 @@ class _XbNodeGroupState extends ConsumerState<XbNodeGroup> {
         .map(
           (n) => _NodeRow(
             key: widget.scrollToNode == n.name ? _targetKey : null,
-            group: group,
             node: n,
             large: widget.columns > 1,
+            targeted: widget.scrollToNode == n.name,
             // 计算选择组：选中=当前生效节点；selector：选中=手选名。
             isSelected: group.isSelectable && selected == n.name,
             // 「自动」标签：computed 组自动模式下，标在 core 当前命中的那个节点（=selected），
@@ -195,20 +195,20 @@ class _XbNodeGroupState extends ConsumerState<XbNodeGroup> {
 class _NodeRow extends ConsumerWidget {
   const _NodeRow({
     super.key,
-    required this.group,
     required this.node,
     required this.isSelected,
     this.isAutoHit = false,
     this.onTap,
     this.large = false,
+    required this.targeted,
   });
 
-  final XbGroupSummary group;
   final XbNodeItem node;
   final bool isSelected;
 
   /// Desktop grid spacing and latency presentation.
   final bool large;
+  final bool targeted;
 
   /// computed 组自动模式下，本节点是否 core 当前命中节点（标「自动」标签）。
   final bool isAutoHit;
@@ -221,8 +221,51 @@ class _NodeRow extends ConsumerWidget {
     final scheme = Theme.of(context).colorScheme;
     final adapter = ref.watch(xbNodesAdapterProvider);
 
-    final mobile = !large && Theme.of(context).platform == TargetPlatform.android;
+    final mobile = Theme.of(context).platform == TargetPlatform.android;
+    final selection = mobile ? (targeted ? '当前线路' : null) : '已选';
     final topInset = math.max(11.0, MediaQuery.textScalerOf(context).scale(11));
+    final name = XbEmojiText(
+      node.name,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 14,
+        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+        color: t.on,
+      ),
+    );
+    final nameAndSelection = !isSelected ? name : LayoutBuilder(
+      builder: (context, bounds) {
+        final labels = [
+          if (selection != null)
+            Text(selection, style: TextStyle(
+              fontSize: mobile ? 11 : 12, fontWeight: FontWeight.w600,
+              color: scheme.primary,
+            )),
+          if (isAutoHit)
+            if (mobile) const _AutoBadge() else const XbTag('自动'),
+          DecoratedBox(
+            decoration: BoxDecoration(color: scheme.primary, shape: BoxShape.circle),
+            child: const SizedBox.square(dimension: 16,
+              child: Icon(Icons.check, size: 13, color: Colors.white)),
+          ),
+        ];
+        final scale = MediaQuery.textScalerOf(context);
+        final labelWidth = (selection == null ? 0 : scale.scale(mobile ? 44 : 24)) +
+            (isAutoHit ? scale.scale(24) + 18 : 0) + 30;
+        // 窄屏或大字号把标记移到名称下方，测速保持单独的点击区域。
+        if (bounds.maxWidth < labelWidth + scale.scale(56)) {
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            name,
+            Wrap(spacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: labels),
+          ]);
+        }
+        return Row(children: [
+          Expanded(child: name),
+          for (final label in labels) ...[const SizedBox(width: 4), label],
+        ]);
+      },
+    );
     final card = Container(
       constraints: large ? const BoxConstraints(minHeight: 48) : null,
       // 原型 .node 有 sd1 轻微阴影（白卡在浅灰底上微微浮起）。
@@ -246,31 +289,10 @@ class _NodeRow extends ConsumerWidget {
                 width: isSelected ? 1.4 : 1,
               ),
             ),
-            padding: EdgeInsets.fromLTRB(14, topInset, 14, 11),
+            padding: EdgeInsets.fromLTRB(14, topInset - 8, 6, 3),
             child: Row(
               children: [
-                // 节点名占据剩余空间（Expanded，单独 ellipsis），右侧依次「自动」/延迟/勾。
-                Expanded(
-                  child: XbEmojiText(
-                    node.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: isSelected
-                          ? FontWeight.w700
-                          : FontWeight.w400,
-                      color: t.on,
-                    ),
-                  ),
-                ),
-                if (isAutoHit) ...[
-                  const SizedBox(width: 8),
-                  if (mobile) const _AutoBadge() else const XbTag('自动'),
-                ],
-                const SizedBox(width: 10),
-                // 延迟按自然宽度紧跟名字（不再定宽右对齐 —— 那样会在名字与延迟间留空白、
-                // 把名字过早挤成省略号；名字优先完整展示）。
+                Expanded(child: nameAndSelection),
                 _DelayText(
                   key: ValueKey((node.name, node.type, node.testUrl)),
                   compactUnit: mobile,
@@ -279,10 +301,6 @@ class _NodeRow extends ConsumerWidget {
                   testUrl: node.testUrl,
                   adapter: adapter,
                 ),
-                if (isSelected) ...[
-                  const SizedBox(width: 7),
-                  Icon(Icons.check, size: 20, color: scheme.primary),
-                ],
               ],
             ),
           ),
@@ -390,31 +408,39 @@ class _DelayTextState extends ConsumerState<_DelayText> {
     final measuring = ref.watch(xbMeasuringNodesProvider).contains(proxyName) ||
         adapter.nodeTesting(ref, proxyName: proxyName, testUrl: testUrl);
 
-    if (_testing || measuring || delay == 0) {
-      const ring = XbSpinner(color: XbTokens.warn, size: 16, stroke: 2);
-      if (!_testing) return ring;
-      // Consume repeat taps rather than forwarding them to the node row.
-      return GestureDetector(onTap: () {}, excludeFromSemantics: true,
-        child: Semantics(button: true, enabled: false, label: '测速中', child: ring));
-    }
-    if (delay == null) {
-      // 未测 → 闪电按钮触发单节点测速。
-      return InkWell(
-        onTap: _test,
+    final busy = _testing || measuring || delay == 0;
+    final value = delay == null ? null : delay > 0
+        ? '${xbLatencyDisplay(delay)}${widget.compactUnit ? 'ms' : ' ms'}'
+        : '超时';
+    final face = busy
+        ? const XbSpinner(color: XbTokens.warn, size: 16, stroke: 2)
+        : value == null
+        ? Icon(Icons.bolt, size: 18, color: scheme.onSurfaceVariant)
+        : Text(value, style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: adapter.delayColor(delay) ?? scheme.onSurfaceVariant,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ));
+    final hint = busy ? '测速中' : value == null ? '测延迟' : '$value，点击重测';
+    final button = Semantics(
+      button: true, enabled: !busy, label: '$proxyName · $hint',
+      excludeSemantics: true, onTap: busy ? null : _test,
+      child: InkWell(
+        // 组测及首页复测时也消费点击，避免落到外层选线。
+        onTap: busy ? () {} : _test,
+        canRequestFocus: !busy,
         borderRadius: BorderRadius.circular(8),
-        child: Icon(Icons.bolt, size: 18, color: scheme.onSurfaceVariant),
-      );
-    }
-    final label = Text(
-        delay > 0 ? '${xbLatencyDisplay(delay)}${widget.compactUnit ? 'ms' : ' ms'}' : '超时',
-        style: TextStyle(
-          fontSize: 13.5,
-          fontWeight: FontWeight.w500,
-          color: adapter.delayColor(delay) ?? scheme.onSurfaceVariant,
-          fontFeatures: const [FontFeature.tabularFigures()],
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          alignment: Alignment.center,
+          child: face,
         ),
+      ),
     );
-    return GestureDetector(onTap: _test, child: sample.previous
-        ? Tooltip(message: '上次测速，仅供参考', child: label) : label);
+    return !busy && sample.previous
+        ? Tooltip(message: '上次测速，仅供参考', child: button)
+        : button;
   }
 }

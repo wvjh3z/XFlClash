@@ -23,10 +23,13 @@ import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/shell/tabs/mine/mine_tab.dart';
 import 'package:fl_clash/xboard/shell/widgets/xb_tab_refresh_indicator.dart';
-import 'package:fl_clash/xboard/widgets/xb_components.dart' show XbSkeletonBar, XbSyncBanner;
+import 'package:fl_clash/xboard/shell/widgets/xb_nav_rail.dart';
+import 'package:fl_clash/xboard/widgets/xb_components.dart'
+    show XbListCard, XbSkeletonBar, XbSyncBanner;
 import 'package:fl_clash/xboard/widgets/xb_plan_notice_card.dart';
 
 class _MockService extends Mock implements XboardService {}
+class _DisplayService extends Mock implements XboardService, XboardDisplayReads {}
 
 class _MockCrispDriver extends Mock implements CrispChatDriver {}
 
@@ -97,7 +100,7 @@ void main() {
   const urlChannel = MethodChannel('plugins.flutter.io/url_launcher');
 
   for (final width in [390.0, 1100.0]) {
-    testWidgets('账号卡首次失败与正常外框同尺寸 $width', (tester) async {
+    testWidgets('账号卡首次加载、失败与正常外框同尺寸 $width', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width, 900);
       addTearDown(tester.view.reset);
@@ -105,6 +108,18 @@ void main() {
       await pumpMine(tester, auth: AuthState.authenticated,
           sub: _sub(total: gb, used: 0).copyWith(resetDay: 6));
       final normal = tester.getSize(surface);
+      await tester.pumpWidget(const SizedBox());
+      final pending = Completer<XbDomainSubscription>();
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          authStateProvider.overrideWith(() => _FakeAuth(AuthState.authenticated)),
+          userProfileProvider.overrideWith((ref) => pending.future),
+        ],
+        child: const MaterialApp(home: Scaffold(body: MineTab())),
+      ));
+      await tester.pump();
+      expect(find.byType(XbSkeletonBar), findsWidgets);
+      expect(tester.getSize(surface), normal);
       await tester.pumpWidget(const SizedBox());
       await pumpMine(tester, auth: AuthState.authenticated, failProfile: true);
       expect(tester.getSize(surface), normal);
@@ -520,11 +535,30 @@ void main() {
   testWidgets('游客态 → 登录引导卡（R6.10）', (tester) async {
     await pumpMine(tester, auth: AuthState.unauthenticated);
     expect(find.text('未登录'), findsOneWidget);
-    expect(find.text('登录后同步专属节点与套餐'), findsOneWidget);
+    expect(find.text('登录后查看套餐、线路和订单'), findsOneWidget);
     expect(find.text('登录 / 注册'), findsOneWidget);
-    // 游客态设置区只有「设置」，无订单/退出。
+    // 游客保留设置，订单、返佣与教程只读。
+    expect(find.text('登录后可见'), findsNWidgets(3));
     expect(find.text('设置'), findsOneWidget);
     expect(find.text('退出登录'), findsNothing);
+  });
+
+  testWidgets('手机三组菜单依次展示，退出位于应用卡外', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 1400);
+    addTearDown(tester.view.reset);
+    await pumpMine(tester, auth: AuthState.authenticated,
+        sub: _sub(total: 100 * gb, used: 95 * gb));
+    var previous = 0.0;
+    for (final label in ['订单与返佣', '我的订单', '邀请返佣', '帮助与支持',
+      '使用教程', '打开官网', '应用', '设置', '分享好友', '关于', '退出登录']) {
+      final y = tester.getCenter(find.text(label)).dy;
+      expect(y, greaterThan(previous), reason: label);
+      previous = y;
+    }
+    expect(find.ancestor(of: find.text('退出登录'), matching: find.byType(XbListCard)),
+        findsNothing);
+    expect(find.text('已用 95.0%'), findsOneWidget);
   });
 
   testWidgets('已登录 → 账号卡显示邮箱(掩码)/套餐/用量%', (tester) async {
@@ -607,6 +641,87 @@ void main() {
     expect(find.text('续费当前套餐'), findsNothing);
     expect(find.text('购买 / 更改套餐'), findsNothing);
   });
+
+  testWidgets('首次进入我的才读取比例，往返切页复用同一请求', (tester) async {
+    final service = _DisplayService();
+    final rate = Completer<XbResult<int>>();
+    when(service.getCommissionRate).thenAnswer((_) => rate.future);
+    final active = ValueNotifier(false);
+    addTearDown(active.dispose);
+    await tester.pumpWidget(ProviderScope(overrides: [
+      authStateProvider.overrideWith(() => _FakeAuth(AuthState.authenticated)),
+      xboardServiceProvider.overrideWithValue(service),
+      userProfileProvider.overrideWith((_) async => _sub(total: gb, used: 0)),
+    ], child: MaterialApp(home: Scaffold(body: ValueListenableBuilder<bool>(
+      valueListenable: active, builder: (_, visible, _) => MineTab(active: visible),
+    )))));
+    await tester.pump();
+    verifyNever(service.getCommissionRate);
+    for (final visible in [true, false, true]) {
+      active.value = visible;
+      await tester.pump();
+    }
+    rate.complete(const XbSuccess(17));
+    await tester.pumpAndSettle();
+    expect(find.text('返 17%'), findsOneWidget);
+    verify(service.getCommissionRate).called(1);
+    verifyNever(service.getInviteInfo);
+  });
+
+  for (final (used, label) in [(8999, '89.9'), (9000, '90'), (9999, '99.9'), (10000, '100')]) {
+    testWidgets('侧栏用量不提前进入下一档：$used/10000', (tester) async {
+      tester.view.physicalSize = const Size(1100, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(ProviderScope(overrides: [
+        authStateProvider.overrideWith(() => _FakeAuth(AuthState.authenticated)),
+        userProfileProvider.overrideWith((_) async => _sub(total: 10000, used: used)),
+      ], child: MaterialApp(home: Scaffold(body: XbNavRail(
+        currentIndex: 0, onTap: (_) {}, onTapAccount: () {},
+      )))));
+      await tester.pumpAndSettle();
+      expect(find.text('已用 $label%'), findsOneWidget);
+    });
+  }
+
+  for (final cached in [false, true]) {
+    testWidgets('侧栏失败点击重读，成功后点击跳转 cached=$cached', (tester) async {
+      tester.view.physicalSize = const Size(1100, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final service = _MockService();
+      final fresh = Completer<XbResult<XbDomainSubscription>>();
+      var calls = 0;
+      var taps = 0;
+      final account = _sub(total: gb, used: 0).copyWith(
+        expiredAt: DateTime.now().add(const Duration(days: 366)),
+      );
+      when(service.getSubscription).thenAnswer((_) async {
+        if (++calls == 1) return const XbFailure(XbNetwork(XbNetworkKind.unknown, 'offline'));
+        return fresh.future;
+      });
+      await tester.pumpWidget(ProviderScope(overrides: [
+        authStateProvider.overrideWith(() => _FakeAuth(AuthState.authenticated)),
+        xboardServiceProvider.overrideWithValue(service),
+        staleAccountDisplayProvider.overrideWithValue(cached ? account : null),
+      ], child: MaterialApp(home: Scaffold(body: XbNavRail(
+        currentIndex: 0, onTap: (_) {}, onTapAccount: () => taps++,
+      )))));
+      await tester.pumpAndSettle();
+      final retry = find.text(cached ? '上次资料 · 点击重试' : '点击重新加载');
+      await tester.tap(retry);
+      await tester.tap(retry);
+      await tester.pump();
+      expect(taps, 0);
+      expect(calls, 2);
+      expect(find.text('正在同步账号信息'), findsOneWidget);
+      fresh.complete(XbSuccess(account));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('demo@example.com'));
+      expect(taps, 1);
+      expect(calls, 2);
+    });
+  }
 
   testWidgets('已登录只展示接口真实返佣比例，不在我的页生成邀请码', (tester) async {
     final service = _MockService();
@@ -712,7 +827,7 @@ void main() {
   }, timeout: const Timeout(Duration(seconds: 30)));
 
   for (final mode in Brightness.values) {
-    testWidgets('320dp $mode：缓存只读显示，提示条只重读账号，成功后撤除', (tester) async {
+    testWidgets('320dp $mode：缓存只读显示，卡内刷新不移动菜单，成功后恢复原信息', (tester) async {
       tester.view.physicalSize = const Size(320, 844);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -738,16 +853,25 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       expect(find.text(account.email), findsOneWidget);
       expect(find.text('当前显示上次资料，请刷新重试。'), findsOneWidget);
+      final card = find.byKey(const ValueKey('mine-account-surface'));
+      final size = tester.getSize(card);
+      final menuTop = tester.getTopLeft(find.text('我的订单')).dy;
+      expect(find.descendant(of: card, matching: find.text('刷新')), findsOneWidget);
       expect(tester.takeException(), isNull);
       clearInteractions(svc);
       await tester.tap(find.text('刷新'));
       await tester.pump();
       expect(find.text(account.email), findsOneWidget);
+      expect(find.descendant(of: card, matching: find.text('正在同步账号资料…')), findsOneWidget);
+      expect(tester.getSize(card), size);
+      expect(tester.getTopLeft(find.text('我的订单')).dy, menuTop);
       expect(find.byType(XbPlanNoticeCard), findsNothing);
       next.complete(XbResult.success(account.copyWith(email: 'fresh@example.invalid')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 800));
       expect(find.text('fresh@example.invalid'), findsOneWidget);
+      expect(tester.getSize(card), size);
+      expect(tester.getTopLeft(find.text('我的订单')).dy, menuTop);
       expect(find.byType(XbPlanNoticeCard), findsNothing);
       verify(svc.getSubscription).called(1);
       verifyNoMoreInteractions(svc);

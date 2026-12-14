@@ -19,7 +19,6 @@ import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/util/app_version.dart';
 import 'package:fl_clash/xboard/widgets/xb_center_toast.dart';
-import 'package:fl_clash/xboard/widgets/xb_announcement.dart' show XbNoticeVisibility;
 import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbBrandTheme;
 import 'package:fl_clash/xboard/widgets/xb_update_dialog.dart';
 
@@ -33,6 +32,7 @@ import 'tabs/shop/shop_tab.dart';
 import 'tabs/shop/xb_shop_navigation.dart';
 import 'widgets/xb_bottom_bar.dart';
 import 'widgets/xb_error_boundary.dart';
+import 'widgets/xb_login_progress.dart';
 import 'widgets/xb_nav_rail.dart';
 
 enum _ShellTab { home, nodes, shop, mine, settings }
@@ -171,6 +171,16 @@ class _XboardAppShellState extends ConsumerState<XboardAppShell> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<AuthState>(authStateProvider, (previous, next) {
+      if (previous == next || (_nodeTargetGroup == null && _nodeTargetNode == null)) {
+        return;
+      }
+      // Retire the request even if the lazy nodes page has not mounted yet.
+      _nodeTargetGroup = null;
+      _nodeTargetNode = null;
+      _nodeTargetNonce++;
+      _refreshTabView();
+    });
     ref.listen<int>(authExpiryNoticeProvider, (previous, next) {
       if (next > _lastAuthExpiryNotice) _returnToGuestMine(next);
     });
@@ -192,7 +202,7 @@ class _XboardAppShellState extends ConsumerState<XboardAppShell> {
     // 不套则 Tab 跟随 FlClash 主题 → 品牌红被冲淡。
     return XbBrandTheme(
       brandColor: Color(XboardConfig.current.brandColor),
-      child: _buildScaffold(context),
+      child: XbLoginProgressHost(child: _buildScaffold(context)),
     );
   }
 
@@ -265,6 +275,8 @@ class _XboardAppShellState extends ConsumerState<XboardAppShell> {
         label: '首页',
         child: HomeTab(
           onTapToNodes: _onTapToNodes,
+          onTapAccount: () => _goTo(_ShellTab.mine),
+          onTapShop: () => _goTo(_ShellTab.shop),
           onTapLogin: () => showLoginSheet(context),
         ),
       ),
@@ -345,15 +357,12 @@ class _XboardAppShellState extends ConsumerState<XboardAppShell> {
                     final nav = _contentNavKey.currentState;
                     if (nav != null && nav.canPop()) nav.maybePop(result);
                   },
-                  child: XbNoticeVisibility(
-                    visible: ModalRoute.isCurrentOf(context) != false,
-                    child: Navigator(
-                      key: _contentNavKey,
-                      onGenerateRoute: (_) => PageRouteBuilder<void>(
-                        transitionDuration: Duration.zero,
-                        reverseTransitionDuration: Duration.zero,
-                        pageBuilder: (_, _, _) => _buildTabRoute(),
-                      ),
+                  child: Navigator(
+                    key: _contentNavKey,
+                    onGenerateRoute: (_) => PageRouteBuilder<void>(
+                      transitionDuration: Duration.zero,
+                      reverseTransitionDuration: Duration.zero,
+                      pageBuilder: (_, _, _) => _buildTabRoute(),
                     ),
                   ),
                 ),

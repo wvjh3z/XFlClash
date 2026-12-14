@@ -380,7 +380,6 @@ class _ResetTrafficPageState extends ConsumerState<ResetTrafficPage> {
     final theme = Theme.of(context);
     final t = XbTokens.of(context);
     final text = theme.textTheme;
-    final inset = Color.lerp(t.sf2, t.sfc, 0.64)!;
     final nextReset = subscription?.nextResetAt;
     final days = subscription?.resetDay;
     final hasUpcomingReset =
@@ -433,54 +432,42 @@ class _ResetTrafficPageState extends ConsumerState<ResetTrafficPage> {
             Text(staleAccount ? '套餐资料未更新，显示上次记录。请重新读取后确认。' : '当前套餐资料未更新，请重新读取后确认。')
           else if (!ownerCurrent || (subscription == null && !profileRefreshing))
             const Text('账号或套餐状态已变化，请关闭后重新打开。'),
-          if (subscription != null)
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: inset,
-                borderRadius: BorderRadius.circular(XbTokens.rMd),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: Column(
-                  children: [
-                    _impactRow(
-                      context,
-                      label: '套餐到期日',
-                      value: subscription.expiredAt == null
-                          ? '长期有效'
-                          : xbRemainLabel(
-                              subscription.expiredAt!,
-                              now: now,
-                              expiredText: '已过期',
-                            ),
-                      detail: subscription.expiredAt == null
-                          ? null
-                          : xbDateMinute(subscription.expiredAt!),
+          if (subscription != null) ...[
+            const XbHairline(margin: 0),
+            _impactRow(
+              context,
+              label: '套餐到期日',
+              value: subscription.expiredAt == null
+                  ? '长期有效'
+                  : xbRemainLabel(
+                      subscription.expiredAt!,
+                      now: now,
+                      expiredText: '已过期',
                     ),
-                    Divider(color: t.line),
-                    _impactRow(
-                      context,
-                      label: '下次自动重置',
-                      value: resetLabel,
-                      detail: nextReset == null
-                          ? null
-                          : xbDateMinute(nextReset),
-                    ),
-                    Divider(color: t.line),
-                    _impactRow(
-                      context,
-                      label: '重置包价格',
-                      value: _loadError != null && cents != null
-                          ? '${xbYuan(cents / 100)}（上次报价）' : _loading
-                          ? '查询中…'
-                          : cents == null
-                          ? '未提供'
-                          : xbYuan(cents / 100),
-                    ),
-                  ],
-                ),
-              ),
+              detail: subscription.expiredAt == null
+                  ? null
+                  : xbDateMinute(subscription.expiredAt!),
             ),
+            const XbHairline(margin: 0),
+            _impactRow(
+              context,
+              label: '下次自动重置',
+              value: resetLabel,
+              detail: nextReset == null ? null : xbDateMinute(nextReset),
+            ),
+            const XbHairline(margin: 0),
+            _impactRow(
+              context,
+              label: '重置包价格',
+              value: _loadError != null && cents != null
+                  ? '${xbYuan(cents / 100)}（上次报价）' : _loading
+                  ? '查询中…'
+                  : cents == null
+                  ? '未提供'
+                  : xbYuan(cents / 100),
+            ),
+            const XbHairline(margin: 0),
+          ],
           if (ownerCurrent && (subscription != null || profileRefreshing)) ...[
             if (_loading || profileRefreshing) ...[
               const SizedBox(height: 8),

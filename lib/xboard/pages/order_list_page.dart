@@ -6,6 +6,7 @@ library;
 import 'package:fl_clash/xboard/widgets/xb_emoji_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_list.dart' show SliverPrismList;
 
 import '../widgets/xb_async_view.dart';
 import '../widgets/xb_network_read_recovery.dart';
@@ -144,6 +145,17 @@ class _OrderListPageState extends ConsumerState<_OwnedOrderList> {
     });
     return XbBrandScaffold(
       title: '我的订单',
+      actions: [
+        if (_retrying && _snapshot != null)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(end: 16),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              XbSpinner(color: Theme.of(context).colorScheme.primary, size: 14, stroke: 2),
+              const SizedBox(width: 6),
+              const Text('正在刷新订单', style: TextStyle(fontSize: 13)),
+            ]),
+          ),
+      ],
       // 桌面订单页用更宽（双列网格，原型屏7）；移动端 <1000 不受影响。
       maxContentWidth: 1000,
       body: RefreshIndicator(
@@ -154,10 +166,7 @@ class _OrderListPageState extends ConsumerState<_OwnedOrderList> {
             final done = snap.connectionState == ConnectionState.done;
             if (_snapshot != null && (offline || _lastError != null || _retrying)) {
               return Column(children: [
-                if (_retrying)
-                  const LinearProgressIndicator(minHeight: 2, semanticsLabel: '正在刷新订单')
-                else
-                  const Text('订单未更新，显示上次记录'),
+                if (!_retrying) const Text('订单未更新，显示上次记录'),
                 if (!offline && !_retrying) TextButton(onPressed: _reload, child: const Text('重新查询订单')),
                 Expanded(child: _snapshot!.isEmpty
                     ? const Center(child: Text('上次未查询到订单'))
@@ -255,9 +264,9 @@ class _OrderGroups extends StatelessWidget {
                 slivers: [
                   if (pending.isNotEmpty) ...[
                     const SliverToBoxAdapter(child: _OrderGroupLabel('需要处理')),
-                    SliverList.separated(
+                    SliverPrismList(
                       itemCount: pending.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 8),
+                      gap: 8,
                       itemBuilder: (_, index) => _PendingOrderCard(
                         order: pending[index],
                         onContinue: _action(pending[index]),
@@ -266,7 +275,7 @@ class _OrderGroups extends StatelessWidget {
                   ],
                   if (unverified.isNotEmpty) ...[
                     const SliverToBoxAdapter(child: _OrderGroupLabel('待核实订单')),
-                    SliverList.builder(itemCount: unverified.length,
+                    SliverPrismList(itemCount: unverified.length,
                       itemBuilder: (_, index) => desktopTile(unverified[index])),
                   ],
                   if (history.isNotEmpty) ...[
@@ -274,9 +283,9 @@ class _OrderGroups extends StatelessWidget {
                       const SliverToBoxAdapter(child: SizedBox(height: 12)),
                     const SliverToBoxAdapter(child: _OrderGroupLabel('历史订单')),
                     if (twoCol)
-                      SliverList.separated(
+                      SliverPrismList(
                         itemCount: (history.length + 1) ~/ 2,
-                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        gap: 8,
                         itemBuilder: (_, index) {
                           final start = index * 2;
                           return Row(
@@ -300,22 +309,13 @@ class _OrderGroups extends StatelessWidget {
                           border: Border.all(color: t.line),
                           borderRadius: radius,
                         ),
-                        sliver: SliverList.separated(
+                        sliver: SliverPrismList(
                           itemCount: history.length,
-                          separatorBuilder: (_, _) => Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 1),
-                            child: Divider(
-                              height: 1,
-                              thickness: 1,
-                              color: t.hair,
-                            ),
-                          ),
                           itemBuilder: (_, index) {
                             final order = history[index];
                             final row = _OrderSummaryRow(order: order);
                             final onTap = _action(order);
-                            if (onTap == null) return row;
-                            return Material(
+                            final tile = onTap == null ? row : Material(
                               type: MaterialType.transparency,
                               child: InkWell(
                                 onTap: onTap,
@@ -328,6 +328,11 @@ class _OrderGroups extends StatelessWidget {
                                 child: row,
                               ),
                             );
+                            if (index == 0) return tile;
+                            return Column(mainAxisSize: MainAxisSize.min, children: [
+                              Divider(height: 1, thickness: 1, indent: 1, endIndent: 1, color: t.hair),
+                              tile,
+                            ]);
                           },
                         ),
                       ),

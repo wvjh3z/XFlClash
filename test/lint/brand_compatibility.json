@@ -1,0 +1,1291 @@
+{
+  "circular_progress": {
+    "lib/xboard/shell/tabs/mine/mine_tab.dart": [
+      "builder: (_) => const Center(child: CircularProgressIndicator()),"
+    ],
+    "lib/xboard/widgets/tutorial_webview.dart": [
+      "if (!_ready) return const Center(child: CircularProgressIndicator());"
+    ],
+    "lib/xboard/widgets/xb_async_view.dart": [
+      "return const Center(child: CircularProgressIndicator());"
+    ],
+    "lib/xboard/widgets/xb_plan_nodes_dialog.dart": [
+      "child: CircularProgressIndicator(strokeWidth: 2),"
+    ],
+    "lib/xboard/widgets/xb_update_dialog.dart": [
+      "child: CircularProgressIndicator("
+    ]
+  },
+  "disposable_field": {
+    "lib/common/proxy.dart": [
+      "final _result = ValueNotifier<SystemProxyResult?>(null);"
+    ],
+    "lib/xboard/services/crisp_chat_driver.dart": [
+      "late final StreamController<void> _events = StreamController<void>.broadcast("
+    ]
+  },
+  "length_unit": {
+    "lib/xboard/services/crisp_chat_driver.dart": [
+      "<style>html,body{height:100%;margin:0}body{font:14px system-ui;color:#555}#status{padding:24px}#connection{position:fixed;top:0;left:0;right:0;z-index:2147483647;padding:8px 12px;background:#fff3d1;color:#593d00;pointer-events:none}</style></head>"
+    ],
+    "lib/xboard/util/tutorial_html.dart": [
+      "body { margin: 0; padding: 20px; box-sizing: border-box;",
+      "font-size: 15px; line-height: 1.75; overflow-wrap: anywhere;",
+      "toastHost.style.cssText = 'position:fixed!important;bottom:24px!important;left:50%!important;transform:translateX(-50%)!important;z-index:2147483647!important;pointer-events:none!important;';",
+      "text.style.cssText = 'padding:10px 18px;border-radius:8px;background:#323232;color:white;font:14px system-ui,sans-serif;box-shadow:0 2px 10px #0004;';",
+      ":host { font: 14px system-ui, sans-serif; }",
+      ".tools { height:56px;display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:0 12px; }",
+      "button { border:1px solid #666;border-radius:6px;background:#202124;color:white;padding:6px 12px;cursor:pointer; }",
+      ".stage { height:calc(100% - 56px);overflow:auto;display:flex;justify-content:center;align-items:center; }"
+    ],
+    "test/xboard/golden/plan_content_html_test.dart": [
+      "<div style=\"font-size:14px;line-height:1.8\"><div style=\"font-weight:600;margin:12px 0 4px;color:#D92E1A\">📦 流量明细</div><div>每月 <b>100GB</b> 流量 · 峰值网速 <b>300Mbps</b></div><div style=\"font-weight:600;margin:12px 0 4px;color:#D92E1A\">🔄 重置期限</div><div>✅ 每月购买日自动重置流量</div><div>✅ 提前手动重置 <b style=\"color:#ce2c2c\">12CNY</b>/次（不延长套餐时长）</div><div style=\"font-weight:600;margin:12px 0 4px;color:#D92E1A\">🌐 线路</div><div>✅ 三网 <b>IPEL专线</b> · <b>OMO视频加速节点</b></div><div style=\"font-weight:600;margin:12px 0 4px;color:#D92E1A\">📱 设备</div><div>✅ 仅限个人使用，<b>限5台设备数</b>，禁止分享</div><div style=\"font-weight:600;margin:12px 0 4px;color:#D92E1A\">📺 支持平台</div><div>✅ Netflix / Disney+ / Youtube / TikTok / Google / ChatGPT 等</div><div style=\"font-weight:600;margin:12px 0 4px;color:#e05252\">⚠️ 注意</div><div>❌ <b style=\"color:#ce2c2c\">新疆／海外地区请勿购买 · 无退款，介意勿买</b></div></div>"
+    ],
+    "test/xboard/golden/tutorial_content_html_test.dart": [
+      ".apple-card { display: flex; gap: 12px; }",
+      "@media (max-width: 600px) { .apple-card { flex-direction: column; } }"
+    ],
+    "test/xboard/util/tutorial_html_test.dart": [
+      "@media (max-width: 600px) { .steps { display: block; } }",
+      "expect(authorCss, contains('@media (max-width: 600px)'));"
+    ]
+  },
+  "material_icons": {
+    "lib/xboard/pages/commission_records_page.dart": [
+      "icon: Icons.receipt_long,",
+      "child: const Icon(Icons.redeem, size: 19, color: XbTokens.ok),"
+    ],
+    "lib/xboard/pages/invite_commission_page.dart": [
+      "icon: Icons.receipt_long,",
+      "Icon(Icons.chevron_right, color: tokens.onv, size: 20),",
+      "icon: Icons.savings_outlined,",
+      "icon: Icons.account_balance_wallet_outlined,",
+      "icon: Icons.swap_horiz,",
+      "icon: Icons.account_balance,",
+      "Icons.group,",
+      "_stat(context, Icons.hourglass_top, '确认中佣金', xbYuan(info.pendingYuan)),",
+      "_stat(context, Icons.savings, '累计获得佣金', xbYuan(info.totalYuan)),",
+      "Icons.percent,",
+      "Icon(Icons.info_outline, size: 14, color: brand),",
+      "Icons.confirmation_number_outlined,",
+      "Icons.check_circle,",
+      "Icons.lightbulb_outline,",
+      "(Icons.share, '分享'),",
+      "(Icons.download, '下载'),",
+      "(Icons.person_add_alt, '注册'),",
+      "(Icons.shopping_cart_outlined, '购买'),",
+      "(Icons.redeem, '返佣'),",
+      "Icon(Icons.arrow_forward, size: 20, color: t.onv),"
+    ],
+    "lib/xboard/pages/legal_pages.dart": [
+      "Icon(Icons.format_list_bulleted, size: 18),",
+      "Icon(Icons.schedule, size: 15, color: t.onv),",
+      "_tip(Icons.gavel, '本声明的最终解释权归服务提供方所有，并可能随服务调整而更新。'),",
+      "_tip(Icons.support_agent, '如对协议条款有疑问，请通过应用内「在线客服」联系我们。'),",
+      "_tip(Icons.shield_outlined, '我们承诺：除法律强制要求外，不会出售、出租、转让您的个人信息。'),"
+    ],
+    "lib/xboard/pages/order_list_page.dart": [
+      "icon: Icons.schedule,"
+    ],
+    "lib/xboard/pages/order_payment_page.dart": [
+      "'正在确认支付结果', '如果已经付款，请勿重复支付。', info, Icons.schedule_rounded,",
+      "scheme.error, Icons.cloud_off_rounded,",
+      "'订单仍待支付', '如果已付款，请稍后检查支付状态，避免重复付款。', t.onWarn, Icons.schedule_rounded,",
+      "'正在开通服务', '已确认收款，开通后将自动刷新套餐和线路。请勿重复支付。', info, Icons.hourglass_top_rounded,",
+      "'支付成功', '订单已完成，可在「我的」查看套餐。', t.onOk, Icons.check_circle_rounded,",
+      "'订单已折抵', '这笔订单已折抵。', t.onOk, Icons.swap_horiz_rounded,",
+      "'订单已取消', '这笔订单已关闭。如需购买，请重新下单。', t.onv, Icons.cancel_rounded,",
+      "('已付款', Icons.check_circle_rounded, t.onOk),",
+      "('开通中', Icons.more_horiz_rounded, info),",
+      "('已开通', Icons.radio_button_unchecked, t.onv),",
+      "const Icon(Icons.refresh_rounded, size: 18),",
+      "? Icons.check_circle_outline",
+      ": Icons.radio_button_unchecked,",
+      "Icon(Icons.payment_rounded, size: 19),",
+      "Icon(checking ? Icons.hourglass_empty_rounded : Icons.refresh_rounded, size: 18),",
+      "Icon(Icons.close_rounded, size: 18),",
+      "XbOrderStatus.pending => (Icons.schedule_rounded, '待支付', XbTokens.warn),",
+      "XbOrderStatus.processing => (Icons.hourglass_top_rounded, '开通中', XbTokens.info),",
+      "XbOrderStatus.completed => (Icons.check_circle_outline, '已完成', XbTokens.ok),",
+      "XbOrderStatus.discounted => (Icons.swap_horiz_rounded, '已折抵', XbTokens.ok),",
+      "XbOrderStatus.cancelled => (Icons.cancel_outlined, '已取消', Theme.of(context).colorScheme.onSurfaceVariant),",
+      "Icons.copy_rounded,"
+    ],
+    "lib/xboard/pages/plan_detail_page.dart": [
+      "Icon(Icons.shopping_cart_checkout_rounded, size: 19,",
+      "Icon(Icons.check_circle_rounded, size: 16, color: appliedInk),"
+    ],
+    "lib/xboard/pages/reset_traffic_page.dart": [
+      "icon: Icons.lock_outline,",
+      "icon: Icons.info_outline_rounded,",
+      "child: Icon(Icons.info_outline, color: t.onv, size: 16),",
+      "icon: Icons.info_outline_rounded,",
+      "icon: Icons.shopping_cart_checkout_rounded,",
+      "primaryIcon: Icons.shopping_cart_checkout_rounded,"
+    ],
+    "lib/xboard/pages/share_friend_page.dart": [
+      "leading: const Icon(Icons.link),",
+      "icon: Icons.link_off,",
+      "Icon(Icons.info_outline, size: 14, color: brand),"
+    ],
+    "lib/xboard/pages/tutorial_detail_page.dart": [
+      "icon: const Icon(Icons.refresh),",
+      "icon: Icons.lock_outline,",
+      "icon: Icons.menu_book_outlined,",
+      "return const XbEmptyState(icon: Icons.lock_outline, title: '当前套餐无法查看这篇教程');"
+    ],
+    "lib/xboard/pages/tutorial_list_page.dart": [
+      "icon: Icons.lock_outline,",
+      "icon: Icons.lock_outline,",
+      "icon: timedOut ? Icons.schedule : Icons.cloud_off_outlined,",
+      "icon: Icons.menu_book_outlined,",
+      "const Icon(Icons.refresh, size: 19),",
+      "const Icon(Icons.refresh, size: 19),",
+      "icon: Icons.article_outlined,",
+      "Icon(Icons.chevron_right, size: compact ? 18 : 20, color: t.onv),"
+    ],
+    "lib/xboard/pages/withdraw_commission_dialog.dart": [
+      "? (Icons.more_horiz, t.onv, '检测中…')",
+      "? (Icons.info_outline, t.onv, unknownLabel)",
+      "? (Icons.check_circle, XbTokens.ok, '已达标')",
+      ": (Icons.cancel, XbTokens.bad, '未达标');",
+      "Icon(Icons.info_outline, size: 15, color: t.onv),"
+    ],
+    "lib/xboard/pages/xb_about_page.dart": [
+      "version(Icons.desktop_windows, '客户端版本', xbDisplayVersionLabel()),",
+      "version(Icons.memory, '内核版本', result.data?.version ?? ''),",
+      "icon: Icons.check_circle_outline,",
+      "XbCenterToast.show(context, mayRecover ? '网络暂不可用，恢复后将重试检查' : '检查失败，请稍后重试', icon: Icons.error_outline);",
+      "icon: Icons.gavel,",
+      "icon: Icons.description_outlined,",
+      "icon: Icons.shield_outlined,"
+    ],
+    "lib/xboard/shell/adapters/xb_group_tabs.dart": [
+      "? material.Icon(material.Icons.check, size: 16, color: colors.primary)"
+    ],
+    "lib/xboard/shell/adapters/xb_native_page_adapter.dart": [
+      "Icons.check,"
+    ],
+    "lib/xboard/shell/sheets/auth_network_hint.dart": [
+      "Icons.cloud_off,",
+      "Icons.sync,",
+      "Icons.check_circle,",
+      "Icons.wifi_off,"
+    ],
+    "lib/xboard/shell/sheets/forgot_pwd_sheet.dart": [
+      "icon: Icon(_obscure ? Icons.visibility_off : Icons.visibility),"
+    ],
+    "lib/xboard/shell/sheets/login_sheet.dart": [
+      "icon: Icon(_obscure ? Icons.visibility_off : Icons.visibility),",
+      "const Icon(Icons.arrow_forward, size: 18),"
+    ],
+    "lib/xboard/shell/sheets/register_sheet.dart": [
+      "icon: Icon(_obscure ? Icons.visibility_off : Icons.visibility),"
+    ],
+    "lib/xboard/shell/sheets/sheet_scaffold.dart": [
+      "Icon(Icons.error_outline,",
+      "Icon(Icons.info_outline, size: 14, color: color),"
+    ],
+    "lib/xboard/shell/tabs/home/home_tab.dart": [
+      "icon: Icons.info_outline_rounded,",
+      "icon: Icons.hourglass_top_rounded,",
+      "icon: Icons.lan_outlined,",
+      "icon: Icons.storefront,",
+      "icon: Icons.tune,",
+      "icon: Icons.public,",
+      "icon: Icons.settings_ethernet,",
+      "icon: Icons.warning_amber_rounded,",
+      "centered: centered, urgent: false, icon: Icons.access_time,",
+      "icon: Icon(Icons.circle, size: 6, color: ink),",
+      "Icon(Icons.storefront_outlined, color: t.onv),",
+      "Icon(Icons.chevron_right, color: t.onv),",
+      "child: Icon(Icons.help_outline, size: 15, color: t.onv),",
+      "icon: Icons.shuffle,",
+      "icon: Icons.lan_outlined,"
+    ],
+    "lib/xboard/shell/tabs/home/takeover_info_sheet.dart": [
+      "icon: Icons.shuffle,",
+      "icon: Icons.lan,"
+    ],
+    "lib/xboard/shell/tabs/home/xb_connect_orb.dart": [
+      "Icons.lock,",
+      "XbConnState.connected => Icons.verified_user,",
+      "XbConnState.paused => Icons.pause_circle_outline,",
+      "XbConnState.connecting => Icons.shield_outlined,",
+      "XbConnState.booting => Icons.power_settings_new,",
+      "XbConnState.disconnected => Icons.power_settings_new,"
+    ],
+    "lib/xboard/shell/tabs/home/xb_home_quota.dart": [
+      "icon: Icons.data_usage,",
+      "icon: expiry.expired ? Icons.event_busy : Icons.schedule,",
+      "Icon(Icons.chevron_right, size: 16, color: t.onv),"
+    ],
+    "lib/xboard/shell/tabs/home/xb_ip_card.dart": [
+      "child: Icon(failed ? Icons.cloud_off : changed ? Icons.sync_alt : Icons.public,",
+      "else const Icon(Icons.refresh, size: 17),"
+    ],
+    "lib/xboard/shell/tabs/home/xb_line_card.dart": [
+      ": Icon(Icons.info_outline, color: color, size: 21),",
+      "Icon(Icons.chevron_right, color: t.onv),",
+      "unavailable ? Icons.wifi_off : Icons.lan_outlined,",
+      "Icon(Icons.chevron_right, color: scheme.onSurfaceVariant),",
+      "Icon(Icons.wifi_off, size: 21, color: scheme.onSurfaceVariant),",
+      "Icon(Icons.chevron_right, color: scheme.onSurfaceVariant),",
+      "Icon(Icons.check_circle_rounded, size: 14, color: color),"
+    ],
+    "lib/xboard/shell/tabs/home/xb_mode_segment.dart": [
+      "Icons.help_outline,",
+      "icon: Icons.bolt,",
+      "icon: Icons.public,"
+    ],
+    "lib/xboard/shell/tabs/home/xb_speed_card.dart": [
+      "icon: Icons.south,",
+      "icon: Icons.north,",
+      "icon: Icons.network_ping,"
+    ],
+    "lib/xboard/shell/tabs/mine/mine_tab.dart": [
+      "const Icon(Icons.cloud_off_outlined),",
+      "icon: refreshing ? null : Icon(Icons.refresh, size: 16, color: color),",
+      "child: Icon(Icons.content_copy, size: 15, color: white70),",
+      "_InfoRow(icon: Icons.event, text: expiry, color: white70),",
+      "icon: reset == null ? Icons.event : Icons.autorenew,",
+      "const _accountInfoIcon = Icons.info_outline;",
+      "const Icon(Icons.refresh, color: Colors.white, size: 15),",
+      "icon: Icons.person_outline, size: 46, iconSize: 24,",
+      "Icon(Icons.login, size: 18),",
+      "icon: Icons.receipt_long,",
+      "icon: Icons.redeem,",
+      "icon: Icons.menu_book,",
+      "icon: Icons.settings,",
+      "icon: Icons.share,",
+      "Icon(Icons.logout, size: 18, color: accent),",
+      "Icon(Icons.chevron_right, color: t.onv, size: 20),",
+      "icon: Icons.info_outline,",
+      "Icons.chevron_right,",
+      "icon: Icons.language, label: submitting ? '正在打开官网…' : '打开官网', large: widget.large,",
+      "icon: Icons.download_rounded,",
+      "Icon(Icons.forum, color: xbBrandColor(), size: 18),",
+      "icon: Icon(Icons.close, color: t.onv, size: 18),",
+      "icon: Icons.support_agent,"
+    ],
+    "lib/xboard/shell/tabs/mine/xb_settings_page.dart": [
+      "prefixIcon: const Icon(Icons.search, size: 19),",
+      "icon: const Icon(Icons.close, size: 18),",
+      "icon: Icons.content_copy_rounded,",
+      "icon: Icons.view_timeline_outlined,",
+      "icon: Icons.ballot_outlined,",
+      "icon: Icons.storage_outlined,",
+      "icon: Icons.language,",
+      "icon: Icons.palette_outlined,",
+      "const Icon(Icons.chevron_right, size: 20),",
+      "icon: Icons.cloud_sync_outlined,",
+      "icon: Icons.apps,",
+      "icon: Icons.edit_outlined,",
+      "icon: Icons.build_outlined,",
+      "icon: Icons.gavel,",
+      "icon: Icons.info_outline,",
+      "icon: Icons.bug_report_outlined,",
+      "icon: Icons.privacy_tip_outlined,"
+    ],
+    "lib/xboard/shell/tabs/nodes/nodes_tab.dart": [
+      "return const XbEmptyState(icon: Icons.lock_outline, title: '登录已过期', description: '请重新登录后同步线路。');",
+      "icon: Icons.link_off,",
+      "icon: Icons.hourglass_empty,",
+      "icon: Icons.hourglass_empty,",
+      "icon: Icons.hourglass_empty,",
+      "icon: loading ? Icons.sync : Icons.cloud_off,",
+      "icon: Icons.hourglass_empty,",
+      "return _emptyShell(const XbEmptyState(icon: Icons.hourglass_empty,",
+      "actionIcon: Icons.shopping_cart,",
+      "const Icon(Icons.shopping_cart, size: 18),",
+      "actionIcon: Icons.bolt,"
+    ],
+    "lib/xboard/shell/tabs/nodes/xb_group_delay_action.dart": [
+      "icon: testing ? const XbSpinner(color: XbTokens.warn, size: 16, stroke: 2) : Icon(Icons.bolt, size: 16, color: color),"
+    ],
+    "lib/xboard/shell/tabs/nodes/xb_node_group.dart": [
+      "child: Icon(Icons.check, size: 13, color: Colors.white)),",
+      "? Icon(Icons.bolt, size: 18, color: scheme.onSurfaceVariant)"
+    ],
+    "lib/xboard/shell/tabs/shop/shop_tab.dart": [
+      "icon: Icons.access_time,"
+    ],
+    "lib/xboard/shell/widgets/xb_bottom_bar.dart": [
+      "icon: Icons.home_outlined,",
+      "selectedIcon: Icons.home,",
+      "icon: Icons.public_outlined,",
+      "selectedIcon: Icons.public,",
+      "icon: Icons.shopping_cart_outlined,",
+      "selectedIcon: Icons.shopping_cart,",
+      "icon: Icons.person_outline,",
+      "selectedIcon: Icons.person,"
+    ],
+    "lib/xboard/shell/widgets/xb_error_boundary.dart": [
+      "Icon(Icons.error_outline, size: 48, color: scheme.error),"
+    ],
+    "lib/xboard/shell/widgets/xb_login_progress.dart": [
+      "var icon = Icons.lan_outlined;",
+      "icon = Icons.wifi_off;",
+      "icon = Icons.cloud_off_rounded;",
+      "icon = Icons.sync;",
+      "icon = Icons.schedule;",
+      "? Icons.check_circle_rounded",
+      "? Icons.error_rounded",
+      ": Icons.schedule,"
+    ],
+    "lib/xboard/shell/widgets/xb_nav_rail.dart": [
+      "icon: Icons.settings_outlined,",
+      "selectedIcon: Icons.settings,",
+      "Icon(Icons.chevron_right, size: 18, color: scheme.onSurfaceVariant),",
+      "Icons.schedule,"
+    ],
+    "lib/xboard/shell/xboard_app_shell.dart": [
+      "icon: Icons.lock_outline_rounded,"
+    ],
+    "lib/xboard/widgets/tutorial_html_fallback.dart": [
+      "errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined),",
+      "child: Icon(Icons.image_outlined),"
+    ],
+    "lib/xboard/widgets/xb_announcement.dart": [
+      "icon: const Icon(Icons.campaign_outlined, size: 16),",
+      "Icon(Icons.mark_email_read_outlined, color: t.onOk, size: 32),",
+      "icon: const Icon(Icons.arrow_forward, size: 16),",
+      "icon: const Icon(Icons.chevron_left, size: 16),",
+      "Icon(Icons.chevron_right, size: 15, color: t.onv),",
+      "icon: const Icon(Icons.close),"
+    ],
+    "lib/xboard/widgets/xb_center_toast.dart": [
+      "IconData icon = Icons.info_outline_rounded,"
+    ],
+    "lib/xboard/widgets/xb_components.dart": [
+      "? Icon(Icons.chevron_right, color: t.onv, size: 20)",
+      "child: const Icon(Icons.schedule, color: warn, size: 20),",
+      "Icon(Icons.close, size: 18), SizedBox(width: 8),",
+      "icon: const Icon(Icons.payment, size: 18),",
+      "icon: Icon(secondaryIcon ?? Icons.refresh, size: 18),",
+      "Icon(Icons.cloud_off_rounded, size: 40, color: t.onv),",
+      "icon: const Icon(Icons.refresh_rounded, size: 18),"
+    ],
+    "lib/xboard/widgets/xb_copy_action.dart": [
+      "_Phase.idle => (Icons.content_copy, '复制', '复制${widget.label}'),",
+      "_Phase.copied => (Icons.check, '已复制', '${widget.label}已复制'),",
+      "_Phase.failed => (Icons.refresh, '重试', '重试复制${widget.label}'),"
+    ],
+    "lib/xboard/widgets/xb_feedback.dart": [
+      "XbCenterToast.show(context, message, icon: success ? Icons.check_circle_outline_rounded : Icons.error_outline_rounded,"
+    ],
+    "lib/xboard/widgets/xb_panel_notice.dart": [
+      "icon: Icons.cloud_off_outlined,"
+    ],
+    "lib/xboard/widgets/xb_plan_details.dart": [
+      "child: Icon(Icons.data_usage, size: 16, color: t.onv),",
+      "Padding(padding: const EdgeInsets.symmetric(horizontal: 7), child: Icon(Icons.arrow_forward_rounded, size: 16, color: t.onv)),"
+    ],
+    "lib/xboard/widgets/xb_plan_device_help.dart": [
+      "Icon(Icons.menu_rounded, size: 9, color: ink), const SizedBox(width: 4),",
+      "(Icons.devices, '个人多设备连接', '支持个人名下手机、电脑、平板等终端合理使用。', false),",
+      "(Icons.wifi, '家庭及局域网共享', '支持同住家庭成员或小范围同一 Wi-Fi 环境下日常使用。', false),",
+      "(Icons.block, '公开传播与倒卖', '严禁在社交网络、论坛公开订阅链接或节点，严禁分享给他人使用或转租给他人。', true),"
+    ],
+    "lib/xboard/widgets/xb_purchase_confirmation.dart": [
+      "Row(crossAxisAlignment:CrossAxisAlignment.start,children:[Icon(renew ? Icons.event_repeat_outlined : Icons.warning_amber_rounded,size:16,color:t.onv),"
+    ],
+    "lib/xboard/widgets/xb_share_links.dart": [
+      "child: Icon(Icons.link, size: 18, color: t.onv),"
+    ],
+    "lib/xboard/widgets/xb_ui_kit.dart": [
+      "this.icon = Icons.vpn_key_rounded,"
+    ],
+    "lib/xboard/widgets/xb_welcome_dialog.dart": [
+      "icon: Icons.lock_outline,",
+      "icon: Icons.public,",
+      "icon: Icons.verified_user_outlined,"
+    ],
+    "lib/xboard/widgets/xboard_consent_dialog.dart": [
+      "icon: Icons.dataset_outlined,",
+      "icon: Icons.public_outlined,",
+      "icon: Icons.bug_report_outlined,"
+    ]
+  },
+  "prism_list": {
+    "lib/xboard/pages/plan_list_page.dart": [
+      "return ListView.builder("
+    ],
+    "lib/xboard/shell/adapters/xb_group_tabs.dart": [
+      "child: ListView.builder("
+    ],
+    "lib/xboard/widgets/xb_components.dart": [
+      "XbSkeletonKind.list => ListView.separated("
+    ],
+    "lib/xboard/widgets/xb_plan_nodes_dialog.dart": [
+      "return ListView.builder("
+    ]
+  },
+  "sheet_scroll_controller": {
+    "lib/xboard/shell/adapters/xb_group_tabs.dart": [
+      "final _scroll = ScrollController();",
+      "late final _scroll = ScrollController(initialScrollOffset: _initialOffset());"
+    ],
+    "lib/xboard/shell/tabs/mine/xb_settings_page.dart": [
+      "final _scroll = ScrollController();"
+    ],
+    "lib/xboard/shell/tabs/nodes/xb_node_group.dart": [
+      "final ScrollController _scrollCtrl = ScrollController();"
+    ],
+    "lib/xboard/shell/tabs/shop/shop_tab.dart": [
+      "final _scroll = ScrollController(keepScrollOffset: false);",
+      "primary: false,"
+    ],
+    "lib/xboard/widgets/xb_announcement.dart": [
+      "final _detailScroll = ScrollController();"
+    ],
+    "lib/xboard/widgets/xb_plan_nodes_dialog.dart": [
+      "primary: false,"
+    ]
+  },
+  "superellipse_corners": {
+    "lib/xboard/pages/commission_records_page.dart": [
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/pages/invite_commission_page.dart": [
+      "decoration: BoxDecoration(",
+      "child: InkWell(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/pages/legal_pages.dart": [
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/pages/order_list_page.dart": [
+      "decoration: BoxDecoration(",
+      "child: InkWell(",
+      "decoration: BoxDecoration(color: statusColor.withValues(alpha: 0.16), borderRadius: BorderRadius.circular(XbTokens.rSm)),"
+    ],
+    "lib/xboard/pages/order_payment_page.dart": [
+      "decoration: ShapeDecoration(color: color.withValues(alpha: .12), shape: const StadiumBorder()),",
+      "child: Semantics(selected: selected, child: InkWell(",
+      "decoration: compact ? null : BoxDecoration(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/pages/plan_detail_page.dart": [
+      "shape: RoundedRectangleBorder(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/pages/plan_list_page.dart": [
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/pages/reset_traffic_page.dart": [
+      "shape: RoundedRectangleBorder("
+    ],
+    "lib/xboard/pages/tutorial_list_page.dart": [
+      "return InkWell("
+    ],
+    "lib/xboard/pages/withdraw_commission_dialog.dart": [
+      "decoration: prominent ? null : BoxDecoration(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/pages/xb_about_page.dart": [
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/services/confirmed_order.dart": [
+      "shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(XbTokens.rMd)),"
+    ],
+    "lib/xboard/shell/adapters/xb_group_tabs.dart": [
+      "shape: material.StadiumBorder(",
+      "shape: material.RoundedRectangleBorder(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/shell/sheets/sheet_scaffold.dart": [
+      "shape: RoundedRectangleBorder(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/shell/tabs/home/home_tab.dart": [
+      "ClipRRect(",
+      "return InkWell(",
+      "final body = InkWell(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "InkWell("
+    ],
+    "lib/xboard/shell/tabs/home/mode_info_dialog.dart": [
+      "shape: RoundedRectangleBorder(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/shell/tabs/home/xb_home_quota.dart": [
+      "customBorder: const StadiumBorder(),",
+      "shape: StadiumBorder("
+    ],
+    "lib/xboard/shell/tabs/home/xb_ip_card.dart": [
+      "shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),",
+      "decoration: BoxDecoration(color: sand, borderRadius: BorderRadius.circular(5)),",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/shell/tabs/home/xb_line_card.dart": [
+      "decoration: BoxDecoration(",
+      "final body = InkWell(",
+      "child: InkWell(",
+      "return InkWell(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/shell/tabs/home/xb_mode_segment.dart": [
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/shell/tabs/home/xb_speed_card.dart": [
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/shell/tabs/mine/mine_tab.dart": [
+      "ClipRRect(",
+      "shape: StadiumBorder(side: BorderSide(color: t.line)),",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "InkWell(",
+      "child: InkWell(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/shell/tabs/nodes/nodes_tab.dart": [
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/shell/tabs/nodes/xb_node_art.dart": [
+      "canvas.drawRRect(",
+      "RRect.fromLTRBR(92, 68, 106, 78, const Radius.circular(3)),",
+      "canvas.drawRRect(",
+      "RRect.fromLTRBR(47, y, 103, y + 20, const Radius.circular(6)),"
+    ],
+    "lib/xboard/shell/tabs/nodes/xb_node_capsule_action.dart": [
+      "static const _shape = RoundedRectangleBorder(borderRadius: _corners);",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/shell/tabs/nodes/xb_node_group.dart": [
+      "decoration: BoxDecoration(",
+      "child: InkWell(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "child: InkWell("
+    ],
+    "lib/xboard/shell/tabs/shop/shop_tab.dart": [
+      "shape: RoundedRectangleBorder(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/shell/widgets/xb_login_progress.dart": [
+      "shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/shell/widgets/xb_nav_rail.dart": [
+      "ClipRRect(",
+      "child: InkWell(",
+      "child: InkWell(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/widgets/xb_announcement.dart": [
+      "shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),",
+      "child: ClipRRect(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/widgets/xb_center_toast.dart": [
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/widgets/xb_components.dart": [
+      "shape: RoundedRectangleBorder(",
+      "shape: RoundedRectangleBorder(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "final shape = BoxDecoration(",
+      "child: InkWell(",
+      "decoration: BoxDecoration(",
+      "return InkWell(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "child: DecoratedBox(decoration: BoxDecoration(",
+      "child: DecoratedBox(decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/widgets/xb_feedback.dart": [
+      "shape: RoundedRectangleBorder("
+    ],
+    "lib/xboard/widgets/xb_official_badge.dart": [
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/widgets/xb_plan_details.dart": [
+      "decoration: BoxDecoration(color: fill, borderRadius: BorderRadius.circular(XbTokens.rSm)),"
+    ],
+    "lib/xboard/widgets/xb_plan_device_help.dart": [
+      "shape: StadiumBorder(side: BorderSide(color: dark ? const Color(0xffa4776b) : const Color(0xffdfa392))),",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/widgets/xb_plan_nodes_dialog.dart": [
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/widgets/xb_plan_notice_card.dart": [
+      "child: InkWell(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/widgets/xb_purchase_confirmation.dart": [
+      "shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(XbTokens.rLg+6)),",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/widgets/xb_share_links.dart": [
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/widgets/xb_theme.dart": [
+      "RoundedRectangleBorder(borderRadius: BorderRadius.circular(r));",
+      "shape: RoundedRectangleBorder(",
+      "shape: const RoundedRectangleBorder("
+    ],
+    "lib/xboard/widgets/xb_ui_kit.dart": [
+      "shape: RoundedRectangleBorder(",
+      "shape: RoundedRectangleBorder(borderRadius: corners), elevation: 0,",
+      "shape: RoundedRectangleBorder(borderRadius: corners),",
+      "shape: RoundedRectangleBorder(borderRadius: corners), elevation: 0,",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/widgets/xb_update_dialog.dart": [
+      "child: ClipRRect(",
+      "RRect getClip(Size size) => RRect.fromRectAndRadius(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration(",
+      "decoration: BoxDecoration("
+    ],
+    "lib/xboard/widgets/xb_welcome_dialog.dart": [
+      "shape: RoundedRectangleBorder(",
+      "decoration: BoxDecoration("
+    ]
+  },
+  "typography": {
+    "lib/xboard/pages/commission_records_page.dart": [
+      "final amount = TextStyle(color: t.onOk, fontWeight: FontWeight.w600);",
+      "Text('+${xbYuan(cents / 100)}', style: amount.copyWith(fontSize: 24)),",
+      "fontSize: 14,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(fontSize: 11.5, color: t.onv)),",
+      "fontSize: 15,",
+      "fontWeight: FontWeight.w700,"
+    ],
+    "lib/xboard/pages/invite_commission_page.dart": [
+      "style: TextStyle(fontSize: 12.5, color: tokens.onv),",
+      "fontSize: 12,",
+      "fontSize: big ? 17 : 14,",
+      "fontWeight: FontWeight.w700,",
+      "fontSize: big ? 30 : 25,",
+      "fontWeight: FontWeight.w800,",
+      "fontSize: 10.5,",
+      "fontSize: 13.5,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(fontSize: 12, color: t.onv),",
+      "fontSize: 21,",
+      "fontWeight: FontWeight.w700,",
+      "fontSize: 12,",
+      "fontWeight: FontWeight.w500,",
+      "style: TextStyle(fontSize: 11.5, height: 1.6, color: t.onv),",
+      "fontSize: 12.5,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 10.5,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 20,",
+      "fontWeight: FontWeight.w800,",
+      "fontSize: 11.5,",
+      "style: TextStyle(fontSize: 12, height: 1.7, color: t.onv),",
+      "fontWeight: FontWeight.w600,",
+      "fontWeight: FontWeight.w600,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(color: brand, fontWeight: FontWeight.w700),",
+      "fontSize: 11.5,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(fontSize: 13, height: 1.5, color: t.onv),",
+      "Text('划转金额', style: TextStyle(fontSize: 13, color: t.onv)),",
+      "Text('¥', style: TextStyle(fontSize: 14.5, color: t.onv)),",
+      "style: TextStyle(fontSize: 14.5, color: t.on),",
+      "fontSize: 14,",
+      "fontWeight: FontWeight.w600,",
+      "Text(label, style: TextStyle(fontSize: 11, color: t.onv)),",
+      "fontSize: 16,",
+      "fontWeight: FontWeight.w700,"
+    ],
+    "lib/xboard/pages/legal_pages.dart": [
+      "Text('目录', style: TextStyle(fontSize: 13)),",
+      "fontSize: 19,",
+      "fontWeight: FontWeight.w700,",
+      "style: TextStyle(fontSize: 11.5, color: t.onv)),",
+      "Text('共 ${chapters.length} 节', style: TextStyle(fontSize: 11.5, color: t.onv)),",
+      "fontSize: 14,",
+      "fontWeight: bold ? FontWeight.w600 : FontWeight.w400,",
+      "child: Text(title, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: t.on)),",
+      "child: Text(title, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: t.on)),",
+      "const _strong = TextStyle(fontWeight: FontWeight.w700);",
+      "fontSize: 14, height: 1.7, color: t.on)),",
+      "Expanded(child: Text(text, style: TextStyle(fontSize: 12.5, height: 1.6, color: t.onv))),"
+    ],
+    "lib/xboard/pages/order_list_page.dart": [
+      "const Text('正在刷新订单', style: TextStyle(fontSize: 13)),",
+      "style: Theme.of(context).textTheme.titleSmall?.copyWith(",
+      "fontWeight: FontWeight.w700,",
+      "fontSize: 14.5,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(fontSize: 11.5, color: t.onv),",
+      "fontSize: 15,",
+      "fontWeight: FontWeight.w700,",
+      "child: Padding(padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3), child: Text(orderStatusLabel(order.status), style: TextStyle(color: statusColor, fontSize: 11, height: 15 / 11, fontWeight: FontWeight.w600))),",
+      "child: Padding(padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3), child: Text(orderStatusLabel(order.status), style: TextStyle(color: statusColor, fontSize: 11, height: 15 / 11, fontWeight: FontWeight.w600))),"
+    ],
+    "lib/xboard/pages/order_payment_page.dart": [
+      "Text(title, style: TextStyle(color: color, fontSize: 16, fontWeight: FontWeight.w700)),",
+      "Text(title, style: TextStyle(color: color, fontSize: 16, fontWeight: FontWeight.w700)),",
+      "Text(message, style: TextStyle(color: t.onv, fontSize: 13)),",
+      "Text(step, style: TextStyle(color: tint, fontSize: 12)),",
+      "style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: scheme.onSurface),",
+      "style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: scheme.onSurface),",
+      "Text('请检查网络后重试', style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant)),",
+      "final text = Theme.of(context).textTheme;",
+      "fontSize: compact ? 16 : null,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: compact ? 10.5 : null,",
+      ").textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),",
+      "XbEmojiText(value, style: const TextStyle(fontWeight: FontWeight.w600)),",
+      "Text(title, style: Theme.of(context).textTheme.labelMedium?.copyWith(color: foreground, fontWeight: FontWeight.w600)),",
+      "Text(title, style: Theme.of(context).textTheme.labelMedium?.copyWith(color: foreground, fontWeight: FontWeight.w600)),",
+      "final text = Theme.of(context).textTheme;",
+      "style: text.titleMedium?.copyWith(fontSize: compact ? 13 : null, color: compact ? t.onv : null, fontWeight: compact ? FontWeight.w600 : FontWeight.w700),",
+      "style: text.titleMedium?.copyWith(fontSize: compact ? 13 : null, color: compact ? t.onv : null, fontWeight: compact ? FontWeight.w600 : FontWeight.w700),",
+      "final text = Theme.of(context).textTheme;",
+      "style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w500),",
+      "final text = Theme.of(context).textTheme;",
+      "fontWeight: FontWeight.w500,",
+      "final text = Theme.of(context).textTheme;",
+      "style: text.bodyLarge?.copyWith(fontWeight: FontWeight.w600),",
+      "fontSize: compact ? 19 : 21,",
+      "fontWeight: FontWeight.w700,"
+    ],
+    "lib/xboard/pages/plan_detail_page.dart": [
+      "fontSize: 16,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(color: enabled ? Colors.white : t.onv, fontSize: 15, fontWeight: FontWeight.w700),",
+      "style: TextStyle(color: enabled ? Colors.white : t.onv, fontSize: 15, fontWeight: FontWeight.w700),",
+      "fontSize: mobile ? 13 : 16,",
+      "fontWeight: FontWeight.w500,",
+      "fontSize: mobile ? 16 : 18,",
+      "fontWeight: FontWeight.w700,",
+      "final text = Theme.of(context).textTheme;",
+      "fontWeight: FontWeight.w600,",
+      "final text = theme.textTheme.bodyMedium?.copyWith(fontSize: 14, height: 1.45);",
+      "final text = theme.textTheme.bodyMedium?.copyWith(fontSize: 14, height: 1.45);",
+      "textStyle: text?.copyWith(fontWeight: FontWeight.w600),",
+      "style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),"
+    ],
+    "lib/xboard/pages/plan_list_page.dart": [
+      "fontSize: 15.5,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(fontSize: 12, height: 1.5, color: t.onv),",
+      "fontSize: 22,",
+      "fontWeight: FontWeight.w700,",
+      "fontSize: 12,",
+      "fontWeight: FontWeight.w500,"
+    ],
+    "lib/xboard/pages/reset_traffic_page.dart": [
+      "final text = theme.textTheme;",
+      "style: TextStyle(color: t.on, fontWeight: FontWeight.w700),",
+      "fontWeight: FontWeight.w600,",
+      "final text = Theme.of(context).textTheme;",
+      "fontWeight: FontWeight.w700,",
+      "final text = Theme.of(context).textTheme;",
+      "fontWeight: FontWeight.w700,",
+      "fontSize: 21,",
+      "fontWeight: FontWeight.w700,"
+    ],
+    "lib/xboard/pages/share_friend_page.dart": [
+      "Text('分享客户端下载链接', textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleMedium),",
+      "style: TextStyle(color: t.on, fontSize: 15, fontWeight: FontWeight.w600),",
+      "style: TextStyle(color: t.on, fontSize: 15, fontWeight: FontWeight.w600),",
+      "style: TextStyle(color: t.onv, fontSize: 12.5, height: 1.65),",
+      "style: TextStyle(fontSize: 12, height: 1.7, color: t.onv),"
+    ],
+    "lib/xboard/pages/tutorial_list_page.dart": [
+      "fontSize: 17,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(color: t.onv, fontSize: 13, height: 1.75),",
+      "style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),",
+      "style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),",
+      "fontSize: compact ? 14.5 : 14,",
+      "fontWeight: compact ? FontWeight.w400 : FontWeight.w600,",
+      "style: TextStyle(fontSize: 11.5, color: t.onv),"
+    ],
+    "lib/xboard/pages/withdraw_commission_dialog.dart": [
+      "style: TextStyle(fontSize: 13, color: muted))),",
+      "style: TextStyle(fontSize: 12, color: muted)),",
+      "style: TextStyle(fontSize: 12, color: muted)),",
+      "Flexible(child: Text(label, style: TextStyle(fontSize: 12, color: t.on))),",
+      "style: TextStyle(fontSize: 11, color: t.onv),",
+      "Text(label, textAlign: TextAlign.start, style: TextStyle(fontSize: 13, color: t.onv)),",
+      "fontSize: prominent ? 21 : 14,",
+      "fontWeight: FontWeight.w700,",
+      "style: TextStyle(fontSize: 13, height: 1.4, color: t.onv),",
+      "style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: t.on, fontSize: 13),",
+      "style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: t.on, fontSize: 13),",
+      "style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: t.onv, fontSize: 13)),",
+      "style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: t.onv, fontSize: 13)),",
+      "style: TextStyle(color: t.on, fontSize: 14),",
+      "hintStyle: TextStyle(color: t.onv, fontSize: 13),",
+      "style: TextStyle(fontSize: 12, height: 1.4, color: t.onv),",
+      "Text(label, style: TextStyle(fontSize: 13, color: t.onv)),"
+    ],
+    "lib/xboard/pages/xb_about_page.dart": [
+      "fontSize: 34,",
+      "fontWeight: FontWeight.w900,",
+      "fontSize: 19,",
+      "fontWeight: FontWeight.w700,",
+      "style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),",
+      "style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),",
+      "style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),",
+      "style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),",
+      "fontSize: 12,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(fontSize: 10, color: scheme.onSurfaceVariant),"
+    ],
+    "lib/xboard/providers/pending_destination_provider.dart": [
+      "style: Theme.of(context).textTheme.titleMedium),",
+      "style: Theme.of(context).textTheme.bodySmall),"
+    ],
+    "lib/xboard/services/confirmed_order.dart": [
+      "final note = TextStyle(color: t.onv, fontSize: 13, height: 1.4);",
+      "final fine = TextStyle(color: t.onv, fontSize: 12, height: 1.4);",
+      "const buttonText = TextStyle(fontSize: 14, fontWeight: FontWeight.w600);",
+      "const buttonText = TextStyle(fontSize: 14, fontWeight: FontWeight.w600);",
+      "style: TextStyle(color: t.on, fontSize: 14, fontWeight: FontWeight.w700)),",
+      "style: TextStyle(color: t.on, fontSize: 14, fontWeight: FontWeight.w700)),",
+      "style: TextStyle(color: t.on, fontSize: 18, fontWeight: FontWeight.w700))),",
+      "style: TextStyle(color: t.on, fontSize: 18, fontWeight: FontWeight.w700))),"
+    ],
+    "lib/xboard/shell/adapters/xb_group_tabs.dart": [
+      "fontFamily: brand.textTheme.bodyMedium?.fontFamily,",
+      "fontFamilyFallback: brand.textTheme.bodyMedium?.fontFamilyFallback,",
+      "final labelWidth = prism.EmojiText.widthOf(context, name, const TextStyle(fontSize: 15));",
+      "prism.EmojiText.widthOf(context, badge, const TextStyle(fontSize: 10, fontWeight: FontWeight.w700)) + 12;",
+      "prism.EmojiText.widthOf(context, badge, const TextStyle(fontSize: 10, fontWeight: FontWeight.w700)) + 12;",
+      "fontSize: 14,",
+      "fontWeight: selected ? FontWeight.w600 : FontWeight.w500,",
+      "child: Text(text, style: const TextStyle(fontSize: 10, height: 1.3,",
+      "fontWeight: FontWeight.w700, color: Color(0xff69440d))),"
+    ],
+    "lib/xboard/shell/sheets/auth_network_hint.dart": [
+      "style: TextStyle(color: t.on, fontWeight: FontWeight.w600),",
+      "style: TextStyle(color: t.onv, fontSize: 12),"
+    ],
+    "lib/xboard/shell/sheets/sheet_scaffold.dart": [
+      "style: Theme.of(context).textTheme.titleLarge?.copyWith(",
+      "fontWeight: FontWeight.w800,",
+      "fontSize: 13.5,",
+      "fontSize: 13, color: scheme.onErrorContainer),",
+      "fontSize: 26,",
+      "fontWeight: FontWeight.w800,",
+      "final style = Theme.of(context).textTheme.titleMedium!;",
+      "Expanded(child: Text(message, style: TextStyle(color: color, fontSize: 11.5))),",
+      "textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(fontSize: 13.5, fontWeight: FontWeight.w600),",
+      "textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(fontSize: 13.5, fontWeight: FontWeight.w600),",
+      "textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(fontSize: 13.5, fontWeight: FontWeight.w600),"
+    ],
+    "lib/xboard/shell/tabs/home/home_tab.dart": [
+      "style: Theme.of(context).textTheme.headlineSmall,",
+      "style: TextStyle(fontSize: large ? 13 : 12, fontWeight: FontWeight.w500, color: ink),",
+      "style: TextStyle(fontSize: large ? 13 : 12, fontWeight: FontWeight.w500, color: ink),",
+      "Text('查看套餐', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: t.on)),",
+      "Text('查看套餐', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: t.on)),",
+      "Text('无需登录即可浏览', style: TextStyle(fontSize: 12, color: t.onv)),",
+      "fontSize: 12,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 14,",
+      "fontWeight: FontWeight.w600,"
+    ],
+    "lib/xboard/shell/tabs/home/mode_info_dialog.dart": [
+      "fontSize: 21,",
+      "fontWeight: FontWeight.w700,",
+      "style: TextStyle(color: tokens.onv, fontSize: 14, height: 1.5),",
+      "fontSize: 16,",
+      "fontWeight: FontWeight.w700,",
+      "fontSize: 11,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(color: tokens.onv, fontSize: 14, height: 1.65),"
+    ],
+    "lib/xboard/shell/tabs/home/xb_connect_orb.dart": [
+      "fontSize: 22,",
+      "fontWeight: FontWeight.w700,",
+      "style: TextStyle(fontSize: 13.5, color: scheme.onSurfaceVariant),",
+      "style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),",
+      "fontSize: 14,",
+      "fontWeight: FontWeight.w700,"
+    ],
+    "lib/xboard/shell/tabs/home/xb_home_quota.dart": [
+      "style: TextStyle(fontSize: 11, color: t.onv),",
+      "fontSize: 12,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 12,",
+      "fontWeight: FontWeight.w600,"
+    ],
+    "lib/xboard/shell/tabs/home/xb_ip_card.dart": [
+      "? Center(child: FittedBox(child: XbEmojiText(flag, style: const TextStyle(fontSize: 23))))",
+      "Text(label, style: TextStyle(fontSize: embedded ? 12.5 : 11.5, color: t.onv)),",
+      "child: Text('复核失败', style: TextStyle(fontSize: 10, height: 1.7, color: warning)),",
+      "fontSize: embedded ? 16 : 15,",
+      "fontWeight: FontWeight.w600,",
+      "Text(action, style: TextStyle(fontSize: embedded ? 13 : 12)),"
+    ],
+    "lib/xboard/shell/tabs/home/xb_line_card.dart": [
+      "fontSize: embedded ? 15 : 14,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(color: t.onv, fontSize: 12),",
+      "style: const TextStyle(fontSize: 24),",
+      "fontSize: 15,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 12,",
+      "fontSize: 15,",
+      "fontWeight: FontWeight.w500,",
+      "style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),",
+      "fontSize: 11,",
+      "fontWeight: FontWeight.w600,"
+    ],
+    "lib/xboard/shell/tabs/home/xb_mode_segment.dart": [
+      "Text('代理模式', style: Theme.of(context).textTheme.titleMedium),",
+      "fontSize: 13.5,",
+      "fontWeight: FontWeight.w500,"
+    ],
+    "lib/xboard/shell/tabs/home/xb_speed_card.dart": [
+      "fontSize: label == null ? 15 : 21,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(fontSize: 0, letterSpacing: 2),",
+      "fontSize: label == null ? 10 : 12,",
+      "fontWeight: FontWeight.w500,",
+      "fontSize: 13,"
+    ],
+    "lib/xboard/shell/tabs/mine/mine_tab.dart": [
+      "const Text('账号资料同步失败', style: TextStyle(fontWeight: FontWeight.w600)),",
+      "final text = TextStyle(color: ink, fontSize: 10);",
+      "Text('我的', style: Theme.of(context).textTheme.headlineSmall),",
+      "fontSize: large ? 17 : 15,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(fontSize: 12, color: white70),",
+      "fontSize: large ? 30 : 23,",
+      "fontWeight: FontWeight.w700,",
+      "fontSize: 13,",
+      "fontWeight: FontWeight.w500,",
+      "fontSize: 12,",
+      "fontWeight: FontWeight.w600,",
+      "child: Text(text, style: TextStyle(fontSize: 12, color: color)),",
+      "Text('正在同步账号资料…', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),",
+      "Text('正在同步账号资料…', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),",
+      "const text = TextStyle(color: Colors.white, fontSize: 12);",
+      "Text(action!, style: text.copyWith(fontWeight: FontWeight.w700)),",
+      "Text('未登录', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: t.on)),",
+      "Text('未登录', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: t.on)),",
+      "Text('登录后查看套餐、线路和订单', style: TextStyle(fontSize: 12, color: t.onv)),",
+      "fontSize: 12.5,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 12.5,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 10,",
+      "fontWeight: FontWeight.w600,"
+    ],
+    "lib/xboard/shell/tabs/mine/xb_settings_page.dart": [
+      "style: TextStyle(fontSize: 13, color: t.on),",
+      "style: Theme.of(context).textTheme.bodySmall,"
+    ],
+    "lib/xboard/shell/tabs/nodes/nodes_tab.dart": [
+      "style: TextStyle(fontWeight: FontWeight.w600),",
+      "fontSize: 20,",
+      "fontWeight: FontWeight.w700,",
+      "fontSize: 19,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: AppTextStyle.footnote.size,",
+      "style: TextStyle(color: t.onv, fontSize: 12)),",
+      "style: TextStyle(fontSize: buttonText.size, fontWeight: buttonText.emphasizedWeight))),",
+      "style: TextStyle(fontSize: buttonText.size, fontWeight: buttonText.emphasizedWeight))),"
+    ],
+    "lib/xboard/shell/tabs/nodes/xb_node_capsule_action.dart": [
+      "fontSize: caption.size,",
+      "fontWeight: caption.emphasizedWeight,",
+      "fontSize: 10,"
+    ],
+    "lib/xboard/shell/tabs/nodes/xb_node_group.dart": [
+      "fontSize: 14,",
+      "fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,",
+      "fontSize: mobile ? 11 : 12, fontWeight: FontWeight.w600,",
+      "fontSize: mobile ? 11 : 12, fontWeight: FontWeight.w600,",
+      "color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w600, height: 15 / 10.5,",
+      "color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w600, height: 15 / 10.5,",
+      "fontSize: 13,",
+      "fontWeight: FontWeight.w600,"
+    ],
+    "lib/xboard/shell/tabs/shop/shop_tab.dart": [
+      "style: xbPlanTitleStyle(theme, fontSize: 19),",
+      "textStyle: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),",
+      "textStyle: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),",
+      "style: theme.textTheme.headlineSmall?.copyWith(",
+      "fontSize: 26,",
+      "fontWeight: FontWeight.w700,",
+      "style: theme.textTheme.bodyMedium?.copyWith(color: t.onv),"
+    ],
+    "lib/xboard/shell/widgets/xb_bottom_bar.dart": [
+      "fontSize: 11.5,",
+      "fontWeight: selected ? FontWeight.w600 : FontWeight.w500,"
+    ],
+    "lib/xboard/shell/widgets/xb_content_header.dart": [
+      "fontSize: 20,",
+      "fontWeight: FontWeight.w700,"
+    ],
+    "lib/xboard/shell/widgets/xb_error_boundary.dart": [
+      "style: Theme.of(context).textTheme.titleMedium,",
+      ".textTheme"
+    ],
+    "lib/xboard/shell/widgets/xb_login_progress.dart": [
+      "fontSize: 20,",
+      "fontWeight: FontWeight.w700,",
+      "style: TextStyle(color: t.onv, fontSize: 12.5),",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 14,",
+      "style: TextStyle(color: color, fontSize: 12),"
+    ],
+    "lib/xboard/shell/widgets/xb_nav_rail.dart": [
+      "fontSize: 18,",
+      "fontWeight: FontWeight.w800,",
+      "fontSize: 15,",
+      "fontWeight: selected ? FontWeight.w600 : FontWeight.w500,",
+      "fontSize: 12.5,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 10.5,",
+      "style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant),",
+      "fontSize: 10.5,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 10.5,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant),",
+      "fontSize: 11,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(fontSize: 10, color: scheme.onSurfaceVariant),"
+    ],
+    "lib/xboard/widgets/tutorial_download_dialog.dart": [
+      "if (widget.package case final package?) Text(package.label, style: Theme.of(context).textTheme.titleMedium),"
+    ],
+    "lib/xboard/widgets/tutorial_html_fallback.dart": [
+      "fontSize: FontSize(15),",
+      "fontSize: FontSize(21),",
+      "fontWeight: FontWeight.w700,",
+      "fontSize: FontSize(17),",
+      "fontWeight: FontWeight.w700,",
+      "'.subtitle': Style(color: t.onv, fontSize: FontSize(13.5)),",
+      "'.hint': Style(color: t.onv, fontSize: FontSize(13)),",
+      "fontSize: FontSize(12.5),",
+      "fontWeight: FontWeight.w700,",
+      "fontSize: FontSize(15),",
+      "'.label': Style(color: t.onv, fontSize: FontSize(12.5)),",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: FontSize(13),"
+    ],
+    "lib/xboard/widgets/xb_announcement.dart": [
+      "Text('查看公告', style: TextStyle(fontSize: widget.large ? 14 : 13)),",
+      "style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),",
+      "style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),",
+      "fontSize: 14,",
+      "fontWeight: unread ? FontWeight.w700 : FontWeight.w500,",
+      "fontSize: 12,",
+      "style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: t.on),",
+      "style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: t.on),",
+      "style: TextStyle(fontSize: 12, color: t.onv),",
+      "fontSize: FontSize(13),",
+      "fontSize: FontSize(13.5),",
+      "fontWeight: FontWeight.w700,",
+      "'strong': Style(fontWeight: FontWeight.w700, color: linkInk),",
+      "'code': Style(fontFamily: 'JetBrainsMono', fontSize: FontSize(12)),"
+    ],
+    "lib/xboard/widgets/xb_center_toast.dart": [
+      "fontSize: 14,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 14,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 12,"
+    ],
+    "lib/xboard/widgets/xb_components.dart": [
+      "Flexible(child: Text(label, style: TextStyle(color: t.onv, fontSize: 13))),",
+      "style: TextStyle(fontSize: 12.5, color: t.onWarn),",
+      "fontSize: 15, fontWeight: FontWeight.w600, color: t.on)),",
+      "fontSize: 15, fontWeight: FontWeight.w600, color: t.on)),",
+      "fontSize: 13,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 20,",
+      "fontWeight: FontWeight.w700,",
+      "fontSize: elevated ? 11.5 : 11,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 12.5, fontWeight: FontWeight.w600, color: t.onv))",
+      "fontSize: 12.5, fontWeight: FontWeight.w600, color: t.onv))",
+      "style: TextStyle(fontSize: large ? 15 : 14.5, color: fg)),",
+      "style: TextStyle(fontSize: 11.5, color: t.onv)),",
+      "fontSize: total ? 15 : 14,",
+      "fontWeight: total ? FontWeight.w700 : FontWeight.w400,",
+      "fontSize: total ? 21 : 14,",
+      "fontWeight: total ? FontWeight.w700 : FontWeight.w600,",
+      "fontSize: 17, fontWeight: FontWeight.w700, color: color)),",
+      "fontSize: 17, fontWeight: FontWeight.w700, color: color)),",
+      "style: TextStyle(fontSize: 12.5, color: t.onv)),",
+      "fontSize: 13.5,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 11, height: 1.45, color: t.onv)),",
+      "fontSize: 17,",
+      "fontWeight: FontWeight.w700,",
+      "style: TextStyle(fontSize: 13, height: 1.55, color: t.on)),",
+      "fontSize: 17, fontWeight: FontWeight.w700, color: t.on)),",
+      "fontSize: 17, fontWeight: FontWeight.w700, color: t.on)),",
+      "child: Text(tag ?? ' ', style: TextStyle(fontSize: 13,",
+      "fontWeight: FontWeight.w600, color: selected ? Colors.white : t.on))))),",
+      "style: TextStyle(fontSize: 10, height: 1.1, fontWeight: FontWeight.w600,",
+      "style: TextStyle(fontSize: 10, height: 1.1, fontWeight: FontWeight.w600,",
+      "fontSize: 20, fontWeight: FontWeight.w700, color: t.on),",
+      "fontSize: 20, fontWeight: FontWeight.w700, color: t.on),",
+      "style: TextStyle(fontSize: 13.5, color: t.onv),",
+      "fontSize: 15,",
+      "fontWeight: FontWeight.w500,",
+      "style: TextStyle(fontSize: 12.5, height: 1.6, color: t.onv)),"
+    ],
+    "lib/xboard/widgets/xb_official_badge.dart": [
+      "fontSize: 11,",
+      "fontWeight: FontWeight.w600,",
+      "? _textStyle.copyWith(fontWeight: FontWeight.bold)"
+    ],
+    "lib/xboard/widgets/xb_plan_details.dart": [
+      "return theme.textTheme.titleLarge?.copyWith(",
+      "fontSize: fontSize,",
+      "fontWeight: windows ? FontWeight.w500 : FontWeight.w700,",
+      "Text(label, style: TextStyle(color: t.onv, fontSize: 11)),",
+      "style: TextStyle(color: ink, fontSize: 13, fontWeight: FontWeight.w700)),",
+      "style: TextStyle(color: ink, fontSize: 13, fontWeight: FontWeight.w700)),"
+    ],
+    "lib/xboard/widgets/xb_plan_device_help.dart": [
+      "Text(label, style: TextStyle(color: ink, fontSize: 11, height: 1, fontWeight: FontWeight.w600)),",
+      "Text(label, style: TextStyle(color: ink, fontSize: 11, height: 1, fontWeight: FontWeight.w600)),",
+      "style: const TextStyle(fontWeight: FontWeight.w700),",
+      "fontSize: 11,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(color: t.onv, fontSize: 13, height: 1.45),",
+      "style: TextStyle(color: t.onv, fontSize: 12),"
+    ],
+    "lib/xboard/widgets/xb_plan_nodes_dialog.dart": [
+      "fontSize: 14,"
+    ],
+    "lib/xboard/widgets/xb_plan_notice_card.dart": [
+      "fontSize: 13,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),",
+      "fontSize: 12.5,",
+      "fontWeight: FontWeight.w600,"
+    ],
+    "lib/xboard/widgets/xb_purchase_confirmation.dart": [
+      "final label = TextStyle(fontSize: labelSize, fontWeight: FontWeight.w600);",
+      "final label = TextStyle(fontSize: labelSize, fontWeight: FontWeight.w600);",
+      "child: Row(children: [Expanded(child: Text(label, style: TextStyle(color: t.onv, fontSize: 13))),",
+      "style: TextStyle(color: t.on, fontSize: 13, fontWeight: FontWeight.w700)))]));",
+      "style: TextStyle(color: t.on, fontSize: 13, fontWeight: FontWeight.w700)))]));",
+      "Text(renew ? '确认续费相同套餐' : '确认更换套餐', textAlign: TextAlign.center, style: TextStyle(color:t.on,fontSize:19,fontWeight:FontWeight.w700)),",
+      "Text(renew ? '确认续费相同套餐' : '确认更换套餐', textAlign: TextAlign.center, style: TextStyle(color:t.on,fontSize:19,fontWeight:FontWeight.w700)),",
+      "Text(renew ? '当前的$planName仍在有效期内。' : '当前套餐「$planName」尚未到期。', textAlign: TextAlign.center, style:TextStyle(color:t.onv,fontSize:13,height:1.4)),",
+      "const SizedBox(width:6),Expanded(child: Text.rich(TextSpan(style:TextStyle(color:t.onv,fontSize:12,height:1.55),children:[",
+      "TextSpan(text:renew ? '流量重置日不变。' : '覆盖现有套餐',style:TextStyle(color:t.on,fontWeight:FontWeight.w700)),"
+    ],
+    "lib/xboard/widgets/xb_share_links.dart": [
+      "fontSize: 13,",
+      "fontWeight: FontWeight.w600,"
+    ],
+    "lib/xboard/widgets/xb_startup_screen.dart": [
+      "Text(widget.name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),",
+      "Text(widget.name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),"
+    ],
+    "lib/xboard/widgets/xb_theme.dart": [
+      "final textTheme = base.textTheme.apply(",
+      "fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: -0.4, color: t.on),",
+      "fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: -0.4, color: t.on),",
+      "titleLarge: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: -0.4, color: t.on),",
+      "titleLarge: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: -0.4, color: t.on),",
+      "titleMedium: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: t.on),",
+      "titleMedium: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: t.on),",
+      "titleSmall: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: t.on),",
+      "titleSmall: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: t.on),",
+      "bodyMedium: TextStyle(fontSize: 14, color: t.on),",
+      "bodySmall: TextStyle(fontSize: 12.5, color: t.onv),",
+      "labelLarge: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: t.on),",
+      "labelLarge: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: t.on),",
+      "labelMedium: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: t.onv),",
+      "labelMedium: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: t.onv),",
+      "textTheme: textTheme,",
+      "textStyle: textTheme.labelLarge?.copyWith(fontSize: 15.5),",
+      "textStyle: textTheme.labelLarge?.copyWith(fontSize: 15.5),",
+      "textStyle: textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),",
+      "textStyle: textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),",
+      "textStyle: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),",
+      "textStyle: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),",
+      "titleTextStyle: textTheme.titleLarge,",
+      "titleTextStyle: textTheme.headlineSmall?.copyWith(fontSize: 18, letterSpacing: 0),",
+      "titleTextStyle: textTheme.headlineSmall?.copyWith(fontSize: 18, letterSpacing: 0),",
+      "contentTextStyle: textTheme.bodyMedium?.copyWith(color: t.onv, height: 1.5),",
+      "titleTextStyle: textTheme.bodyLarge?.copyWith(color: t.on, fontSize: 15),",
+      "titleTextStyle: textTheme.bodyLarge?.copyWith(color: t.on, fontSize: 15),"
+    ],
+    "lib/xboard/widgets/xb_ui_kit.dart": [
+      "textStyle: TextStyle(fontSize: labelSize, fontWeight: FontWeight.w600),",
+      "textStyle: TextStyle(fontSize: labelSize, fontWeight: FontWeight.w600),",
+      "style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.white));",
+      "style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.white));"
+    ],
+    "lib/xboard/widgets/xb_update_dialog.dart": [
+      "fontSize: 17,",
+      "fontWeight: FontWeight.w700,",
+      "style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),",
+      "fontSize: 12.5,",
+      "fontSize: 11,",
+      "fontWeight: FontWeight.w500,",
+      "style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant));",
+      "style: TextStyle(fontSize: 12, color: scheme.error),",
+      "const labelStyle = TextStyle(fontSize: 14, fontWeight: FontWeight.w600);",
+      "const labelStyle = TextStyle(fontSize: 14, fontWeight: FontWeight.w600);",
+      "style: TextStyle(fontSize: 12, color: scheme.onSurface)),",
+      "style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),",
+      "style: TextStyle(fontSize: 14),",
+      "style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),",
+      "const labelStyle = TextStyle(fontSize: 13, fontWeight: FontWeight.w700);",
+      "const labelStyle = TextStyle(fontSize: 13, fontWeight: FontWeight.w700);",
+      "style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),"
+    ],
+    "lib/xboard/widgets/xb_welcome_dialog.dart": [
+      "fontSize: 18,",
+      "fontWeight: FontWeight.w700,",
+      "style: TextStyle(fontSize: 12.5, color: t.onv),",
+      "style: TextStyle(fontSize: 11, height: 1.65, color: t.onv),",
+      "fontWeight: FontWeight.w600,",
+      "fontWeight: FontWeight.w600,",
+      "fontSize: 14,",
+      "fontWeight: FontWeight.w600,",
+      "style: TextStyle(fontSize: 12, height: 1.6, color: t.onv),"
+    ],
+    "lib/xboard/widgets/xboard_consent_dialog.dart": [
+      "final bodyStyle = Theme.of(context).textTheme.bodyMedium;",
+      ".textTheme",
+      "?.copyWith(fontWeight: FontWeight.w600)),",
+      "Text(body, style: Theme.of(context).textTheme.bodySmall),"
+    ]
+  }
+}

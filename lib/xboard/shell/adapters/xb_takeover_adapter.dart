@@ -10,12 +10,21 @@
 library;
 
 import 'package:fl_clash/providers/config.dart' show networkSettingProvider;
-import 'package:fl_clash/providers/providers.dart' show patchClashConfigProvider;
+import 'package:fl_clash/common/proxy.dart' show SystemProxyQueue, systemProxyQueue;
+import 'package:fl_clash/providers/providers.dart' show patchClashConfigProvider, proxyStateProvider;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+export 'package:fl_clash/common/proxy.dart' show SystemProxyResult;
+
+final xbProxyQueueProvider = Provider<SystemProxyQueue?>((_) => systemProxyQueue);
 
 /// 网络接管方式适配器。
 class XbTakeoverAdapter {
   const XbTakeoverAdapter();
+
+  Future<void> retrySystemProxy(WidgetRef ref) async {
+    await ref.read(xbProxyQueueProvider)?.retry(ref.read(proxyStateProvider));
+  }
 
   /// 系统代理是否开启。
   bool systemProxyEnabled(WidgetRef ref) =>

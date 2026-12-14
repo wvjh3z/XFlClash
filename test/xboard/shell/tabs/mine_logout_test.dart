@@ -22,6 +22,8 @@ import 'package:mocktail/mocktail.dart';
 
 class _Subscriptions extends Mock implements XboardSubscriptionService {}
 
+const _warning = '请检查本机的连接、订阅配置及登录状态。';
+
 class _Service extends Mock implements XboardService, XboardSessionLifecycle {
   int endings = 0;
   String? endedOwner;
@@ -164,6 +166,7 @@ Future<BuildContext> _openConfirmation(WidgetTester tester) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 400));
   expect(find.byType(AlertDialog), findsOneWidget);
+  expect(find.textContaining('清理本设备上该账号的订阅配置'), findsOneWidget);
   return oldContext;
 }
 
@@ -220,12 +223,13 @@ void main() {
         expect(f.container.read(authStateProvider), AuthState.unauthenticated);
         expect(find.byType(CircularProgressIndicator), findsOneWidget);
         var cleaned = false;
-        f.auth.waitForSessionCleanup().then((_) => cleaned = true);
+        final cleanup = f.auth.waitForSessionCleanup().then((_) => cleaned = true);
         await tester.pump(const Duration(seconds: 1));
         expect(cleaned, isFalse);
         f.finishCleanup();
         await _pumpTransition(tester);
         expect(cleaned, isTrue);
+        await cleanup;
         await _expectGuestWithoutBlocker(tester, f);
       },
     );
@@ -238,6 +242,7 @@ void main() {
     await _openConfirmation(tester);
     await _confirm(tester);
     await _pumpTransition(tester);
+    expect(find.text(_warning), findsNothing);
     await _expectGuestWithoutBlocker(tester, f);
   });
 
@@ -301,15 +306,75 @@ void main() {
     await _pumpTransition(tester);
     f.finishCleanup();
     await _pumpTransition(tester);
+    expect(find.text(_warning), findsOneWidget);
+    await tester.tap(find.text('知道了'));
+    await tester.pump();
+    expect(find.text(_warning), findsNothing);
     await _expectGuestWithoutBlocker(tester, f);
   });
+
+  testWidgets('credential cleanup failure alone leaves a guest warning', (tester) async {
+    final f = await _pumpMine(tester);
+    f.service.failCleanup = true;
+    await _openConfirmation(tester);
+    await _confirm(tester);
+    f.finishCleanup();
+    await _pumpTransition(tester);
+    expect(find.text(_warning), findsOneWidget);
+    await _expectGuestWithoutBlocker(tester, f);
+  });
+
+  for (final relogin in [false, true]) {
+    testWidgets('queued deletion fails after logout, relogin=$relogin', (
+      tester,
+    ) async {
+      final f = await _pumpMine(tester);
+      final owner = userIdHashFromToken('fixture-token');
+      final deletion = Completer<bool>();
+      when(() => f.subscriptions.deferredSessionCleanup).thenAnswer((_) => deletion.future);
+      when(() => f.subscriptions.clearForSessionOwner(owner)).thenAnswer((_) async {
+        f.cleanedOwners.add(owner);
+      });
+      await _openConfirmation(tester);
+      await _confirm(tester);
+      await _pumpTransition(tester);
+      await _expectGuestWithoutBlocker(tester, f);
+      expect(find.text(_warning), findsNothing);
+      if (relogin) {
+        expect(await f.auth.completeAuthentication(token: 'fixture-token'), isTrue);
+      }
+      deletion.complete(false);
+      await _pumpTransition(tester);
+      expect(find.text(_warning), relogin ? findsNothing : findsOneWidget);
+      if (relogin) {
+        f.auth.markUnauthenticated();
+        await _pumpTransition(tester);
+        expect(find.text(_warning), findsNothing);
+      }
+    });
+  }
+
+  testWidgets(
+    'confirmation for a previous session cannot log out its replacement',
+    (tester) async {
+      final f = await _pumpMine(tester);
+      await _openConfirmation(tester);
+      f.auth.markAuthenticated();
+      await _confirm(tester);
+      await _pumpTransition(tester);
+      expect(f.container.read(authStateProvider), AuthState.authenticated);
+      expect(f.service.endings, 0);
+      expect(f.cleanedOwners, isEmpty);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+    },
+  );
 
   testWidgets(
     'cancel confirmation preserves the session without starting cleanup',
     (tester) async {
       final f = await _pumpMine(tester);
       await _openConfirmation(tester);
-      await tester.tap(find.widgetWithText(FilledButton, '取消'));
+      await tester.tap(find.widgetWithText(OutlinedButton, '取消'));
       await _pumpTransition(tester);
       expect(f.container.read(authStateProvider), AuthState.authenticated);
       expect(f.service.endings, 0);
@@ -339,6 +404,7 @@ void main() {
     tester,
   ) async {
     final f = await _pumpMine(tester);
+    f.failProfiles = true;
     await _openConfirmation(tester);
     await _confirm(tester);
     await _pumpTransition(tester);
@@ -359,6 +425,7 @@ void main() {
     expect(f.root.currentState!.canPop(), isTrue);
     f.root.currentState!.pop();
     await _pumpTransition(tester);
+    expect(find.text(_warning), findsOneWidget);
     await _expectGuestWithoutBlocker(tester, f);
   });
 

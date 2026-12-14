@@ -21,6 +21,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 
 import '../config/bootstrap_constants.dart';
 import 'xboard_release_dio.dart';
@@ -32,6 +33,9 @@ typedef EndpointProbe = Future<bool> Function(String endpoint);
 
 /// endpoint 切换回调（hook 到 XBoardSDK.switchBaseUrl + apiEndpointProvider）。
 typedef OnEndpointSwitch = void Function(String endpoint);
+
+/// Guest-config observations only. An API selection may survive a failed probe.
+typedef PanelCheck = ({bool reachable, DateTime at});
 
 class EndpointRaceController {
   EndpointRaceController({
@@ -53,6 +57,13 @@ class EndpointRaceController {
   Dio? _ownedProbeDio;
   int _networkGeneration = 0;
   int get networkGeneration => _networkGeneration;
+  final _panel = ValueNotifier<PanelCheck?>(null);
+  ValueListenable<PanelCheck?> get panelCheck => _panel;
+  int _sdkResponses = 0;
+
+  void _observePanel(bool reachable) {
+    if (!_disposed) _panel.value = (reachable: reachable, at: _now());
+  }
   final OnEndpointSwitch? onApiSwitch;
   final OnEndpointSwitch? onSubscriptionSwitch;
   final void Function()? onSubscriptionAvailable;
@@ -68,6 +79,7 @@ class EndpointRaceController {
     if (_disposed || !_vpnActive || _apiEndpoints.isEmpty) return;
     _nodeRace?.cancel();
     _apiGeneration++;
+    _panel.value = null;
     final generation = _nodeProbeGeneration = _apiGeneration;
     _nodeRace = Timer(const Duration(milliseconds: 300), () async {
       if (_disposed || generation != _apiGeneration || !_vpnActive) return;
@@ -283,6 +295,7 @@ class EndpointRaceController {
     if (vpnActive != null) _vpnActive = vpnActive;
     _networkGeneration++;
     _apiGeneration++;
+    _panel.value = null;
     _subGeneration++;
     _currentSub = null;
     resetApiEndpointHealth?.call();
@@ -302,11 +315,13 @@ class EndpointRaceController {
     Duration timeout = const Duration(seconds: 10),
   }) async {
     if (_disposed || !current()) return null;
+    if (_apiEndpoints.isEmpty) return false;
     // Only a still-owned round blocks duplicates. An abandoned page/input or
     // changed network must not hold up a new user request until its timeout.
     if (_manualRound?.valid() ?? false) return null;
     final token = Object();
     final generation = ++_apiGeneration;
+    final responses = _sdkResponses;
     final network = _networkGeneration;
     final candidates = List<BootstrapEndpoint>.of(_apiEndpoints);
     bool valid() =>
@@ -320,18 +335,25 @@ class EndpointRaceController {
         _orderByRegion(candidates).toSet().toList(),
       ).timeout(timeout);
       if (!valid()) return null;
-      if (winner == null) return false;
+      if (winner == null) {
+        if (responses != _sdkResponses) return null;
+        _observePanel(false);
+        return false;
+      }
       armExplicitRecovery();
       onManualApiReachable?.call(winner);
       _currentApi = winner;
+      _observePanel(true);
       onApiSwitch?.call(winner);
       _verifiedNetwork();
       _releaseApiWaiters();
       return true;
     } on TimeoutException {
-      return valid() ? false : null;
+      if (!valid() || responses != _sdkResponses) return null;
+      _observePanel(false);
+      return false;
     } catch (_) {
-      return valid() ? false : null;
+      return valid() && responses == _sdkResponses ? false : null;
     } finally {
       // A superseded round may finish after its replacement has started.
       if (identical(_manualRound?.token, token)) _manualRound = null;
@@ -340,25 +362,31 @@ class EndpointRaceController {
 
   /// API endpoint 完整竞速（R15.C.15/19 + R4.9 地区感知）：按 VPN 状态分档竞速。
   Future<void> raceApi(List<BootstrapEndpoint> apiEndpoints) async {
+    if (_disposed) return;
     _replaceApiCandidates(apiEndpoints);
     if (apiEndpoints.isEmpty) {
       _releaseApiWaiters();
       return;
     }
     final generation = ++_apiGeneration;
+    final responses = _sdkResponses;
     // DD-23：累计竞速次数 tag（W5.7 / 5.7.2 endpoint.race_attempts）。
     final verifyWindow = _armedNetwork == _networkGeneration && _publishedWindow != _verificationWindow;
     _raceAttempts++;
     SentryBootstrap.tagEndpoint(raceAttempts: _raceAttempts);
-    final winner = await _raceRegionAware(
-      apiEndpoints
-          .where((e) => verifyWindow || (apiEndpointAvailable?.call(e.url) ?? true))
-          .toList(),
-    );
+    final eligible = apiEndpoints
+        .where((e) => verifyWindow || (apiEndpointAvailable?.call(e.url) ?? true))
+        .toList();
+    final winner = await _raceRegionAware(eligible);
     if (_disposed ||
         generation != _apiGeneration ||
         (!verifyWindow && winner != null && !(apiEndpointAvailable?.call(winner) ?? true))) {
       return;
+    }
+    // Cooling candidates were not tested. A partial failure is not an outage.
+    if (winner != null || (responses == _sdkResponses && eligible.length == apiEndpoints.length &&
+        eligible.any((e) => e.url.isNotEmpty))) {
+      _observePanel(winner != null);
     }
     if (verifyWindow && winner != null) onManualApiReachable?.call(winner);
     if (winner != null && winner != _currentApi) {
@@ -405,6 +433,7 @@ class EndpointRaceController {
   Future<void> _doFailOverApi() async {
     if (_disposed || _apiEndpoints.isEmpty) return;
     final generation = _networkGeneration;
+    final apiGeneration = _apiGeneration;
     // 按 R4.9 档位顺序找第一个可达者（排除当前）；找不到则完整重竞速。
     final ordered = _orderByRegion(_apiEndpoints)
         .where(
@@ -413,8 +442,9 @@ class EndpointRaceController {
         .toList();
     for (final u in ordered) {
       final reachable = await _probe(u);
-      if (_disposed || generation != _networkGeneration) return;
+      if (_disposed || generation != _networkGeneration || apiGeneration != _apiGeneration) return;
       if (reachable) {
+        _observePanel(true);
         _switchApiTo(u);
         return;
       }
@@ -471,6 +501,7 @@ class EndpointRaceController {
     _apiEndpoints = List.unmodifiable(next);
     if (!changed) return;
     _apiGeneration++;
+    _panel.value = null;
     if (!_apiEndpoints.any((e) => e.url == _currentApi)) _currentApi = null;
     onApiCandidatesChanged?.call();
   }
@@ -482,11 +513,12 @@ class EndpointRaceController {
   void Function()? resetApiEndpointHealth;
   void Function()? onApiCandidatesChanged;
   void acceptRecoveredApi(String endpoint) {
-    if (_disposed ||
-        !_apiEndpoints.any((e) => e.url == endpoint) ||
-        endpoint == _currentApi) {
-      return;
-    }
+    if (_disposed || !_apiEndpoints.any((e) => e.url == endpoint)) return;
+    // A real SDK response supersedes a failure warning, but does not prove
+    // that the guest-config endpoint was probed successfully.
+    _sdkResponses++;
+    if (_panel.value?.reachable == false) _panel.value = null;
+    if (endpoint == _currentApi) return;
     _apiGeneration++;
     _switchApiTo(endpoint);
   }
@@ -548,9 +580,8 @@ class EndpointRaceController {
       if (w != null) return w; // 海外有可达 → 用海外。
     }
     // 海外全挂（或无海外档）→ 退国内+未知兜底。
-    if (rest.isNotEmpty) return _race(rest);
-    // 兜底再兜底：全集竞速（理论上 overseas 已覆盖，防御性）。
-    return _race(urls);
+    // With only overseas candidates the first round already tried them all.
+    return _race(rest);
   }
 
   /// 按 R4.9 档位排序（VPN 开：海外在前；VPN 关：保持原序）—— failOver 顺序用。
@@ -596,8 +627,10 @@ class EndpointRaceController {
   }
 
   void dispose() {
+    if (_disposed) return;
     forgetNodeChange();
     _disposed = true;
+    _panel.dispose();
     _networkGeneration++;
     _ownedProbeDio?.close(force: true);
     _ownedProbeDio = null;

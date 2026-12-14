@@ -18,7 +18,7 @@ import 'package:fl_clash/models/models.dart'
 import 'package:fl_clash/core/method.dart'
     show CoreMethodException, isUnansweredCoreError;
 import 'package:fl_clash/providers/providers.dart';
-import 'package:fl_clash/enum/enum.dart' show GroupType, GroupName, Mode;
+import 'package:fl_clash/enum/enum.dart' show CoreStatus, GroupType, GroupName, Mode;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show mapEquals;
 import '../../providers/auth_state_provider.dart';
@@ -32,6 +32,27 @@ import '../../util/pooled_concurrent.dart';
 const _kBuiltinProxies = {'DIRECT', 'REJECT', 'GLOBAL', 'PASS', 'COMPATIBLE'};
 
 final _nodesOwnerAliveProvider = Provider<bool Function()>((ref) => () => ref.mounted);
+
+/// Capture this ticket before dispatch. A fast reconnect must not revive an
+/// old pool after ProxiesAction cancelled its outstanding requests.
+class XbDelaySession {
+  XbDelaySession._(ProviderContainer owner) : _alive = owner.read(_nodesOwnerAliveProvider) {
+    _subscription = owner.listen(coreStatusProvider, (_, next) {
+      if (next != CoreStatus.connected) _lost = true;
+    });
+  }
+
+  static XbDelaySession? start(ProviderContainer owner) =>
+      owner.read(coreStatusProvider) == CoreStatus.connected
+          ? XbDelaySession._(owner)
+          : null;
+
+  final bool Function() _alive;
+  late final ProviderSubscription<CoreStatus> _subscription;
+  bool _lost = false;
+  bool get current => !_lost && _alive();
+  void close() => _subscription.close();
+}
 
 // Presentation history only. Core selection, sorting and the home card never read it.
 typedef _SampleKey = (String, String);
@@ -150,6 +171,13 @@ class XbNodesView {
   /// 按当前模式投影的可见分组；全局模式保留隐藏组。
   final List<XbGroupSummary> groups;
 
+  /// 全局模式仍展示其他分组，但只能从 GLOBAL 进入；规则模式恰好相反。
+  static bool _isEntry(String name, {required bool isGlobal}) =>
+      isGlobal == (name == GroupName.GLOBAL.name);
+
+  List<XbGroupSummary> get entryGroups =>
+      groups.where((g) => _isEntry(g.name, isGlobal: isGlobal)).toList();
+
   /// 是否无可用分组（空态引导续费，R4.6）。
   bool get isEmpty => groups.isEmpty;
 }
@@ -157,6 +185,31 @@ class XbNodesView {
 /// 节点适配器。
 class XbNodesAdapter {
   const XbNodesAdapter();
+
+  /// A selector containing only built-ins or links to other groups is not
+  /// evidence that the new subscription has usable routes yet.
+  bool hasLoginRoutes(WidgetRef ref) {
+    final visible = ref.watch(proxiesTabStateProvider).groups;
+    if (visible.isEmpty) return false;
+    final mode = ref.watch(patchClashConfigProvider.select((s) => s.mode));
+    if (mode == Mode.direct) return false;
+    final groups = ref.watch(groupsProvider);
+    final byName = {for (final group in groups) group.name: group};
+    final visited = <String>{};
+    bool usable(Group group) {
+      if (!visited.add(group.name)) return false;
+      for (final proxy in group.all) {
+        if (proxy.name.isEmpty || _kBuiltinProxies.contains(proxy.name)) continue;
+        final child = byName[proxy.name];
+        if (child == null || usable(child)) return true;
+      }
+      return false;
+    }
+    // Restrict only the roots: a selectable group can route through hidden children.
+    return visible.any((group) =>
+        XbNodesView._isEntry(group.name, isGlobal: mode == Mode.global) &&
+        usable(group));
+  }
 
   /// Follow upstream visibility: global keeps hidden groups too, rule filters
   /// them, and direct has no groups. GLOBAL is the initial global-mode page.
@@ -331,6 +384,10 @@ class XbNodesAdapter {
     final container = ProviderScope.containerOf(context, listen: false);
     final home = container.read(homeLatencyProvider.notifier);
     if (active != null && (!active() || container.read(homeLatencyProvider).attempted)) return;
+    if (!container.read(homeSampleReadyProvider)) {
+      if (active == null) home.reset();
+      return;
+    }
     if (!container.read(isStartProvider) ||
         container.read(suspendProvider) ||
         container.read(authStateProvider) != AuthState.authenticated) {
@@ -362,6 +419,7 @@ class XbNodesAdapter {
     });
     bool current() =>
         home.isCurrent(generation) &&
+        container.read(homeSampleReadyProvider) &&
         container.read(verifiedRouteEpochProvider) == network &&
         context.mounted &&
         (active == null || active()) &&
@@ -523,11 +581,12 @@ class XbNodesAdapter {
   }) async {
     // 容器由公共入口在 await 前捕获，跨组刷新和关闭页面后不再读取 WidgetRef。
     final profileId = container.read(currentProfileIdProvider);
-    final ownerAlive = container.read(_nodesOwnerAliveProvider);
     final auth = container.read(authStateProvider.notifier);
     final revision = auth.sessionRevision;
     final network = container.read(verifiedRouteEpochProvider);
-    bool current() => ownerAlive() &&
+    final session = XbDelaySession.start(container);
+    if (session == null) return;
+    bool current() => session.current &&
         container.read(verifiedRouteEpochProvider) == network &&
         container.read(currentProfileIdProvider) == profileId &&
         identical(container.read(authStateProvider.notifier), auth) &&
@@ -571,7 +630,7 @@ class XbNodesAdapter {
       }
       done++;
       if (current()) onProgress?.call(done, total);
-    });
+    }).whenComplete(session.close);
   }
 
   /// 测速本分组所有节点（点分组头「测延迟」触发，只测该组，不波及其它组）。
@@ -607,16 +666,21 @@ class XbNodesAdapter {
   }) async {
     final c = ProviderScope.containerOf(ref.context, listen: false);
     final epoch = c.read(verifiedRouteEpochProvider);
-    final alive = c.read(_nodesOwnerAliveProvider);
     final revision = c.read(authStateProvider.notifier).sessionRevision;
     final profile = c.read(currentProfileIdProvider);
     final key = c.read(_sampleKey((proxyName, testUrl)));
-    final result = await testNodeInContainer(c, proxyName: proxyName, type: type, testUrl: testUrl);
-    if (alive() && c.read(verifiedRouteEpochProvider) == epoch &&
-        c.read(currentProfileIdProvider) == profile && c.read(authStateProvider.notifier).sessionRevision == revision) {
-      c.read(_verifiedNodeDelays.notifier).put(key, result?.value ?? -1, epoch);
+    final session = XbDelaySession.start(c);
+    if (session == null) return null;
+    try {
+      final result = await testNodeInContainer(c, proxyName: proxyName, type: type, testUrl: testUrl);
+      if (session.current && c.read(verifiedRouteEpochProvider) == epoch &&
+          c.read(currentProfileIdProvider) == profile && c.read(authStateProvider.notifier).sessionRevision == revision) {
+        c.read(_verifiedNodeDelays.notifier).put(key, result?.value ?? -1, epoch);
+      }
+      return result;
+    } finally {
+      session.close();
     }
-    return result;
   }
 
   /// A group retains the owner container, never a WidgetRef across awaits.
@@ -664,20 +728,25 @@ class XbNodesAdapter {
     final tabState = ref.read(proxiesTabStateProvider);
     final container = ProviderScope.containerOf(ref.context, listen: false);
     final profileId = container.read(currentProfileIdProvider);
-    final ownerAlive = container.read(_nodesOwnerAliveProvider);
     final auth = container.read(authStateProvider.notifier);
     final revision = auth.sessionRevision;
     final groups = groupName == null
         ? tabState.groups
         : tabState.groups.where((g) => g.name == groupName);
-    for (final group in groups) {
-      if (!ownerAlive() ||
-          container.read(currentProfileIdProvider) != profileId ||
-          !identical(container.read(authStateProvider.notifier), auth) ||
-          auth.sessionRevision != revision) {
-        break;
+    final session = XbDelaySession.start(container);
+    if (session == null) return;
+    try {
+      for (final group in groups) {
+        if (!session.current ||
+            container.read(currentProfileIdProvider) != profileId ||
+            !identical(container.read(authStateProvider.notifier), auth) ||
+            auth.sessionRevision != revision) {
+          break;
+        }
+        await _delayTestPooled(container, group.all, group.testUrl);
       }
-      await _delayTestPooled(container, group.all, group.testUrl);
+    } finally {
+      session.close();
     }
   }
 }

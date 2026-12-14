@@ -16,7 +16,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../config/xboard_config.dart';
 import '../pages/legal_pages.dart' show TermsPage, PrivacyPage;
-import 'xb_ui_kit.dart' show XbGradientAction;
+import 'xb_ui_kit.dart' show XbGradientAction, XbSecondaryAction;
 import 'xb_theme.dart' show xbShowDialog, xbPush, XbTokens;
 
 /// 首启欢迎/隐私安全弹窗（对外唯一入口）。
@@ -78,55 +78,64 @@ class _WelcomeDialogBodyState extends State<_WelcomeDialogBody> {
       ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 336),
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(22, 26, 22, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                '欢迎使用',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  color: t.on,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '使用前，请了解以下隐私与安全说明',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12.5, color: t.onv),
+              Row(
+                children: [
+                  Image.asset(
+                    'assets/images/icon.png',
+                    width: 44,
+                    height: 44,
+                    fit: BoxFit.contain,
+                    excludeFromSemantics: true,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '欢迎使用${XboardConfig.current.appName}',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                            color: t.on,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '使用前，请了解以下隐私与安全说明',
+                          style: TextStyle(fontSize: 12.5, color: t.onv),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 18),
-              const Flexible(
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _Feature(
-                        icon: Icons.lock_outline,
-                        title: '安全加密',
-                        desc:
-                            '采用业界标准的加密传输协议，为你的网络连接建立安全隧道，'
-                            '有效防止数据在传输过程中被窃听或篡改。',
-                      ),
-                      _Feature(
-                        icon: Icons.public,
-                        title: '数据存于海外新加坡',
-                        desc:
-                            '你的账号与订阅数据存储在位于新加坡的服务器，遵循新加坡'
-                            '《个人数据保护法》(PDPA) 等当地数据保护标准妥善保管。',
-                      ),
-                      _Feature(
-                        icon: Icons.verified_user_outlined,
-                        title: '最小化收集',
-                        desc:
-                            '我们仅收集为你提供服务所必需的信息（如邮箱、订阅与订单'
-                            '记录），并采取加密等技术措施保护你的数据安全。',
-                      ),
-                    ],
-                  ),
-                ),
+              const _Feature(
+                icon: Icons.lock_outline,
+                title: '安全加密',
+                desc:
+                    '采用业界标准的加密传输协议，为你的网络连接建立安全隧道，'
+                    '有效防止数据在传输过程中被窃听或篡改。',
+              ),
+              const _Feature(
+                icon: Icons.public,
+                title: '数据存于海外新加坡',
+                desc:
+                    '你的账号与订阅数据存储在位于新加坡的服务器，遵循新加坡'
+                    '《个人数据保护法》(PDPA) 等当地数据保护标准妥善保管。',
+              ),
+              const _Feature(
+                icon: Icons.verified_user_outlined,
+                title: '最小化收集',
+                desc:
+                    '我们仅收集为你提供服务所必需的信息（如邮箱、订阅与订单'
+                    '记录），并采取加密等技术措施保护你的数据安全。',
               ),
               const SizedBox(height: 6),
               Text.rich(
@@ -156,23 +165,29 @@ class _WelcomeDialogBodyState extends State<_WelcomeDialogBody> {
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 16),
-              IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Expanded(child: FilledButton(
-                  onPressed: () => Navigator.of(context).pop(false),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: t.sfc, foregroundColor: t.on, elevation: 0,
-                    minimumSize: const Size(0, 46), padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(XbTokens.rMd)),
-                  ),
-                  child: const Text('退出', textAlign: TextAlign.center),
-                )),
-                const SizedBox(width: 11),
-                Expanded(child: XbGradientAction(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                  onPressed: () => Navigator.of(context).pop(true),
-                  child: const Text('同意并开始', textAlign: TextAlign.center),
-                )),
-              ])),
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      flex: 5,
+                      child: XbSecondaryAction(
+                        onPressed: () => Navigator.of(context).pop(false),
+                        child: const Text('退出', textAlign: TextAlign.center),
+                      ),
+                    ),
+                    const SizedBox(width: 11),
+                    Expanded(
+                      flex: 8,
+                      child: XbGradientAction(
+                        padding: const EdgeInsets.all(6),
+                        onPressed: () => Navigator.of(context).pop(true),
+                        child: const Text('同意并开始', textAlign: TextAlign.center),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),

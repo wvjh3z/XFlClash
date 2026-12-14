@@ -14,6 +14,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/xb_invite.dart';
+import '../shell/widgets/xb_responsive.dart';
 import '../providers/invite_provider.dart';
 import '../util/format.dart';
 import 'commission_read_view.dart';
@@ -28,6 +29,7 @@ class CommissionRecordsPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     return const XbBrandScaffold(
       title: '返佣记录',
+      maxContentWidth: 1000,
       body: _RecordsBody(),
     );
   }
@@ -57,7 +59,56 @@ class _RecordsBody extends ConsumerWidget {
         description: '邀请好友下载注册并成功购买套餐后，返佣记录会显示在这里。',
       );
     }
-    // 纯流水：所有记录串进一张卡（原型一致），行间细分隔线，整卡随页滚动。
+    return LayoutBuilder(builder: (context, constraints) {
+      if (xbIsDesktopWidth(constraints.maxWidth)) {
+        return _ledger(context, records);
+      }
+      return _list(context, records);
+    });
+  }
+
+  Widget _ledger(BuildContext context, List<XbCommissionRecord> records) {
+    final t = XbTokens.of(context);
+    final cents = records.fold<int>(
+      0, (sum, row) => sum + (row.getAmountYuan * 100).round(),
+    );
+    final amount = TextStyle(color: t.onOk, fontWeight: FontWeight.w600);
+    Widget row(String source, String time, String value, {bool header = false}) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: XbTokens.s4),
+        child: Row(children: [
+          Expanded(child: Text(source)),
+          Expanded(child: Text(time)),
+          Expanded(child: Text(value, textAlign: TextAlign.end, style: header ? null : amount)),
+        ]),
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.all(XbTokens.s4),
+      children: [
+        XbCard(child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: XbTokens.s3,
+          children: [
+            Text('本页返佣 · ${records.length} 条记录'),
+            Text('+${xbYuan(cents / 100)}', style: amount.copyWith(fontSize: 24)),
+          ],
+        )),
+        const SizedBox(height: XbTokens.s4),
+        XbCard(child: Column(children: [
+          row('返佣来源', '时间', '金额', header: true),
+          for (final item in records) ...[
+            const XbHairline(margin: 0),
+            row('套餐订单返佣', xbDateMinute(item.createdAt), '+${xbYuan(item.getAmountYuan)}'),
+          ],
+        ])),
+      ],
+    );
+  }
+
+  Widget _list(BuildContext context, List<XbCommissionRecord> records) {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
       children: [

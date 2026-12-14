@@ -104,7 +104,10 @@ Windows 品牌普通文字优先使用系统 Microsoft YaHei UI；其他平台�
 
 | 组件 | 用途 / 关键参数 |
 |---|---|
-| `XbPrimaryButton` | 主按钮，loading 态内嵌 spinner。样式吃主题（品牌红/圆角/高52）。 |
+| `XbPrimaryButton` / `XbGradientAction` | 品牌渐变主操作。提交期间用动作说明替换原文案，和普通禁用区分。 |
+| `XbSecondaryAction` | 可用次操作统一面板底、细描边、深浅色文字；传 `onPressed`、`child`，可选 `busyLabel`、`height`、`labelSize`。不代替危险确认或商店选择态。 |
+| `XbPurchaseActions`（`xb_purchase_confirmation.dart`） | 更换、续费、重置、划转的等宽操作区。业务仍负责确认内容、锁和会话校验。 |
+| `XbCopyAction`（`xb_copy_action.dart`） | 分享、邀请码和桌面版本号各自传入复制正文及按钮布局；成功 3 秒，失败可选取原文，销毁或正文变化使旧回调失效。 |
 | `XbTextField` | 文本输入，样式吃主题。 |
 | `XbBrandBadge({icon, size=72})` | 品牌渐变圆角徽标 + 居中图标（登录/注册页头部）。 |
 | `XbIconBadge({icon, size=42, radius=rMd, background\|gradient, iconColor, iconSize})` | **方形图标徽标基元**：固定正方形 + 圆角 + 居中图标。`background` 与 `gradient` 互斥。设置项/信息卡/续费头/登录卡通用。 |
@@ -144,6 +147,7 @@ Windows 品牌普通文字优先使用系统 Microsoft YaHei UI；其他平台�
 | `XbEmptyState({icon, title, description, actionLabel, onAction})` | `.guestcta` | 居中空态/引导：图标方块 + 标题 + 说明 + 主按钮。 |
 | `XbErrorRetry({message, onRetry})` | — | 加载失败重试块：图标 + 文案 + 重试按钮（多页通用）。 |
 | `XbSkeletonBar({widthFactor, height, radius})` | `.sk` | Shimmer 骨架占位条。 |
+| `XbLoadingLabel` | `.account-busy` | 分享地址、教程目录和正文等待时，显示动作说明与细环，不替代页面已有内容。 |
 
 ### 4.5 选项 / 操作栏
 | 组件 | 原型 | 说明 |
@@ -282,7 +286,7 @@ XbFitText(xbYuan(p.amountYuan), alignment: Alignment.center, ...);          // �
 1. **脚手架**：二级 push 页用 `XbBrandScaffold`；Tab 内页面顶部用 `XbScreenTitle`。
 2. **异步加载**：用 `XbAsyncView` 统一 loading/retrying/error/data 四态，别手写 FutureBuilder 分支。
 3. **提交动作**：State 混入 `XbSubmitGuard`，按钮 loading 用 `submitting`，提交包 `runSubmit`。
-4. **点击后需先拉数据再跳转**：**立即 `xbPush` 到目标页**，由目标页用 `XbAsyncView` 自己加载转圈（如续费 `PlanRenewLoader`），与「购买/更改/流量重置」口径一致。不要在当前页 `await` + 弹遮罩，也不要在按钮里自己写 `_busy` + 转圈。
+4. **首页套餐和线路**：双端共用 `XbHomeQuota` 与 `XbSpeedCard`。套餐资格用 `navigation/plan_navigation.dart` 的同一原始字节判断，不从余量文案反推。续费通过 `openCurrentPlanRenew` 进入商店定位，重置通过 `openCurrentTrafficReset` 原地开须知；禁止把定位当成提交。普通二级页由目标页加载数据，不在当前页等待再跳转。
 5. **页面跳转**：一律 `xbPush`（已内置 500ms 防连点节流）。普通弹窗用 `xbShowDialog`；需要在原页面卸载后关闭的进度遮罩，可提前保存根 Navigator 并 push `xbDialogRoute`，完成后检查 Navigator 仍存活且该路由仍活动，再按身份 `removeRoute`。不要使用旧页面 context，也不要直接 pop 当前栈顶，以免漏关自身或误关后来弹窗。
 6. **验证码冷却**：混入 `XbCooldownGuard`，别手写 Timer。
 7. **颜色/圆角/间距**：一律用 `XbTokens`，不写裸数字裸色值。

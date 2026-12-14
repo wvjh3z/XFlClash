@@ -9,7 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../config/xboard_config.dart';
 import 'xb_center_toast.dart';
 import 'xb_theme.dart' show xbShowDialog, XbTokens;
-import 'xb_ui_kit.dart' show XbGradientAction;
+import 'xb_ui_kit.dart' show XbGradientAction, XbSecondaryAction;
 
 /// 当前 flavor 品牌色（替代散落的 `Color(XboardConfig.current.brandColor)`）。
 Color xbBrandColor() => Color(XboardConfig.current.brandColor);
@@ -50,8 +50,7 @@ extension XbStateToast on State {
 ///
 /// [icon] 非空 → 顶部圆形柔色徽标 + 标题/正文居中（与原型 logoutConfirm/15b、更换套餐确认同款
 /// 精美弹窗语言）；徽标色 = destructive 红 / 否则琥珀 warn。
-/// 按钮为**等宽双填充**（原型 .dlgrow：取消=浅灰填充、确认=品牌/红填充）——避免纯 TextButton
-/// 取消键挨着实心确认键时显得很弱、不像可点。
+/// 等宽操作：取消使用描边次按钮，确认使用品牌渐变或危险色。
 Future<bool> xbConfirm(
   BuildContext context, {
   required String title,
@@ -66,7 +65,6 @@ Future<bool> xbConfirm(
     context: context,
     brandColor: xbBrandColor(),
     builder: (ctx) {
-      final t = XbTokens.of(ctx);
       final badgeColor = destructive ? XbTokens.bad : XbTokens.warn;
       final hasIcon = icon != null;
       return AlertDialog(
@@ -101,19 +99,9 @@ Future<bool> xbConfirm(
           Row(
             children: [
               Expanded(
-                child: SizedBox(
-                  height: 46,
-                  child: FilledButton(
-                    onPressed: () => Navigator.of(ctx).pop(false),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: t.sfc,
-                      foregroundColor: t.on,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(XbTokens.rMd)),
-                    ),
-                    child: Text(cancelLabel),
-                  ),
+                child: XbSecondaryAction(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: Text(cancelLabel, textAlign: TextAlign.center),
                 ),
               ),
               const SizedBox(width: 11),

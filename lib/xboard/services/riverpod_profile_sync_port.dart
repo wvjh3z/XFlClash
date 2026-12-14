@@ -42,14 +42,17 @@ class RiverpodProfileSyncPort implements ProfileSyncPort {
   RiverpodProfileSyncPort(
     this._ref, {
     Database? profileDatabase,
+    bool Function()? validationCoreReady,
     Future<String> Function(int profileId)? profilePath,
     Future<Profile> Function(Profile profile, Uint8List bytes)? saveProfile,
   }) : _saveProfile = saveProfile,
+       _validationCoreReady = validationCoreReady,
        _database = profileDatabase ?? database,
        _profilePath =
            profilePath ?? ((id) => appPath.getProfilePath(id.toString()));
 
   final Future<Profile> Function(Profile, Uint8List)? _saveProfile;
+  final bool Function()? _validationCoreReady;
   final Ref _ref;
   final Database _database;
   final Future<String> Function(int profileId) _profilePath;
@@ -132,6 +135,10 @@ class RiverpodProfileSyncPort implements ProfileSyncPort {
           ensureCurrent: ensureCurrent,
           recoveryOwner: recoveryOwner,
         );
+        ensureCurrent();
+        if (_validationCoreReady?.call() == false) {
+          throw const ProfileValidationDeferred();
+        }
         final String? message;
         try {
           message = await _ref
@@ -178,8 +185,11 @@ class RiverpodProfileSyncPort implements ProfileSyncPort {
         throw const ProfileSyncCancelled();
       }
 
-      // Validation is complete. Existing initialization/application policy is
-      // retained; transient validation failures are recovered by the service.
+      // Selecting a new ID also schedules fullSetup via CoreManager. Keep the
+      // committed row/file and resume through the existing owner-checked replay.
+      if (_validationCoreReady?.call() == false) {
+        throw const ProfileValidationDeferred();
+      }
       _ref.read(currentProfileIdProvider.notifier).value = saved.id;
       if (_ref.read(initProvider)) {
         _ref
@@ -245,7 +255,8 @@ class RiverpodProfileSyncPort implements ProfileSyncPort {
     // 仅停用当前正被使用的账号 Profile；选中的手工/其他账号 Profile 不应被误断。
     if (_ref.mounted && _ref.read(currentProfileIdProvider) == profileId) {
       if (_ref.read(isStartProvider)) {
-        await _ref.read(setupActionProvider.notifier).setRunning(false);
+        final stopped = await _ref.read(setupActionProvider.notifier).setRunning(false);
+        if (!stopped) throw StateError('Profile deactivation failed');
       }
       // 停止期间用户可能切换 Profile，再确认选择态才清掉旧选择。
       if (_ref.mounted && _ref.read(currentProfileIdProvider) == profileId) {

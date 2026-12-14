@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 
+import 'brand_compatibility.dart';
 import 'sources.dart';
 
 final _circularApi = RegExp(
@@ -39,6 +40,7 @@ int _lineOf(String source, int offset) =>
 void main() {
   test('lib rounds corners with superellipses, not circular arcs', () {
     final offenders = <String>[];
+    final brand = BrandCompatibility('superellipse_corners');
 
     for (final entity in sourceEntities()) {
       if (entity is! File ||
@@ -47,20 +49,24 @@ void main() {
         continue;
       }
       final source = entity.readAsStringSync();
+      final lines = source.split('\n');
       final reported = <int>{};
       for (final match in _circularApi.allMatches(source)) {
-        if (!reported.add(_lineOf(source, match.start))) {
+        final line = _lineOf(source, match.start);
+        if (!reported.add(line) || brand.accepts(entity.path, lines[line - 1])) {
           continue;
         }
         offenders.add(
-          '${entity.path}:${_lineOf(source, match.start)} — ${match[0]} '
+          '${entity.path}:$line — ${match[0]} '
           'draws circular corners; use the superellipse API or AppShape.',
         );
       }
       for (final match in _radiusCall.allMatches(source)) {
         if (_hasTopLevelBorderRadius(source, match.end - 1)) {
+          final line = _lineOf(source, match.start);
+          if (brand.accepts(entity.path, lines[line - 1])) continue;
           offenders.add(
-            '${entity.path}:${_lineOf(source, match.start)} — ${match[1]} '
+            '${entity.path}:$line — ${match[1]} '
             'with borderRadius rounds with circular arcs; use a '
             'ShapeDecoration or customBorder with an AppShape.',
           );
@@ -68,6 +74,7 @@ void main() {
       }
     }
 
+    offenders.addAll(brand.stale);
     expect(offenders, isEmpty, reason: offenders.join('\n'));
   });
 }

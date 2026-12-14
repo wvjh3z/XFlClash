@@ -6,7 +6,7 @@ import 'package:fl_clash/xboard/models/xb_result.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/pages/plan_detail_page.dart';
 import 'package:fl_clash/xboard/pages/reset_traffic_page.dart';
-import 'package:fl_clash/xboard/shell/tabs/home/xb_traffic_notice.dart';
+import 'package:fl_clash/xboard/shell/tabs/home/xb_home_quota.dart';
 
 /// 真实壳层：两品牌窄/宽布局都经商店处理首页和节点购买意图。
 
@@ -25,6 +25,8 @@ import 'package:fl_clash/providers/providers.dart'
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/providers/subscription_sync_status.dart';
+import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart'
     show bootstrapReadyProvider, xboardServiceProvider;
@@ -59,8 +61,10 @@ void main() {
   setUp(() => Future<void>.delayed(const Duration(milliseconds: 550)));
   for (final brand in ['brand_a', 'brand_b']) {
     for (final mobile in [true, false]) {
-      for (final action in ['去续费', '前往续费 / 购买', '重置流量']) {
+      for (final action in ['续费', '前往续费 / 购买', '重置', '重置流量']) {
         testWidgets('$brand mobile=$mobile actual shell $action', (t) async {
+          final reset = action == '重置' || action == '重置流量';
+          final fromNodes = action == '重置流量';
           t.view.physicalSize = Size(mobile ? 390 : 1280, 1000);
           t.view.devicePixelRatio = 1.0;
           addTearDown(t.view.resetPhysicalSize);
@@ -117,8 +121,10 @@ void main() {
                     uuid: 'x',
                     planName: '标准套餐 · VIP',
                     totalBytes: 250 * 1024 * 1024 * 1024,
-                    usedBytes: 240 * 1024 * 1024 * 1024,
-                    expiredAt: DateTime.now().subtract(const Duration(days: 1)),
+                     usedBytes: (fromNodes ? 225 : 240) * 1024 * 1024 * 1024,
+                     expiredAt: DateTime.now().add(
+                        Duration(days: reset ? 2 : -1),
+                     ),
                     planId: 6,
                   ),
                 ),
@@ -147,9 +153,19 @@ void main() {
           );
           await t.pump();
           await t.pump(const Duration(milliseconds: 400));
-          expect(find.byType(XbTrafficNotice), findsOneWidget);
-          expect(find.textContaining('已用 96.0%'), findsOneWidget);
-          if (action == '前往续费 / 购买') {
+          expect(find.byType(XbHomeQuota), findsOneWidget);
+          expect(find.text(fromNodes ? '剩余 25.0 GB' : '剩余 10.0 GB'), findsOneWidget);
+          expect(find.text('重置'), reset ? findsOneWidget : findsNothing);
+          if (!reset) {
+            expect(find.descendant(of: find.byType(XbHomeQuota), matching: find.text('已过期')), findsOneWidget);
+          }
+          if (fromNodes) {
+            container.read(subscriptionSyncStatusProvider.notifier).publish(
+              XbSyncOutcome.trafficExhausted,
+              container.read(authStateProvider.notifier).sessionRevision,
+            );
+          }
+          if (action == '前往续费 / 购买' || fromNodes) {
             await t.tap(find.text('节点'));
             await t.pump();
             await t.pump(const Duration(milliseconds: 400));
@@ -157,7 +173,7 @@ void main() {
           await t.tap(find.text(action));
           await t.pump();
           await t.pump(const Duration(milliseconds: 400));
-          if (action != '重置流量') {
+          if (!reset) {
             expect(find.byType(ShopTab), findsOneWidget);
             final currentIndex = mobile
                 ? t.widget<XbBottomBar>(find.byType(XbBottomBar)).currentIndex
@@ -192,7 +208,7 @@ void main() {
              );
              expect(find.byType(PlanDetailPage), findsNothing);
              expect(find.byType(AlertDialog), findsNothing);
-             if (action == '去续费') {
+             if (action == '续费') {
                final year = find.byKey(
                  const ValueKey(('shop-period', 6, XbPlanPeriod.yearly)),
                );
@@ -223,7 +239,7 @@ void main() {
               6,
             );
           }
-           final wideNow = action == '去续费' ? mobile : !mobile;
+           final wideNow = action == '续费' ? mobile : !mobile;
            expect(
              find.byType(XbNavRail),
              wideNow ? findsOneWidget : findsNothing,

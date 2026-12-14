@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:fl_clash/xboard/shell/adapters/xb_nodes_adapter.dart';
+import 'package:fl_clash/providers/app.dart' show coreStatusProvider;
+import 'package:fl_clash/enum/enum.dart' show CoreStatus;
 import 'package:fl_clash/xboard/shell/tabs/nodes/xb_group_delay_action.dart';
 import 'package:fl_clash/xboard/widgets/xb_theme.dart';
 import 'package:fl_clash/xboard/widgets/xb_components.dart' show XbSpinner;
@@ -37,6 +39,33 @@ XbGroupSummary group(String name, int count) => XbGroupSummary(
 );
 
 void main() {
+  testWidgets('a disconnected batch does not consume the next session cooldown', (tester) async {
+    final adapter = TestAdapter();
+    final c = ProviderContainer(overrides: [xbNodesAdapterProvider.overrideWithValue(adapter)]);
+    addTearDown(c.dispose);
+    c.listen(coreStatusProvider, (_, _) {});
+    final status = c.read(coreStatusProvider.notifier);
+    status.value = CoreStatus.connected;
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: c,
+      child: MaterialApp(
+        theme: buildXbTheme(brandColor: Colors.red, brightness: Brightness.light),
+        home: Scaffold(body: XbGroupDelayAction(group: group('A', 1))),
+      ),
+    ));
+    for (var i = 1; i <= 2; i++) {
+      await tester.tap(find.text('测延迟'));
+      await tester.pump();
+      expect(adapter.calls, i);
+      status.value = CoreStatus.disconnected;
+      status.value = CoreStatus.connected;
+      adapter.pending['A']!.complete();
+      await tester.pump();
+      await tester.pump();
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('toolbar owns per-group progress, shared cooldown and late completion', (tester) async {
     final adapter = TestAdapter();
     final a = group('A', 3);
@@ -45,7 +74,10 @@ void main() {
     var visible = true;
     late StateSetter update;
     await tester.pumpWidget(ProviderScope(
-      overrides: [xbNodesAdapterProvider.overrideWithValue(adapter)],
+      overrides: [
+        xbNodesAdapterProvider.overrideWithValue(adapter),
+        coreStatusProvider.overrideWithBuild((_, _) => CoreStatus.connected),
+      ],
       child: MaterialApp(
         theme: buildXbTheme(brandColor: Colors.red, brightness: Brightness.light),
         home: Scaffold(body: StatefulBuilder(builder: (_, setState) {

@@ -26,6 +26,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../widgets/xb_motion.dart';
 import '../../../widgets/xb_feedback.dart';
 import '../../adapters/xb_connect_adapter.dart';
+import '../../widgets/xb_login_progress.dart';
 
 /// 连接拦截原因（首页连接球点击 gate）：未登录 / 无可用线路 / 线路准备中。
 enum XbConnectBlock {
@@ -46,6 +47,8 @@ class XbConnectOrb extends ConsumerStatefulWidget {
     this.size = 177,
     this.showLock = false,
     this.guest = false,
+    this.expired = false,
+    this.blockedWithoutNodes = false,
     this.onBlocked,
     this.statusBelow = false,
   });
@@ -56,8 +59,10 @@ class XbConnectOrb extends ConsumerStatefulWidget {
   /// 游客态：核心右下角显示锁徽章（原型 guest orb）。
   final bool showLock;
 
-  /// 游客态：未连接时文案显示「未登录 / 点击登录」（原型 guest orb）。
+  /// 游客态：登录操作在球下方，球内只说明状态。
   final bool guest;
+  final bool expired;
+  final bool blockedWithoutNodes;
 
   /// 连接拦截回调（HomeTab 注入）：返回拦截原因则**不连接**、走该回调（弹居中提示）；
   /// 返回 null 表示放行 → 正常 toggle。仅在「未连接 → 发起连接」方向拦截（断开不拦）。
@@ -139,14 +144,22 @@ class _XbConnectOrbState extends ConsumerState<XbConnectOrb>
     }
     _prevState = state;
 
-    final enabled = state != XbConnState.booting;
+    final progress = !widget.guest && state == XbConnState.disconnected
+        ? XbLoginProgress.of(context) : null;
+    final waiting = progress == null ? null : progress.busy ? '等待线路就绪'
+        : progress.retry != null ? '请先重试获取线路' : progress.title;
+    final enabled = state != XbConnState.booting && waiting == null;
+    final hint = waiting ?? (state != XbConnState.disconnected
+        ? null
+        : widget.expired ? '续费后可连接'
+        : widget.blockedWithoutNodes ? '暂无可用线路' : null);
     final connecting = state == XbConnState.connecting;
     final pressScale = (_pressed && !reduced) ? 0.96 : 1.0;
 
     final Widget orb = Semantics(
       button: true,
       enabled: enabled,
-      label: _semanticLabel(state),
+      label: hint ?? _semanticLabel(state),
       child: GestureDetector(
         onTap: enabled ? () => _handleTap(ref) : null,
         onTapDown: enabled ? (_) => _set(true) : null,
@@ -165,7 +178,7 @@ class _XbConnectOrbState extends ConsumerState<XbConnectOrb>
               children: [
                 if (mobileOrb)
                   Positioned(
-                    // The 255px aura begins 24px above the 177px orb.
+                    // The 255 dp aura begins 24 dp above the 177 dp orb.
                     top: -size * 24 / 177,
                     width: size * 255 / 177,
                     height: size * 255 / 177,
@@ -191,6 +204,7 @@ class _XbConnectOrbState extends ConsumerState<XbConnectOrb>
                     state: state,
                     scheme: scheme,
                     guest: widget.guest,
+                    waiting: hint,
                     // 桌面 hero：核心只放图标，大字在球下方。
                     showText: !widget.statusBelow,
                   ),
@@ -254,7 +268,7 @@ class _XbConnectOrbState extends ConsumerState<XbConnectOrb>
         ),
         const SizedBox(height: 6),
         Text(
-          guestIdle ? '登录后开启加密保护' : _orbSubText(state),
+          guestIdle ? '登录后开启加密保护' : hint ?? _orbSubText(state),
           style: TextStyle(fontSize: 13.5, color: scheme.onSurfaceVariant),
         ),
       ],
@@ -272,7 +286,7 @@ class _XbConnectOrbState extends ConsumerState<XbConnectOrb>
     final initiatingConnect = adapter.nextStartTarget(ref);
     if (initiatingConnect && widget.onBlocked != null) {
       final block = widget.onBlocked!();
-      if (block != null) return; // 被拦截（回调内已弹提示），不连接。
+      if (block != null) return; // 提示由首页负责，不能重复启动。
     }
     // 记录连接意图：发起连接 → true（让 connecting 态认作真实连接中）；断开 → false。
     _connectIntent = initiatingConnect;
@@ -621,7 +635,7 @@ class _MobileRingPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
     final full = state == XbConnState.connected;
-    // Full rings reserve 14px for the static glow on each side.
+    // Full rings reserve 14 dp for the static glow on each side.
     final scale = size.shortestSide / (full ? 205 : 177);
     final radius = 88.5 * scale;
     final connecting = state == XbConnState.connecting;
@@ -645,7 +659,7 @@ class _MobileRingPainter extends CustomPainter {
     paint
       ..maskFilter = null
       ..shader = gradient.createShader(rect);
-    // Inner 2px radial mask ramps from clear at 83 to opaque at 85.
+    // Inner 2 dp radial mask ramps from clear at 83 to opaque at 85.
     for (var i = 0; i < 3; i++) {
       final width = (i == 2 ? 3.5 : 1.0) * scale;
       paint
@@ -717,6 +731,7 @@ class _OrbCore extends StatelessWidget {
     required this.size,
     required this.state,
     required this.scheme,
+    this.waiting,
     this.guest = false,
     this.showText = true,
   });
@@ -725,6 +740,7 @@ class _OrbCore extends StatelessWidget {
   final XbConnState state;
   final ColorScheme scheme;
   final bool guest;
+  final String? waiting;
 
   /// 是否在核心圆内渲染状态文字（移动端 true）；桌面 hero 大字在球下方 → 传 false，核心只放图标。
   final bool showText;
@@ -734,8 +750,13 @@ class _OrbCore extends StatelessWidget {
     final connected = state == XbConnState.connected;
     final active = connected || state == XbConnState.connecting;
     final iconColor = active ? scheme.primary : scheme.onSurfaceVariant;
-    // 游客 + 未连接：文案「未登录 / 点击登录」（原型 guest orb）。
+    // 游客点连接仍由现有连接拦截处理。
     final guestIdle = guest && state == XbConnState.disconnected;
+    final largeText = MediaQuery.textScalerOf(context).scale(14) > 18;
+    final hint = Text(
+      guestIdle ? '登录后同步线路' : waiting ?? _orbSubText(state),
+      style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+    );
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
@@ -765,9 +786,9 @@ class _OrbCore extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(_orbIcon(state), size: size * 0.316, color: iconColor),
+          Icon(_orbIcon(state), size: size * (largeText && showText ? .22 : .316), color: iconColor),
           if (showText) ...[
-            const SizedBox(height: 10),
+            SizedBox(height: largeText ? 4 : 10),
             Text(
               guestIdle ? '未登录' : _orbStatusText(state),
               style: TextStyle(
@@ -778,10 +799,13 @@ class _OrbCore extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 4),
-            Text(
-              guestIdle ? '点击登录' : _orbSubText(state),
-              style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
-            ),
+            if (largeText)
+              Flexible(child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: FittedBox(fit: BoxFit.scaleDown, child: hint),
+              ))
+            else
+              hint,
           ],
         ],
       ),

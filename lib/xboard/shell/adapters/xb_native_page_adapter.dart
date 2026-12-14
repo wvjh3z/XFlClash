@@ -83,7 +83,7 @@ class XbNativePageAdapter {
   /// 语言选择（FlClash appSettingProvider.locale）。formA 风格底部选择器。
   /// 仅本适配器触碰 FlClash 设置 provider（适配层铁律）。
   Future<void> pickLocale(BuildContext context, WidgetRef ref) async {
-    final supported = AppLocalizations.supportedLocales;
+    const supported = AppLocalizations.supportedLocales;
     final options = <Locale?>[null, ...supported];
     final current = ref.read(appSettingProvider).locale;
     String labelOf(Locale? l) => l == null

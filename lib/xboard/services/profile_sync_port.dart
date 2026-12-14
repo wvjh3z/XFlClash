@@ -13,6 +13,12 @@ class ProfileSyncCancelled implements Exception {
   const ProfileSyncCancelled();
 }
 
+/// Core disconnected before validation or activation. Keep any committed
+/// row and retry with the reserved ID only after the same session is ready.
+class ProfileValidationDeferred implements Exception {
+  const ProfileValidationDeferred();
+}
+
 /// Validation could not finish because the core was temporarily unavailable.
 /// The service may retry a bounded number of times while the session is current.
 class ProfileValidationUnavailable implements Exception {

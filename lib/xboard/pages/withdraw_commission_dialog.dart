@@ -51,7 +51,7 @@ class _WithdrawCommissionDialogState
   bool _methodsChecking = false;
   List<String> _methods = const [];
   String? _method;
-  bool _confirmed = false;
+  int? _confirmedCents;
   bool _submitting = false;
   bool _unconfirmed = false;
 
@@ -71,6 +71,8 @@ class _WithdrawCommissionDialogState
       (_paidRecords ?? -1) >= withdrawMinimumPaidRecords;
   bool get _hasDetails =>
       _methods.contains(_method) && _account.text.trim().isNotEmpty;
+  bool get _confirmed =>
+      _confirmedCents != null && _confirmedCents == _balanceCents;
   bool get _canSubmit =>
       _form &&
       _eligible &&
@@ -190,7 +192,7 @@ class _WithdrawCommissionDialogState
       _methodsError = null;
       _methods = const [];
       _method = null;
-      _confirmed = false;
+      _confirmedCents = null;
     });
     bool active() => _current && _form && generation == _generation;
     List<String> methods = const [];
@@ -243,10 +245,30 @@ class _WithdrawCommissionDialogState
     final cents = _balanceCents!;
     final method = _method!;
     final account = _account.text.trim();
-    setState(() => _submitting = true);
+    setState(() {
+      _balanceChecking = true;
+      _recordsChecking = true;
+    });
+    bool active() => _current && _form;
     try {
       await session.readersDone;
-      if (!_current) return;
+      if (!active()) return;
+      // Keep the same session lock from the fresh reads through the write.
+      // Until the write starts the user can still safely close the dialog.
+      await Future.wait([_checkBalance(active), _checkRecords(active)]);
+      if (!active()) return;
+      if (!_eligible) {
+        setState(() {
+          _form = false;
+          _confirmedCents = null;
+        });
+        return;
+      }
+      if (!_canSubmit || _balanceCents != cents ||
+          _method != method || _account.text.trim() != account) {
+        return;
+      }
+      setState(() => _submitting = true);
       final result = await _withValidity(
         () => _current && _submitting,
         () => widget.owner.withdrawCommission(method: method, account: account),
@@ -269,11 +291,13 @@ class _WithdrawCommissionDialogState
           xbToastSafe(resolveErrorText(error, fallback: '提现失败，请重试'));
       }
     } catch (_) {
+      if (!_submitting) rethrow;
       session.markUnknown('提现申请', cents);
       if (_current) _showUnconfirmed();
     } finally {
       session.release();
       if (_current) setState(() => _submitting = false);
+      _drainRecovery();
     }
   }
 
@@ -341,7 +365,7 @@ class _WithdrawCommissionDialogState
               onCancel: _submitting ? null : _close,
               confirmLabel: !_form ? '提交提现申请' : '提交申请',
               busyLabel: _submitting ? '正在提交提现申请…'
-                  : !_form && _checking ? '核对中'
+                  : _checking ? '核对中'
                   : _form && _methodsChecking ? '正在读取收款方式…' : null,
               onConfirm: !_form ? (_eligible ? _continue : null) : (_canSubmit ? _submit : null),
             )
@@ -365,7 +389,7 @@ class _WithdrawCommissionDialogState
           style: TextStyle(fontSize: 13, color: muted))),
         SizedBox(height: 8 + 4 * space),
         _amountRow(context, '可用佣金', balance, prominent: true),
-        SizedBox(height: 4 + 8 * space),
+        Divider(height: 1, thickness: 1, color: XbTokens.of(context).line),
         _condition(
           context,
           space: space,
@@ -459,11 +483,11 @@ class _WithdrawCommissionDialogState
     final t = XbTokens.of(context);
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 12),
-      decoration: BoxDecoration(
+      padding: EdgeInsets.symmetric(horizontal: prominent ? 0 : 11, vertical: 12),
+      decoration: prominent ? null : BoxDecoration(
         color: t.sfc,
         borderRadius: BorderRadius.circular(XbTokens.rMd),
-        border: prominent ? null : Border.all(color: t.line, width: 1.5),
+        border: Border.all(color: t.line, width: 1.5),
       ),
       child: Table(
         defaultVerticalAlignment: TableCellVerticalAlignment.middle,
@@ -495,7 +519,7 @@ class _WithdrawCommissionDialogState
   }
 
   Widget _applicationForm(BuildContext context, double space) {
-    final editing = !_submitting && !_unconfirmed;
+    final editing = !_checking && !_submitting && !_unconfirmed;
     final t = XbTokens.of(context);
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -508,6 +532,8 @@ class _WithdrawCommissionDialogState
         ),
         SizedBox(height: 8 + 4 * space),
         _amountRow(context, '整笔提现额', _balanceCents),
+        if (!_checking && _confirmedCents != null && !_confirmed)
+          const Text('提现金额已变化，请核对新金额后重新确认。'),
         SizedBox(height: 8 + 4 * space),
         if (!_methodsChecking && _methods.isEmpty) ...[
           Text(xbIsRecoverableReadError(_methodsError)
@@ -526,7 +552,7 @@ class _WithdrawCommissionDialogState
                 onChanged: editing
                     ? (method) => setState(() {
                         _method = method;
-                        _confirmed = false;
+                        _confirmedCents = null;
                       })
                     : null,
                 items: [
@@ -541,7 +567,6 @@ class _WithdrawCommissionDialogState
             controller: _account,
             enabled: editing,
             autocorrect: false,
-            enableSuggestions: false,
             style: TextStyle(color: t.on, fontSize: 14),
             decoration: InputDecoration(
               isDense: true, filled: false,
@@ -551,7 +576,7 @@ class _WithdrawCommissionDialogState
               border: InputBorder.none, enabledBorder: InputBorder.none,
               disabledBorder: InputBorder.none, focusedBorder: InputBorder.none,
             ),
-            onChanged: (_) => setState(() => _confirmed = false),
+            onChanged: (_) => setState(() => _confirmedCents = null),
           )),
           if (_method == '支付宝')
             const Text('支付宝提现请联系在线客服提供收款码。'),
@@ -561,7 +586,9 @@ class _WithdrawCommissionDialogState
             title: const Text('确认收款方式和账户真实、准确'),
             value: _confirmed,
             onChanged: editing && _hasDetails
-                ? (value) => setState(() => _confirmed = value ?? false)
+                ? (value) => setState(() {
+                    _confirmedCents = value == true ? _balanceCents : null;
+                  })
                 : null,
           ),
         ],

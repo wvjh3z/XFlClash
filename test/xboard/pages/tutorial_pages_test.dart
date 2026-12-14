@@ -103,11 +103,11 @@ Future<void> _pullList(WidgetTester tester) async {
   await _finish(tester);
 }
 
-const _emptyDescription = '教程正在准备中，请稍后再来看看。';
+const _emptyDescription = '目前没有可查看的客户端教程。\n稍后可以刷新此页。';
 const _failureTitle = '教程加载失败';
 const _failureDescription = '暂时无法加载，请稍后重试。';
-const _timeoutTitle = '加载超时';
-const _timeoutDescription = '等待时间较长，请重试。';
+const _timeoutTitle = '教程目录加载超时';
+const _timeoutDescription = '等待了 20 秒，仍未收到教程目录。\n请检查网络后重试。';
 
 void _expectListState(String title, String description, String action) {
   expect(find.text(title, findRichText: true), findsOneWidget);
@@ -131,11 +131,11 @@ XbResult<List<XbTutorial>> _listResponse(_ListState state) => switch (state) {
 void _expectInitialListState(_ListState state) {
   switch (state) {
     case _ListState.empty:
-      _expectListState('暂无使用教程', _emptyDescription, '刷新');
+      _expectListState('暂无使用教程', _emptyDescription, '刷新目录');
     case _ListState.failure:
       _expectListState(_failureTitle, _failureDescription, '重试');
     case _ListState.timeout:
-      _expectListState(_timeoutTitle, _timeoutDescription, '重试');
+      _expectListState(_timeoutTitle, _timeoutDescription, '重新加载');
     case _ListState.normal:
       expect(find.text('刷新前的目录'), findsOneWidget);
   }
@@ -454,7 +454,7 @@ void main() {
 
     expect(find.text('暂无使用教程', findRichText: true), findsOneWidget);
     expect(find.text(_emptyDescription, findRichText: true), findsOneWidget);
-    expect(find.text('刷新'), findsOneWidget);
+    expect(find.text('刷新目录'), findsOneWidget);
     expect(find.text('其他分类的教程'), findsNothing);
     verify(knowledgeList.getKnowledgeList).called(1);
     verifyNever(knowledge.getKnowledgeList);
@@ -715,17 +715,16 @@ void main() {
           : refreshing.future;
     });
     await _pumpList(tester, service);
-    _expectListState('暂无使用教程', _emptyDescription, '刷新');
+    _expectListState('暂无使用教程', _emptyDescription, '刷新目录');
 
     // 两次点按之间不 pump，验证旧按钮尚未重建的事件窗口也不能重复请求。
-    await tester.tap(find.text('刷新'));
-    await tester.tap(find.text('刷新'));
+    await tester.tap(find.text('刷新目录'));
+    await tester.tap(find.text('刷新目录'));
     await _finish(tester);
     expect(calls, 2);
-    expect(find.text('刷新'), findsNothing);
-    final busy = find.widgetWithText(FilledButton, '正在刷新…');
-    expect(tester.widget<FilledButton>(busy).onPressed, isNull);
-    expect(tester.widget<Text>(find.text('正在刷新…')).style?.color, Colors.white);
+    expect(find.text('刷新目录'), findsNothing);
+    final busy = find.widgetWithText(OutlinedButton, '正在刷新…');
+    expect(tester.widget<OutlinedButton>(busy).onPressed, isNull);
     await _pullList(tester);
     expect(calls, 2);
 
@@ -757,7 +756,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 201));
     await _finish(tester);
 
-    _expectListState(_timeoutTitle, _timeoutDescription, '重试');
+    _expectListState(_timeoutTitle, _timeoutDescription, '重新加载');
     expect(container.read(tutorialsProvider).error, isA<XbNetwork>());
     final error = container.read(tutorialsProvider).error! as XbNetwork;
     expect(error.kind, XbNetworkKind.timeout);
@@ -765,7 +764,7 @@ void main() {
     expect(calls, 1);
     pending.complete(XbResult.success([_tutorial(title: '截止后晚到的目录')]));
     await _finish(tester);
-    _expectListState(_timeoutTitle, _timeoutDescription, '重试');
+    _expectListState(_timeoutTitle, _timeoutDescription, '重新加载');
     expect(find.text('截止后晚到的目录'), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -788,10 +787,10 @@ void main() {
       );
       await tester.pump(const Duration(seconds: 2));
       await _finish(tester);
-      _expectListState(_timeoutTitle, _timeoutDescription, '重试');
+      _expectListState(_timeoutTitle, '等待了 2 秒，仍未收到教程目录。\n请检查网络后重试。', '重新加载');
       expect(calls, 1);
 
-      await tester.tap(find.text('重试'));
+      await tester.tap(find.text('重新加载'));
       await _finish(tester);
       expect(calls, 2);
       expect(find.text('重试取得的新目录'), findsOneWidget);
@@ -887,7 +886,7 @@ void main() {
     for (final width in [320.0, 1280.0]) {
       for (final brightness in Brightness.values) {
         testWidgets(
-          '${state.name}状态在${width.toInt()}px/${brightness.name}可见且无溢出',
+          '${state.name}状态在${width.toInt()} dp/${brightness.name}可见且无溢出',
           (tester) async {
             tester.view.devicePixelRatio = 1;
             tester.view.physicalSize = Size(width, 800);
@@ -900,7 +899,11 @@ void main() {
             await _pumpList(tester, service, brightness: brightness);
             _expectInitialListState(state);
 
-            final action = find.text(state == _ListState.empty ? '刷新' : '重试');
+            final action = find.text(switch (state) {
+              _ListState.empty => '刷新目录',
+              _ListState.timeout => '重新加载',
+              _ => '重试',
+            });
             expect(action.hitTestable(), findsOneWidget);
             expect(tester.takeException(), isNull);
           },

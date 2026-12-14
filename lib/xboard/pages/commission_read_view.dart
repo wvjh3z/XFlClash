@@ -10,13 +10,14 @@ import '../widgets/xb_network_read_recovery.dart';
 class CommissionReadView<T extends Object> extends ConsumerStatefulWidget {
   const CommissionReadView({
     super.key, required this.data, required this.reload, required this.content,
-    required this.errorText, required this.skeleton, this.onPull,
+    required this.errorText, required this.skeleton, this.onPull, this.loadingWidget,
   });
   final AsyncValue<T> data;
   final Future<void> Function() reload;
   final Widget Function(BuildContext, T) content;
   final String errorText;
   final XbSkeletonKind skeleton;
+  final Widget? loadingWidget;
   final VoidCallback? onPull;
 
   @override
@@ -83,6 +84,7 @@ class _CommissionReadState<T extends Object> extends ConsumerState<CommissionRea
           ? XbAsyncView(
               loading: data.isLoading, error: data.error,
               errorFallback: widget.errorText, skeleton: widget.skeleton,
+              loadingWidget: widget.loadingWidget,
               onRetry: _refresh,
               builder: (_) => const SizedBox.shrink(),
             )

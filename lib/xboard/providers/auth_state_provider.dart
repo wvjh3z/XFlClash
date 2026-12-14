@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart' show Notifier, NotifierProvider;
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart'
     as sdk
     show XBoardSDK, AuthSessionChange, AuthSessionChangeReason, AuthState;
@@ -22,6 +23,18 @@ part '../generated/providers/auth_state_provider.g.dart';
 
 enum AuthState { unauthenticated, authenticating, authenticated }
 
+/// Only an explicit logout can leave a warning on the resulting guest page.
+final logoutCleanupWarningProvider =
+    NotifierProvider<LogoutCleanupWarning, bool>(LogoutCleanupWarning.new);
+
+class LogoutCleanupWarning extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void report() => state = true;
+  void dismiss() => state = false;
+}
+
 @Riverpod(keepAlive: true)
 class AuthStateNotifier extends _$AuthStateNotifier {
   sdk.XBoardSDK? _sdk;
@@ -34,6 +47,8 @@ class AuthStateNotifier extends _$AuthStateNotifier {
 
   /// 客户端业务世代；建立/结束会话都会变化，不等同于 SDK revision。
   int get sessionRevision => _revision;
+  int? get interactiveSessionRevision => _interactiveSessionRevision;
+  int? _interactiveSessionRevision;
   String? get displayCacheOwner => _displayCacheOwner;
   String? _displayCacheOwner;
 
@@ -43,7 +58,11 @@ class AuthStateNotifier extends _$AuthStateNotifier {
     return AuthState.unauthenticated;
   }
 
-  void _set(AuthState next) {
+  void _set(AuthState next, {bool interactive = false}) {
+    // Publish the origin before listeners run. A direct switch passes through
+    // guest cleanup, while a failed attempt can return to the same account.
+    _interactiveSessionRevision = interactive ? _revision : null;
+    if (next != AuthState.unauthenticated) ref.invalidate(logoutCleanupWarningProvider);
     state = next;
     SentryBootstrap.tagAuthState(next.name);
   }
@@ -167,7 +186,7 @@ class AuthStateNotifier extends _$AuthStateNotifier {
         ref.invalidate(subscriptionServiceProvider);
         ref.invalidate(xboardServiceProvider);
       }
-      _set(AuthState.authenticated);
+      _set(AuthState.authenticated, interactive: attempt != null);
       return true;
     } catch (e, s) {
       SentryBootstrap.captureException(
@@ -185,11 +204,12 @@ class AuthStateNotifier extends _$AuthStateNotifier {
     _set(AuthState.unauthenticated);
   }
 
-  Future<void> logout() => _endSession(expired: false);
+  Future<void> logout() => _endSession(expired: false, manual: true);
 
   Future<void> _endSession({
     required bool expired,
     bool tokenAlreadyCleared = false,
+    bool manual = false,
   }) {
     final ending = _ending;
     if (ending != null) return ending;
@@ -217,13 +237,16 @@ class AuthStateNotifier extends _$AuthStateNotifier {
     _ownerHash = null;
     _displayCacheOwner = null;
     _sdkRevision = null;
+    final guestRevision = _revision;
     _set(AuthState.unauthenticated);
 
     // 调用立即锁住旧订阅实例，再 invalidate；不能先 await Token 或慢下载。
+    Future<bool>? diskCleanup;
     final profiles = _cleanup('auth cleanup profiles', () async {
       final subscriptions = ref.read(subscriptionServiceProvider);
       if (owner != null) {
         await subscriptions.clearForSessionOwner(owner);
+        if (manual) diskCleanup = subscriptions.deferredSessionCleanup;
       } else {
         await subscriptions.clearForCurrentUser(); // 无 SDK 的旧调用/测试兼容。
       }
@@ -249,13 +272,16 @@ class AuthStateNotifier extends _$AuthStateNotifier {
     SubscriptionTriggers.resetResumeThrottle();
     if (expired) ref.read(authExpiryNoticeProvider.notifier).notifyExpired();
     late final Future<void> future;
-    future = Future.wait<void>([profiles, credentials]).then<void>((_) {
+    future = Future.wait<bool>([profiles, credentials]).then<void>((results) {
       // Await owned Profile deactivation and immediate cleanup before releasing Ref.
       // In-flight disk cleanup stays ordered in the database-owned queue;
       // the next same-owner persistence waits there after authentication.
       if (ref.mounted) {
         ref.invalidate(subscriptionServiceProvider);
         ref.invalidate(xboardServiceProvider);
+        if (manual) {
+          unawaited(_reportCleanupFailure(guestRevision, !results.contains(false), diskCleanup));
+        }
       }
     }).whenComplete(() {
       if (identical(_ending, future)) _ending = null;
@@ -265,15 +291,27 @@ class AuthStateNotifier extends _$AuthStateNotifier {
     return future;
   }
 
-  static Future<void> _cleanup(
+  Future<void> _reportCleanupFailure(
+    int guestRevision,
+    bool immediateSuccess,
+    Future<bool>? diskCleanup,
+  ) async {
+    if (immediateSuccess && (diskCleanup == null || await diskCleanup)) return;
+    if (!ref.mounted || _revision != guestRevision || state != AuthState.unauthenticated) return;
+    ref.read(logoutCleanupWarningProvider.notifier).report();
+  }
+
+  static Future<bool> _cleanup(
     String where,
     Future<void> Function() action,
   ) async {
     try {
       await action();
+      return true;
     } catch (e, s) {
       // 身份已结束，仍记录未清理资源；不把失败当成成功或恢复旧登录态。
       SentryBootstrap.captureException(e, stackTrace: s, where: where);
+      return false;
     }
   }
 

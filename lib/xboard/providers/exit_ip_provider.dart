@@ -11,13 +11,14 @@ import 'network_recovery_provider.dart';
 /// Passive projection: reading this does not instantiate the seven-source probe.
 final supportExitIpProvider = Provider<ValueNotifier<String?>>((ref) {
   final signal = ValueNotifier<String?>(null);
-  ref.onDispose(signal.dispose);
+  ref.onDispose(() => signal.dispose());
   return signal;
 });
 
 class XbExitIpState {
-  const XbExitIpState({this.loading = false, this.result, this.failed = false});
+  const XbExitIpState({this.loading = false, this.result, this.failed = false, this.networkChanged = false});
   final bool loading;
+  final bool networkChanged;
   final bool failed;
   final XbExitIpResult? result;
 }
@@ -95,7 +96,7 @@ class XbExitIpNotifier extends Notifier<XbExitIpState> {
       } else {
         // Opening native chat may hide Flutter; visibility alone is not a route change.
         _cancel();
-        state = XbExitIpState(result: state.result, failed: state.failed);
+        state = XbExitIpState(result: state.result, failed: state.failed, networkChanged: state.networkChanged);
       }
     });
     final initial = _generation;
@@ -103,7 +104,7 @@ class XbExitIpNotifier extends Notifier<XbExitIpState> {
       if (!ref.mounted) return;
       tracker.attach();
       attached = true;
-      if (_generation == initial) refresh();
+      if (_generation == initial) refresh(preserveResult: true);
     });
     return const XbExitIpState(loading: true);
   }
@@ -121,15 +122,17 @@ class XbExitIpNotifier extends Notifier<XbExitIpState> {
     _needsRefresh = true;
     ref.read(supportExitIpProvider).value = null;
     final previousResult = preserveResult ? state.result : null;
+    // Keep an invalidation across debounce, backgrounding and route sync.
+    final changed = preserveResult ? state.networkChanged : !immediate;
     // Route changes remain pending while hidden. Visibility alone does not
     // invalidate a successful result; cancelled/failed rounds still need work.
     _cancel();
     final generation = _generation;
     if (!ref.read(appVisibleProvider)) {
-      state = XbExitIpState(result: previousResult);
+      state = XbExitIpState(result: previousResult, networkChanged: changed);
       return;
     }
-    state = XbExitIpState(loading: true, result: previousResult);
+    state = XbExitIpState(loading: true, result: previousResult, networkChanged: changed);
     if (immediate) {
       unawaited(_run(generation));
     } else {

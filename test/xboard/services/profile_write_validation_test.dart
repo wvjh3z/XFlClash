@@ -9,6 +9,7 @@ import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/core/method.dart';
 import 'package:fl_clash/database/database.dart';
+import 'package:fl_clash/enum/enum.dart' show CoreStatus;
 import 'package:fl_clash/models/profile.dart';
 import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/providers/config.dart';
@@ -35,6 +36,7 @@ void main() {
     for (final scenario in [
       'unavailable',
       'disconnected',
+      'disconnect_during_staging',
       'transport_error',
       'timeout',
       'other_error',
@@ -114,7 +116,14 @@ void main() {
           (ref) => RiverpodProfileSyncPort(
             ref,
             profileDatabase: db,
-            profilePath: (id) async => '${dir.path}/$id.yaml',
+            validationCoreReady: () =>
+                ref.read(coreStatusProvider) == CoreStatus.connected,
+            profilePath: (id) async {
+              if (scenario == 'disconnect_during_staging') {
+                ref.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+              }
+              return '${dir.path}/$id.yaml';
+            },
           ),
         );
         final container = ProviderContainer(
@@ -129,6 +138,8 @@ void main() {
         );
         container.listen(profilesProvider, (_, _) {});
         container.listen(currentProfileIdProvider, (_, _) {});
+        container.listen(coreStatusProvider, (_, _) {});
+        container.read(coreStatusProvider.notifier).value = CoreStatus.connected;
         try {
           await db.profiles.put(
             Profile.normal(label: 'old').copyWith(id: 42).toCompanion(),
@@ -148,7 +159,13 @@ void main() {
                 label: brand,
                 isSessionCurrent: () => current,
               );
-          if (scenario == 'cancel') {
+          if (scenario == 'disconnect_during_staging') {
+            await expectLater(flight, throwsA(isA<ProfileValidationDeferred>()));
+            expect(container.read(coreStatusProvider), CoreStatus.disconnected);
+            verifyNever(() => core.validateConfig(any()));
+            expect(await target.readAsString(), 'old-config');
+            expect((await db.profilesDao.query().get()).single.label, 'old');
+          } else if (scenario == 'cancel') {
             final observed = expectLater(
               flight,
               throwsA(isA<ProfileSyncCancelled>()),

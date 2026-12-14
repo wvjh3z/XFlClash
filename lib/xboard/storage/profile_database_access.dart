@@ -6,13 +6,13 @@ import 'package:drift/isolate.dart' show DriftRemoteException;
 
 // Runs on Drift's worker isolate, including before schema creation/migration.
 // No WAL change: the existing backup implementation copies only the main file.
-const profileDatabaseBusyTimeoutMs = 1000;
+const _profileDatabaseBusyTimeoutMs = 1000;
 
 QueryExecutor openProfileDatabase(File file) =>
     NativeDatabase.createInBackground(
       file,
       setup: (db) =>
-          db.execute('PRAGMA busy_timeout = $profileDatabaseBusyTimeoutMs'),
+          db.execute('PRAGMA busy_timeout = $_profileDatabaseBusyTimeoutMs'),
     );
 
 /// The production background connection wraps native errors (schema opening

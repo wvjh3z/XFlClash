@@ -25,7 +25,7 @@ import '../widgets/xb_network_read_recovery.dart';
 import '../widgets/xb_feedback.dart' show xbBrandColor;
 import '../widgets/xb_theme.dart' show xbPush, XbTokens;
 import '../widgets/xb_ui_kit.dart'
-    show XbBrandScaffold, XbGradientAction, XbIconBadge;
+    show XbBrandScaffold, XbGradientAction, XbIconBadge, XbSecondaryAction;
 import 'tutorial_detail_page.dart';
 
 class TutorialListPage extends ConsumerWidget {
@@ -92,7 +92,10 @@ class _TutorialListBodyState extends ConsumerState<_TutorialListBody> {
     final saved = _last;
     final buttonSource = _buttonSource;
     if (async.isLoading && buttonSource == null && (saved == null || saved.isEmpty)) {
-      return const XbSkeletonView(kind: XbSkeletonKind.list);
+      return const Column(children: [
+        XbLoadingLabel('正在加载教程目录'),
+        Expanded(child: XbSkeletonView(kind: XbSkeletonKind.list)),
+      ]);
     }
     return RefreshIndicator(
       onRefresh: () => _reload(ref),
@@ -137,11 +140,14 @@ class _TutorialListBodyState extends ConsumerState<_TutorialListBody> {
     }
     final timedOut = error is XbNetwork && error.kind == XbNetworkKind.timeout;
     return _TutorialListStatus(
-      icon: Icons.cloud_off_outlined,
+      icon: timedOut ? Icons.schedule : Icons.cloud_off_outlined,
       failed: true,
-      title: timedOut ? '加载超时' : '教程加载失败',
-      description: timedOut ? '等待时间较长，请重试。' : '暂时无法加载，请稍后重试。',
-      actionLabel: '重试',
+      title: timedOut ? '教程目录加载超时' : '教程加载失败',
+      description: timedOut
+          ? '等待了 ${ref.read(tutorialListTimeoutProvider).inSeconds} 秒，仍未收到教程目录。\n请检查网络后重试。'
+          : '暂时无法加载，请稍后重试。',
+      actionLabel: timedOut ? '重新加载' : '重试',
+      primary: timedOut,
       busyLabel: busy ? '正在重新加载…' : null,
       onAction: onRetry,
     );
@@ -160,8 +166,8 @@ class _TutorialListBodyState extends ConsumerState<_TutorialListBody> {
       return _TutorialListStatus(
         icon: Icons.menu_book_outlined,
         title: '暂无使用教程',
-        description: '教程正在准备中，请稍后再来看看。',
-        actionLabel: '刷新',
+        description: '目前没有可查看的客户端教程。\n稍后可以刷新此页。',
+        actionLabel: '刷新目录',
         busyLabel: busy ? '正在刷新…' : null,
         onAction: onRefresh,
       );
@@ -216,6 +222,7 @@ class _TutorialListStatus extends StatelessWidget {
     this.busyLabel,
     this.onAction,
     this.failed = false,
+    this.primary = false,
   });
 
   final IconData icon;
@@ -225,6 +232,7 @@ class _TutorialListStatus extends StatelessWidget {
   final String? busyLabel;
   final VoidCallback? onAction;
   final bool failed;
+  final bool primary;
 
   @override
   Widget build(BuildContext context) {
@@ -275,7 +283,15 @@ class _TutorialListStatus extends StatelessWidget {
                       const SizedBox(height: 28),
                       SizedBox(
                         width: 144,
-                        child: XbGradientAction(
+                        child: !primary ? XbSecondaryAction(
+                          onPressed: onAction,
+                          busyLabel: busyLabel,
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            const Icon(Icons.refresh, size: 19),
+                            const SizedBox(width: 7),
+                            Flexible(child: Text(actionLabel!)),
+                          ]),
+                        ) : XbGradientAction(
                           onPressed: onAction,
                           busyLabel: busyLabel,
                           padding: const EdgeInsets.symmetric(horizontal: 8),

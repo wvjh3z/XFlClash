@@ -196,11 +196,10 @@ class _ArticleSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      label: '正在加载教程正文',
-      child: ListView(
+    return ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
         children: const [
+          XbLoadingLabel('正在加载教程正文'),
           XbSkeletonBar(widthFactor: 0.68, height: 22),
           SizedBox(height: 12),
           XbSkeletonBar(widthFactor: 0.42, height: 12),
@@ -219,7 +218,6 @@ class _ArticleSkeleton extends StatelessWidget {
           SizedBox(height: 10),
           XbSkeletonBar(widthFactor: 0.60),
         ],
-      ),
     );
   }
 }

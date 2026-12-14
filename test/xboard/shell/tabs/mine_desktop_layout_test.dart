@@ -1,7 +1,6 @@
 /// C-分支桌面「我的」双栏布局几何测试。
 ///
-/// 宽窗口（1280×800）下断言 MineTab 走双栏：左栏 = 账户组（含信息卡），右栏 = 应用组；
-/// 「账户」标签在「应用」标签左侧，账户项（我的订单）在应用项（设置）左侧。
+/// 宽窗口下左栏放账号、订单与退出，右栏放帮助与应用。
 library;
 
 import 'package:material_ui/material_ui.dart';
@@ -49,18 +48,20 @@ Future<void> pumpDesktopMine(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('桌面：左账户组（含信息卡）+ 右应用组，左右分栏', (tester) async {
+  testWidgets('桌面：左栏订单与退出，右栏帮助与应用', (tester) async {
     await pumpDesktopMine(tester);
 
     // 账户信息卡在左栏（套餐名可见）。
     expect(find.text('专业版', findRichText: true), findsOneWidget);
-    // 账户组 / 应用组标签都在。
-    expect(find.text('账户'), findsOneWidget);
-    expect(find.text('应用'), findsOneWidget);
-
-    final acc = tester.getCenter(find.text('账户'));
+    final acc = tester.getCenter(find.text('订单与返佣'));
+    final support = tester.getCenter(find.text('帮助与支持'));
     final app = tester.getCenter(find.text('应用'));
-    expect(acc.dx, lessThan(app.dx), reason: '账户组应在左栏、应用组在右栏');
+    final logout = tester.getCenter(find.text('退出登录'));
+    expect(acc.dx, lessThan(support.dx));
+    expect(logout.dx, lessThan(support.dx));
+    expect(logout.dy, greaterThan(tester.getCenter(find.text('邀请返佣')).dy));
+    expect(tester.getCenter(find.text('使用教程')).dx, greaterThan(acc.dx));
+    expect(support.dy, lessThan(app.dy));
 
     // 账户项「我的订单」在左，应用项「关于」在右（设置已移到独立「设置」Tab，我的页不再有）。
     final order = tester.getCenter(find.text('我的订单'));

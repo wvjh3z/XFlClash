@@ -16,7 +16,7 @@ import '../widgets/xb_ui_kit.dart' show XbBrandScaffold;
 // ───────── 共享排版工具 ─────────
 
 /// 法律页通用骨架：品牌 AppBar + 滚动正文（标题 + 更新时间 + 分隔线 + [children]），桌面限宽 680。
-class _LegalScaffold extends StatelessWidget {
+class _LegalScaffold extends StatefulWidget {
   const _LegalScaffold({
     required this.title,
     required this.docTitle,
@@ -30,10 +30,44 @@ class _LegalScaffold extends StatelessWidget {
   final List<Widget> children;
 
   @override
+  State<_LegalScaffold> createState() => _LegalScaffoldState();
+}
+
+class _LegalScaffoldState extends State<_LegalScaffold> {
+  final _anchors = <String, GlobalKey>{};
+
+  @override
   Widget build(BuildContext context) {
     final t = XbTokens.of(context);
+    final chapters = widget.children.whereType<_Chapter>().toList();
+    for (final section in chapters) {
+      _anchors.putIfAbsent(section.title, () => GlobalKey());
+    }
     return XbBrandScaffold(
-      title: title,
+      title: widget.title,
+      actions: [
+        PopupMenuButton<String>(
+          tooltip: '章节目录',
+          onSelected: (name) {
+            final target = _anchors[name]?.currentContext;
+            if (target == null) return;
+            Scrollable.ensureVisible(target, duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero : const Duration(milliseconds: 220));
+          },
+          itemBuilder: (_) => [
+            for (final section in chapters)
+              PopupMenuItem(value: section.title, child: Text(section.title)),
+          ],
+          child: const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 14),
+            child: Row(children: [
+              Icon(Icons.format_list_bulleted, size: 18),
+              SizedBox(width: 5),
+              Text('目录', style: TextStyle(fontSize: 13)),
+            ]),
+          ),
+        ),
+      ],
       body: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
         child: Center(
@@ -42,25 +76,31 @@ class _LegalScaffold extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(docTitle,
+                Text(widget.docTitle,
                     style: TextStyle(
                         fontSize: 19,
                         fontWeight: FontWeight.w700,
                         height: 1.4,
                         color: t.on)),
                 const SizedBox(height: 9),
-                Row(
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
                   children: [
                     Icon(Icons.schedule, size: 15, color: t.onv),
-                    const SizedBox(width: 6),
-                    Text('最近更新 $updatedAt',
+                    Text('最近更新 ${widget.updatedAt}',
                         style: TextStyle(fontSize: 11.5, color: t.onv)),
+                    Text('共 ${chapters.length} 节', style: TextStyle(fontSize: 11.5, color: t.onv)),
                   ],
                 ),
                 const SizedBox(height: 14),
                 Divider(height: 1, thickness: 1, color: t.hair),
                 const SizedBox(height: 14),
-                ...children,
+                for (final item in widget.children)
+                  if (item is _Chapter)
+                    KeyedSubtree(key: _anchors[item.title], child: item)
+                  else
+                    item,
               ],
             ),
           ),
@@ -85,14 +125,23 @@ Widget _p(BuildContext context, String text, {bool bold = false}) {
 }
 
 /// 分节标题。
-Widget _h(BuildContext context, String text) {
-  final t = XbTokens.of(context);
-  return Padding(
-    padding: const EdgeInsets.fromLTRB(0, 6, 0, 10),
-    child: Text(text,
-        style: TextStyle(
-            fontSize: 15, fontWeight: FontWeight.w600, color: t.on)),
-  );
+Widget _h(BuildContext context, String text) => _Chapter(text);
+
+class _Chapter extends StatelessWidget {
+  const _Chapter(this.title);
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = XbTokens.of(context);
+    return Semantics(
+      header: true,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(0, 6, 0, 10),
+        child: Text(title, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: t.on)),
+      ),
+    );
+  }
 }
 
 /// 无序列表（圆点 + 文本）。

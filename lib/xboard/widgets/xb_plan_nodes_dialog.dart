@@ -139,7 +139,7 @@ class _NodeList extends StatelessWidget {
             }
             for (final node in nodes) {
               painter.text = XbEmojiText.span(node.name, style);
-              // Account for both 10px insets and the 1px border on each side.
+              // Account for both 10 dp insets and the 1 dp border on each side.
               painter.layout(maxWidth: math.max(1.0, bounds.maxWidth - 22));
               rowHeight = math.max(
                 rowHeight,

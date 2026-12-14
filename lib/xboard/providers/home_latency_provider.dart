@@ -9,7 +9,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'auth_state_provider.dart';
 import 'network_recovery_provider.dart';
+import 'subscription_sync_status.dart';
 import 'package:fl_clash/enum/enum.dart' show CoreStatus;
+
+/// A pending refresh may replace the selected route. Let the visible home
+/// fill a missing sample once, after the last queued read finishes.
+final homeSampleReadyProvider = Provider<bool>((ref) {
+  final phase = ref.watch(nodeReadPhaseProvider);
+  return phase != NodeReadPhase.loading &&
+      phase != NodeReadPhase.refreshQueued &&
+      ref.watch(coreStatusProvider) == CoreStatus.connected;
+});
 
 /// 首页延迟状态。
 class HomeLatencyState {
@@ -40,7 +50,10 @@ class HomeLatencyNotifier extends Notifier<HomeLatencyState> {
     ref.listen(isStartProvider, (_, _) => reset());
     ref.listen(verifiedRouteEpochProvider, (_, _) => reset());
     ref.listen(coreStatusProvider, (_, next) {
-      if (next == CoreStatus.connecting) reset();
+      if (next != CoreStatus.connected) reset();
+    });
+    ref.listen(homeSampleReadyProvider, (_, ready) {
+      if (!ready && state.measuring) reset();
     });
     ref.listen(suspendProvider, (_, _) => reset());
     ref.listen(authStateProvider, (_, _) => reset());

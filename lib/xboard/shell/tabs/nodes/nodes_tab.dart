@@ -25,14 +25,16 @@ import 'package:fl_clash/xboard/widgets/xb_feedback.dart' show xbToast, xbRefres
 import 'package:fl_clash/xboard/widgets/xb_refresh_throttle_guard.dart';
 import 'package:fl_clash/xboard/widgets/xb_theme.dart' show XbTokens;
 import 'package:prism_ui/prism_ui.dart' show AppRadius, AppTextStyle;
-import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbGradientAction;
+import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbGradientAction, XbSecondaryAction;
 
 import '../../../../ui/icons/icons.dart'
     show AppGlyphs, Glyph, GlyphIcon, GlyphPolyline, GlyphRole, GlyphVertex;
 import '../../adapters/xb_nodes_adapter.dart';
 import '../../adapters/xb_group_tabs.dart';
 import '../../widgets/xb_responsive.dart';
+import '../../widgets/xb_login_progress.dart';
 import 'xb_node_group.dart';
+import 'xb_node_art.dart';
 import 'xb_group_delay_action.dart';
 import 'xb_node_capsule_action.dart';
 
@@ -285,7 +287,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
   /// 流量用尽空态体；重置包点击时读取本账户套餐。
   Widget _exhaustedBody() {
     return _ExhaustedNodes(
-      onBuyResetPack: () => openCurrentTrafficReset(context, ref),
+      onBuyResetPack: () => openCurrentTrafficReset(context, ref, fromNodes: true),
       onBuyPlan: _openShop,
     );
   }
@@ -314,6 +316,9 @@ class _NodesTabState extends ConsumerState<NodesTab>
           _readOwner = null;
           _releaseReadWait();
           _refreshing = false;
+          _selectedGroup = null;
+          _pendingScrollNode = null;
+          _handledNonce = widget.targetNonce;
           _groupScrollStorage = PageStorageBucket();
           ref.read(subscriptionSyncStatusProvider.notifier).clear();
         });
@@ -361,15 +366,24 @@ class _NodesTabState extends ConsumerState<NodesTab>
     final emptyBody = _resolveEmptyBody(sub);
     if (emptyBody != null) return _emptyShell(emptyBody);
 
+    // The login session already owns the request and its retry. Never enqueue
+    // a second forced sync just because the user switched to this tab.
+    final progress = XbLoginProgress.nodesPanel(context);
+    if (progress != null) {
+      return Column(children: [
+        const _NodesHeader(),
+        Expanded(child: progress),
+      ]);
+    }
+
     final adapter = ref.watch(xbNodesAdapterProvider);
     final view = adapter.nodesView(ref);
 
     final policy = view.isGlobal ? XbGroupPolicy.global : XbGroupPolicy.rule;
 
     // 无节点时保留空态，刷新状态由顶部按钮表达。
-    final groups = policy == XbGroupPolicy.rule
-        ? view.groups.where((group) => group.name != 'GLOBAL').toList()
-        : view.groups;
+    final entries = view.entryGroups;
+    final groups = view.isGlobal ? view.groups : entries;
     if (groups.isEmpty) {
       final phase = ref.watch(nodeReadPhaseProvider);
       if ((phase == NodeReadPhase.waitingForCore || phase == NodeReadPhase.coreUnavailable) &&
@@ -420,32 +434,34 @@ class _NodesTabState extends ConsumerState<NodesTab>
       ));
     }
 
-    // Preserve browsing, then use the upstream entry if the selected group disappeared.
-    if (policy == XbGroupPolicy.global && !groups.any((group) => group.name == 'GLOBAL')) {
+    if (entries.isEmpty) {
       return _emptyShell(const XbEmptyState(icon: Icons.hourglass_empty,
         title: '线路准备中', description: '正在等待全局策略组。'));
     }
-    final preferred = groups.firstWhere(
-      (g) => g.name == view.preferredGroupName,
-      orElse: () => groups.first,
-    );
-    final current = groups.firstWhere(
-      (g) => g.name == (policy == XbGroupPolicy.global ? 'GLOBAL' : _selectedGroup),
-      orElse: () => preferred,
+    // Preserve browsing, then use the upstream entry if the selected group disappeared.
+    final current = entries.firstWhere(
+      (g) => g.name == _selectedGroup,
+      orElse: () => entries.firstWhere(
+        (g) => g.name == view.preferredGroupName,
+        orElse: () => entries.first,
+      ),
     );
 
     // Preserve home-to-node navigation after switching groups.
     final scrollNode =
-        (_pendingScrollNode != null &&
+        (current.name == widget.targetGroup &&
+            _pendingScrollNode != null &&
             current.nodes.any((n) => n.name == _pendingScrollNode))
         ? _pendingScrollNode
         : null;
     final revision = ref.read(authStateProvider.notifier).sessionRevision;
     final android = Theme.of(context).platform == TargetPlatform.android;
+    final updating = _refreshing || (_readOwner == null &&
+        ref.watch(nodeReadPhaseProvider) == NodeReadPhase.loading);
     return LayoutBuilder(
       builder: (context, bounds) {
         final desktop = !android;
-        // With the rail removed, two 240px cards also fit beside a desktop sidebar.
+        // With the rail removed, two 240 dp cards also fit beside a desktop sidebar.
         const twoCardsWidth = 20 * 2 + 240 * 2 + 9;
         final gridFits = desktop
             ? bounds.maxWidth >= twoCardsWidth
@@ -461,7 +477,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
           toolbarBuilder: singleToolbar
               ? (context, group, strip) => _NodesHeader(
                   onRefresh: _refreshNodes,
-                  refreshing: _refreshing,
+                  refreshing: updating,
                   cooldownSec: cooldownSeconds,
                   group: group,
                   strip: strip,
@@ -469,7 +485,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
               : null,
           headerBuilder: (context, group) => _NodesHeader(
             onRefresh: _refreshNodes,
-            refreshing: _refreshing,
+            refreshing: updating,
             cooldownSec: cooldownSeconds,
             group: group,
           ),
@@ -669,7 +685,7 @@ class _NodesRefreshAction extends StatelessWidget {
   }
 }
 
-/// 空态：无可用分组 → 引导续费 + 刷新重试（R4.6，复用 XbEmptyState）。
+/// 空态内只提供续费入口，刷新沿用标题栏。
 class _EmptyNodes extends StatelessWidget {
   const _EmptyNodes({this.onTapRenew});
 
@@ -678,9 +694,9 @@ class _EmptyNodes extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return _NodeAvailabilityPrompt(
-      icon: Icons.cloud_off,
+      art: XbNodeArt.empty,
       title: '当前无可用线路',
-      description: '套餐可能已到期或未生效，\n续费 / 购买套餐后即可同步线路。',
+      description: '套餐可能已到期或尚未生效。\n已购买套餐？请先刷新节点。',
       actionLabel: '前往续费 / 购买',
       actionIcon: Icons.shopping_cart,
       onAction: onTapRenew,
@@ -688,13 +704,13 @@ class _EmptyNodes extends StatelessWidget {
   }
 }
 
-/// 游客态：移动版对照 `.guestcta`，其他空态与桌面照旧。
+/// 游客态。
 class _GuestNodes extends _NodePrompt {
   const _GuestNodes({required super.mobile, VoidCallback? onTapLogin})
       : super(
           title: '登录后查看专属线路',
-          description: '高速节点由服务端下发，\n登录账号即可同步全部线路。',
-          icon: Icons.public,
+          description: '登录账号后，自动同步套餐和可用线路。',
+          art: XbNodeArt.guest,
           actionLabel: '立即登录',
           onAction: onTapLogin,
         );
@@ -703,99 +719,84 @@ class _GuestNodes extends _NodePrompt {
 class _NodePrompt extends StatelessWidget {
   const _NodePrompt({
     required this.mobile, required this.title, required this.description,
-    required this.icon, required this.actionLabel, this.actionIcon, this.onAction,
+    required this.art, required this.actionLabel, this.actionIcon, this.onAction,
     this.secondaryLabel, this.onSecondary,
   });
   final bool mobile;
   final String title, description, actionLabel;
   final String? secondaryLabel;
-  final IconData icon;
+  final XbNodeArt art;
   final IconData? actionIcon;
   final VoidCallback? onAction, onSecondary;
 
   @override
   Widget build(BuildContext context) {
     final t = XbTokens.of(context);
-    final brand = Theme.of(context).colorScheme.primary;
-    final accent = secondaryLabel != null ? XbTokens.warn : brand;
     final action = _NodePromptButton(label: actionLabel, icon: actionIcon, onPressed: onAction);
-    const headline = AppTextStyle.headline;
+
 
     return LayoutBuilder(
       builder: (context, constraints) => SingleChildScrollView(
         child: ConstrainedBox(
-          // The prototype centers the guest block in the upper 78% of the
-          // body. Let it grow and scroll when fonts are large or space is short.
-          constraints: BoxConstraints(minHeight: mobile ? constraints.maxHeight * 0.78 : 0),
+          // 短屏与大字号允许整块滚动。
+          constraints: BoxConstraints(minHeight: constraints.maxHeight * 0.9),
           child: Center(
             child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: 32, vertical: mobile ? 14 : 54),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  DecoratedBox(
-                    key: actionIcon == null
+                  CustomPaint(
+                    key: art == XbNodeArt.guest
                         ? ValueKey(mobile ? 'nodes-guest-badge' : 'nodes-desktop-guest-badge')
-                        : null,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(XbTokens.rLg),
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [
-                          Color.alphaBlend(accent.withValues(alpha: 0.14), t.sfc),
-                          t.sfc,
-                        ],
-                      ),
-                    ),
-                    child: SizedBox.square(
-                      dimension: mobile ? 80 : 74,
-                      child: Icon(icon, size: 36, color: accent),
-                    ),
+                        : ValueKey('nodes-${art.name}-art'),
+                    size: const Size(150, 102),
+                    painter: XbNodeArtPainter(art, switch (art) {
+                      XbNodeArt.guest => Theme.of(context).colorScheme.primary,
+                      XbNodeArt.empty => t.onv,
+                      XbNodeArt.exhausted => XbTokens.warn,
+                    }, t.card),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 17),
                   Text(
                     title,
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      fontSize: mobile ? headline.size : 18,
-                      fontWeight: headline.weight,
+                      fontSize: 19,
+                      fontWeight: FontWeight.w600,
                       color: t.on,
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 8),
                   Text(
                     description,
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: AppTextStyle.footnote.size,
-                      height: 1.65,
+                      height: 1.75,
                       color: t.onv,
                     ),
                   ),
-                  SizedBox(height: mobile ? 14 : 22),
-                  if (secondaryLabel == null)
-                    action
-                  else
-                    IntrinsicWidth(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          action,
-                          const SizedBox(height: 10),
-                          OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size(0, 50),
-                              backgroundColor: Color.alphaBlend(brand.withValues(alpha: .09), t.card),
-                              side: BorderSide(color: brand.withValues(alpha: .30)),
-                            ),
-                            icon: const Icon(Icons.shopping_cart, size: 18),
-                            onPressed: onSecondary,
-                            label: Text(secondaryLabel!),
-                          ),
-                        ],
+                  const SizedBox(height: 21),
+                  SizedBox(width: secondaryLabel == null ? 212 : 240, child: action),
+                  if (secondaryLabel != null) ...[
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: 240,
+                      child: XbSecondaryAction(
+                        height: 50,
+                        onPressed: onSecondary,
+                        child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                          const Icon(Icons.shopping_cart, size: 18),
+                          const SizedBox(width: 5),
+                          Flexible(child: Text(secondaryLabel!, textAlign: TextAlign.center)),
+                        ]),
                       ),
                     ),
+                    const SizedBox(height: 10),
+                    Text('重置流量不会延长套餐有效期', textAlign: TextAlign.center,
+                      style: TextStyle(color: t.onv, fontSize: 12)),
+                  ],
                 ],
               ),
             ),
@@ -841,7 +842,7 @@ class _NodePromptButton extends StatelessWidget {
         key: icon == null ? const ValueKey('nodes-guest-login-gradient') : null,
         onPressed: onPressed,
         height: 50,
-        padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
         keepMaterialDisabled: true,
         shadow: BoxShadow(
           color: brand.withValues(alpha: 0.32),
@@ -883,9 +884,9 @@ class _ExhaustedNodes extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return _NodeAvailabilityPrompt(
-      icon: Icons.warning_amber_rounded,
+      art: XbNodeArt.exhausted,
       title: '当前套餐流量已用尽',
-      description: '流量用尽后线路暂不可用。\n可重置流量恢复本周期流量，或购买 / 更改其他套餐。',
+      description: '本周期流量已用完，线路暂不可用。\n可以重置流量，也可以更换套餐。',
       actionLabel: '重置流量',
       actionIcon: Icons.bolt,
       onAction: onBuyResetPack,
@@ -899,11 +900,12 @@ class _ExhaustedNodes extends StatelessWidget {
 /// retain their existing scrollable empty-state layout.
 class _NodeAvailabilityPrompt extends StatelessWidget {
   const _NodeAvailabilityPrompt({
-    required this.icon, required this.title, required this.description,
+    required this.art, required this.title, required this.description,
     required this.actionLabel, required this.actionIcon, this.onAction,
     this.secondaryLabel, this.onSecondary,
   });
-  final IconData icon, actionIcon;
+  final XbNodeArt art;
+  final IconData actionIcon;
   final String title, description, actionLabel;
   final String? secondaryLabel;
   final VoidCallback? onAction, onSecondary;
@@ -911,19 +913,12 @@ class _NodeAvailabilityPrompt extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      if (Theme.of(context).platform == TargetPlatform.android &&
-          !xbIsDesktopWidth(constraints.maxWidth)) {
-        return _NodePrompt(
-          mobile: true, title: title, description: description, icon: icon,
-          actionLabel: actionLabel, actionIcon: actionIcon, onAction: onAction,
-          secondaryLabel: secondaryLabel, onSecondary: onSecondary,
-        );
-      }
-      return XbEmptyState(
-        icon: icon, title: title, description: description,
+      return _NodePrompt(
+        mobile: Theme.of(context).platform == TargetPlatform.android &&
+            !xbIsDesktopWidth(constraints.maxWidth),
+        title: title, description: description, art: art,
         actionLabel: actionLabel, actionIcon: actionIcon, onAction: onAction,
-        secondaryLabel: secondaryLabel, secondaryIcon: Icons.shopping_cart,
-        onSecondary: onSecondary,
+        secondaryLabel: secondaryLabel, onSecondary: onSecondary,
       );
     },
   );

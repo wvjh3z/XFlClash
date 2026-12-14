@@ -27,7 +27,7 @@ XbGroupSummary _group(
   );
 }
 
-Future<void> pump(WidgetTester tester, XbGroupSummary group, {ThemeData? theme}) async {
+Future<void> pump(WidgetTester tester, XbGroupSummary group, {ThemeData? theme, String? target}) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -43,7 +43,7 @@ Future<void> pump(WidgetTester tester, XbGroupSummary group, {ThemeData? theme})
       child: MaterialApp(
         theme: theme,
         home: Scaffold(
-          body: XbNodeGroup(group: group),
+          body: XbNodeGroup(group: group, scrollToNode: target),
         ),
       ),
     ),
@@ -52,6 +52,15 @@ Future<void> pump(WidgetTester tester, XbGroupSummary group, {ThemeData? theme})
 }
 
 void main() {
+  for (final target in [null, 'A', 'B']) {
+    testWidgets('手机只标记首页定位且已选中的线路：$target', (tester) async {
+      await pump(tester, _group(XbGroupKind.selector, nodeNames: ['A', 'B']),
+          theme: ThemeData(platform: TargetPlatform.android), target: target);
+      await tester.pumpAndSettle();
+      expect(find.text('当前线路'), target == 'A' ? findsOneWidget : findsNothing);
+      expect(find.text('已选'), findsNothing);
+    });
+  }
   for (final (name, marked) in [
     ('香港专线', true), ('客户端东京', true), ('新加坡专享 01', true),
     ('客户端专享专线', true), ('香港普通', false),

@@ -131,6 +131,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(probes, hasLength(2), reason: 'background invalidations need one catch-up');
+    expect(container.read(xbExitIpProvider).networkChanged, isTrue);
     probes.last.answer.complete(null);
     await tester.pump();
     expect(container.read(xbExitIpProvider).failed, isTrue);
@@ -204,8 +205,8 @@ void main() {
           route.firstSync();
           await tester.pump();
           expect(find.text('203.0.113.1'), findsOneWidget);
-          expect(find.textContaining('上次结果，复核中'), findsOneWidget);
-          expect(find.text('检测中…'), findsNothing);
+          expect(find.text('复核中'), findsOneWidget);
+          expect(find.text('正在检测出口'), findsNothing);
           await tester.pump(const Duration(milliseconds: 300));
           probes.last.answer.complete(
             const XbExitIpResult('203.0.113.1', 'HK'),
@@ -219,8 +220,8 @@ void main() {
           route.advanceRoute();
           await tester.pump();
           expect(find.text('203.0.113.1'), findsOneWidget);
-          expect(find.textContaining('上次结果，复核中'), findsOneWidget);
-          expect(find.text('检测中…'), findsNothing);
+          expect(find.text('复核中'), findsOneWidget);
+          expect(find.text('正在检测出口'), findsNothing);
           await tester.pump(const Duration(milliseconds: 300));
           final stale = probes.last;
           route.advanceRoute();
@@ -235,7 +236,7 @@ void main() {
           );
           await flushProbe(tester);
           expect(find.text('203.0.113.2'), findsOneWidget);
-          expect(find.textContaining('上次结果'), findsNothing);
+          expect(find.textContaining('上次出口'), findsNothing);
           // Revalidation failure cannot present the retained value as fresh.
           route.advanceRoute();
           await tester.pump();
@@ -243,11 +244,12 @@ void main() {
           probes.last.answer.completeError(Exception('probe failure'));
           await flushProbe(tester);
           expect(find.text('203.0.113.2'), findsOneWidget);
-          expect(find.textContaining('上次结果，复核失败'), findsOneWidget);
-          await tester.tap(find.byType(IconButton));
+          expect(find.text('复核失败'), findsOneWidget);
+          await tester.tap(find.byType(TextButton));
           await tester.pump();
-          expect(find.text('检测中…'), findsOneWidget);
-          expect(find.text('203.0.113.2'), findsNothing);
+          expect(find.text('复核中'), findsOneWidget);
+          expect(find.text('203.0.113.2'), findsOneWidget);
+          expect(find.text('复核失败'), findsNothing);
           probes.last.answer.complete(
             const XbExitIpResult('203.0.113.3', 'HK'),
           );
@@ -262,8 +264,8 @@ void main() {
           ]) {
             action();
             await tester.pump();
-            expect(find.text('检测中…'), findsOneWidget);
-            expect(find.textContaining('上次结果'), findsNothing);
+            expect(find.text('正在检测新出口'), findsOneWidget);
+            expect(find.textContaining('上次出口'), findsNothing);
             await tester.pump(const Duration(milliseconds: 300));
             probes.last.answer.complete(
               const XbExitIpResult('203.0.113.3', 'HK'),
@@ -338,20 +340,22 @@ void main() {
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 300));
           expect(probes.length, 1);
-          expect(find.text('检测中…'), findsOneWidget);
+          expect(find.text('正在检测出口'), findsOneWidget);
           probes.last.answer.complete(
             const XbExitIpResult('203.0.113.1', 'CN'),
           );
           await flushProbe(tester);
           expect(find.text('203.0.113.1'), findsOneWidget);
-          await tester.tap(find.byType(IconButton));
+          await tester.tap(find.byType(TextButton));
           await tester.pump();
-          expect(find.text('检测中…'), findsOneWidget);
-          expect(find.text('203.0.113.1'), findsNothing);
+          expect(find.text('复核中'), findsOneWidget);
+          expect(find.text('203.0.113.1'), findsOneWidget);
           final old = probes.last;
           container.read(connected.notifier).state = true;
           await tester.pump();
           expect(old.cancelled, isTrue);
+          expect(find.text('203.0.113.1'), findsNothing);
+          expect(find.text('正在检测新出口'), findsOneWidget);
           await tester.pump(const Duration(milliseconds: 300));
           old.answer.complete(const XbExitIpResult('203.0.113.9', 'US'));
           await flushProbe(tester);
@@ -369,12 +373,12 @@ void main() {
             final count = probes.length;
             action();
             await tester.pump();
-            expect(find.text('检测中…'), findsOneWidget);
+            expect(find.text('正在检测新出口'), findsOneWidget);
             await tester.pump(const Duration(milliseconds: 300));
             expect(probes.length, count + 1);
             probes.last.answer.complete(null);
             await flushProbe(tester);
-            expect(find.text('检测失败'), findsOneWidget);
+            expect(find.text('暂未获取出口地址'), findsOneWidget);
           }
           final stableCount = probes.length;
           container.read(picks.notifier).state = {'GLOBAL': 'new-node'};
@@ -383,7 +387,7 @@ void main() {
             probes.length,
             stableCount,
           ); // Equal selections are not a route change.
-          await tester.tap(find.byType(IconButton));
+          await tester.tap(find.byType(TextButton));
           await tester.pump();
           final pending = probes.last;
           container.read(visible.notifier).state = false;

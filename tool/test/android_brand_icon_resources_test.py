@@ -74,11 +74,11 @@ def check_geometry(points, size, offsets):
                 lost += alpha
         assert lost / total <= 0.0005
     # Compare the whole red artwork's bounds, not the transparent kangaroo's centroid.
-    cx = (min(x for x, _, _ in output) + max(x for x, _, _ in output)) / 2
-    cy = (min(y for _, y, _ in output) + max(y for _, y, _ in output)) / 2
+    center_x = (min(x for x, _, _ in output) + max(x for x, _, _ in output)) / 2
+    center_y = (min(y for _, y, _ in output) + max(y for _, y, _ in output)) / 2
     tolerance = .6 * size / 108 + 1  # source rasterization + independent integer inset rounding
-    assert abs(cx-size*.5) <= tolerance
-    assert abs(cy-size*.485) <= tolerance
+    assert abs(center_x - size * .5) <= tolerance
+    assert abs(center_y - size * .485) <= tolerance
 
 
 class IconResourcesTest(unittest.TestCase):

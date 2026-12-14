@@ -28,6 +28,14 @@ void main() {
       expect(bold, containsAll(['不记录', '新加坡', 'Sentry', '支付服务商']));
       expect(find.textContaining('保留原始错误内容'), findsWidgets);
       expect(find.textContaining('完全退出并重新打开应用'), findsWidgets);
+      expect(find.text('共 8 节'), findsOneWidget);
+      const chapter = '八、联系我们';
+      expect(find.text(chapter).hitTestable(), findsNothing);
+      await tester.tap(find.text('目录'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(chapter).hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text(chapter).hitTestable(), findsOneWidget);
       final tip = find.textContaining('除法律强制要求外');
       await tester.ensureVisible(tip);
       expect(tip.hitTestable(), findsOneWidget);

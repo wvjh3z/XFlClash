@@ -5,20 +5,36 @@
 /// 测试用 groupsProvider/selectedMap/mode override；currentGroupName 走「首个非 GLOBAL」回退。
 library;
 
+import 'dart:async';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
 
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart'
-    show Group, Proxy, PatchClashConfig;
+    show Group, Proxy, PatchClashConfig, ProxiesTabState;
 import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/providers/config.dart';
 import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/providers/providers.dart'
-    show selectedMapProvider, groupsProvider, currentProfileProvider;
+    show
+        selectedMapProvider,
+        groupsProvider,
+        currentProfileProvider,
+        proxiesTabStateProvider;
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
+import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
+import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/providers/subscription_sync_status.dart';
+import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
+import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_line_card.dart';
+import 'package:fl_clash/xboard/shell/widgets/xb_login_progress.dart';
+import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart';
+
+class _Sync extends Mock implements XboardSubscriptionService {}
 
 Future<void> pumpCard(
   WidgetTester tester, {
@@ -27,11 +43,28 @@ Future<void> pumpCard(
   Map<String, String> selectedMap = const {},
   Mode mode = Mode.rule,
   VoidCallback? onTap,
+  bool blocked = false,
+  bool embedded = false,
+  XboardSubscriptionService? sync,
 }) async {
   final container = ProviderContainer(
     overrides: [
       isStartProvider.overrideWith((ref) => isStart),
+      if (sync != null) ...[
+        subscriptionServiceProvider.overrideWithValue(sync),
+        userProfileProvider.overrideWith((_) async => const XbDomainSubscription(
+          email: 'fixture@example.invalid', uuid: 'fixture', planId: 1,
+          totalBytes: 100, usedBytes: 80,
+        )),
+      ],
       groupsProvider.overrideWithValue(groups),
+      proxiesTabStateProvider.overrideWith(
+        (_) => ProxiesTabState(
+          groups: groups,
+          currentGroupName: null,
+          proxyCardType: ProxyCardType.standard,
+        ),
+      ),
       selectedMapProvider.overrideWith((ref) => selectedMap),
       currentProfileProvider.overrideWith((ref) => null),
       patchClashConfigProvider.overrideWithBuild(
@@ -44,13 +77,23 @@ Future<void> pumpCard(
   container.read(coreStatusProvider.notifier).value = isStart
       ? CoreStatus.connected
       : CoreStatus.disconnected;
+  final card = XbLineCard(
+    blockedWithoutNodes: blocked,
+    embedded: embedded,
+    onTapToNodes: onTap == null ? null : (group, node) => onTap(),
+  );
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
       child: MaterialApp(
         home: Scaffold(
-          body: XbLineCard(
-            onTapToNodes: onTap == null ? null : (group, node) => onTap(),
+          body: sync == null ? card : XbLoginProgressHost(
+            child: Center(
+              child: MediaQuery(
+                data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+                child: SizedBox(width: 284, child: card),
+              ),
+            ),
           ),
         ),
       ),
@@ -73,6 +116,64 @@ List<Group> _singleGroup({String? now}) => [
 ];
 
 void main() {
+  for (final embedded in [false, true]) {
+    testWidgets('折叠重试使用描边按钮，大字不截断，连点只请求一次 embedded=$embedded', (tester) async {
+      final sync = _Sync();
+      final pending = Completer<XbSyncOutcome>();
+      when(() => sync.isSyncing).thenReturn(false);
+      when(() => sync.sync(force: true)).thenAnswer((_) => pending.future);
+      var navigations = 0;
+      await pumpCard(tester, isStart: false, groups: const [], sync: sync,
+          embedded: embedded, onTap: () => navigations++);
+      final c = ProviderScope.containerOf(tester.element(find.byType(XbLineCard)));
+      final auth = c.read(authStateProvider.notifier);
+      await auth.completeAuthentication(token: 'fixture', attempt: auth.startAuthenticating());
+      c.read(nodeReadPhaseProvider.notifier).set(NodeReadPhase.failed);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('先逛逛'));
+      await tester.pump();
+      final button = find.widgetWithText(XbSecondaryAction, '重试');
+      expect(button.hitTestable(), findsOneWidget);
+      for (final label in ['未能获取线路', '无需重新登录，请重试']) {
+        final text = find.text(label);
+        expect(tester.renderObject<RenderParagraph>(text).didExceedMaxLines, isFalse);
+        expect(tester.getRect(text).right, lessThan(tester.getRect(button).left));
+      }
+      await tester.tap(button);
+      await tester.tap(button);
+      verify(() => sync.sync(force: true)).called(1);
+      expect(navigations, 0);
+      pending.complete(XbSyncOutcome.ok);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('无可用线路与已选线路同高，整卡进节点 embedded=$embedded', (tester) async {
+      await pumpCard(
+        tester,
+        isStart: false,
+        groups: _singleGroup(),
+        embedded: embedded,
+      );
+      final card = find.byType(XbLineCard);
+      final height = tester.getSize(card).height;
+      var taps = 0;
+      await pumpCard(
+        tester,
+        isStart: false,
+        groups: const [],
+        blocked: true,
+        embedded: embedded,
+        onTap: () => taps++,
+      );
+      expect(tester.getSize(card).height, height);
+      expect(find.text('暂无可用线路', findRichText: true), findsOneWidget);
+      expect(find.text('去节点页刷新，或查看套餐'), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.wifi_off));
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.chevron_right));
+      expect(taps, 2);
+    });
+  }
   testWidgets('已连接 → 上行节点名 + 下行「当前分组：X」（now 来自 core）', (tester) async {
     await pumpCard(tester, isStart: true, groups: _singleGroup(now: '香港01'));
     expect(find.text('香港01', findRichText: true), findsOneWidget);

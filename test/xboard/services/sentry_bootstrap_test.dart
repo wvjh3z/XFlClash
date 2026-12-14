@@ -5,10 +5,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:fl_clash/core/desktop/startup_diagnostic.dart';
+import 'package:fl_clash/xboard/models/update_source_failures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
 import 'package:fl_clash/xboard/services/sentry_bootstrap.dart';
+import 'package:fl_clash/xboard/services/sdk_warning_budget.dart';
 import 'package:fl_clash/xboard/services/sentry_process_tags.dart';
 
 void main() {
@@ -530,6 +532,84 @@ void main() {
   });
 
   group('SDK bridge', () {
+    const subscription = '[HttpService] API request failed: GET /api/v1/user/getSubscribe (receiveTimeout)';
+    test('localized Winsock reset repeats are bounded but unknown OS codes remain visible', () {
+      final budget = SdkWarningBudget(() => Duration.zero);
+      for (final cause in ['connectionError/socket(os=10054)', 'socket(os=10054)']) {
+        final message = subscription.replaceFirst('receiveTimeout', cause);
+        expect(budget.admit(message), 0);
+        expect(budget.admit(message), isNull);
+      }
+      final other = subscription.replaceFirst('receiveTimeout', 'connectionError/socket(os=99999)');
+      expect(budget.admit(other), 0);
+      expect(budget.admit(other), 0);
+    });
+    test('the next admitted warning carries the previous count without changing its title', () async {
+      var now = Duration.zero;
+      SentryBootstrap.setRuntimeForTest(runtime, warningClock: () => now);
+      await SentryBootstrap.installEarly(dsn: 'https://x@sentry.invalid/1', release: 'fixture');
+      for (var i = 0; i < 4; i++) {
+        SentryBootstrap.captureFromSdk('warning', subscription);
+      }
+      now = const Duration(minutes: 10);
+      SentryBootstrap.captureFromSdk('warning', subscription);
+      expect(runtime.messages, [subscription, subscription]);
+      expect(runtime.skippedCounts, [0, 3]);
+      await SentryBootstrap.setUserOptOut(true);
+      SentryBootstrap.captureFromSdk('warning', subscription);
+      await SentryBootstrap.setUserOptOut(false);
+      SentryBootstrap.captureFromSdk('warning', subscription);
+      expect(runtime.skippedCounts, [0, 3, 0]);
+    });
+    test('fixed ten minute window counts repeats per route and reason', () {
+      var now = Duration.zero;
+      final budget = SdkWarningBudget(() => now);
+      expect(budget.admit(subscription), 0);
+      expect(budget.admit(subscription), isNull);
+      now = const Duration(minutes: 9, seconds: 59);
+      expect(budget.admit(subscription), isNull);
+      expect(budget.admit(subscription.replaceFirst('receiveTimeout', 'connectionError/dnsLookup')), 0);
+      for (final route in ['guest/app/version', 'user/notice/fetch']) {
+        final other = subscription.replaceFirst('user/getSubscribe', route);
+        expect(budget.admit(other), 0);
+        expect(budget.admit(other), isNull);
+      }
+      now = const Duration(minutes: 10);
+      expect(budget.admit(subscription), 2);
+      expect(budget.admit(subscription), isNull);
+      now += const Duration(minutes: 10);
+      expect(budget.admit(subscription), 1);
+    });
+
+    test('only standalone transport warnings are coalesced, never exceptions or HTTP failures', () async {
+      await SentryBootstrap.installEarly(dsn: 'https://x@sentry.invalid/1', release: 'fixture');
+      SentryBootstrap.tagAuthState('authenticated');
+      SentryBootstrap.captureFromSdk('warning', subscription);
+      SentryBootstrap.tagAuthState('authenticated');
+      SentryBootstrap.captureFromSdk('warning', subscription);
+      expect(runtime.messages, [subscription]);
+      SentryBootstrap.tagAuthState('unauthenticated');
+      SentryBootstrap.captureFromSdk('warning', subscription);
+      SentryBootstrap.captureFromSdk('error', subscription);
+      SentryBootstrap.captureFromSdk('fatal', subscription);
+      SentryBootstrap.captureFromSdk('warning', subscription, stackTrace: StackTrace.current);
+      SentryBootstrap.captureFromSdk('warning', subscription, error: StateError('fixture'));
+      expect(runtime.errors, hasLength(1));
+      expect(runtime.messages, hasLength(5));
+      for (final message in [
+        subscription.replaceFirst('GET', 'POST'),
+        subscription.replaceFirst('user/getSubscribe', 'user/order/detail'),
+        for (final cause in ['HTTP 503', 'HTTP 403', 'tlsCertificateVerification',
+          'responseFormat', 'unknown(unclassifiedCause)', 'responseBodyTruncated'])
+          subscription.replaceFirst('receiveTimeout', cause),
+      ]) {
+        for (var i = 0; i < 2; i++) {
+          SentryBootstrap.captureFromSdk('warning', message);
+        }
+        expect(runtime.messages.where((m) => m == message), hasLength(2));
+      }
+    });
+
     test('a recovered API retry leaves context but not an Issue', () async {
       await SentryBootstrap.installEarly(
         dsn: 'https://x@sentry.invalid/1',
@@ -645,6 +725,47 @@ void main() {
   });
 
   group('实际 SDK 事件序列化', () {
+    test('download summaries group by failure kind, not changing status counts', () async {
+      final transport = RecordingTransport();
+      final hub = Hub(SentryOptions()
+        ..dsn = 'https://x@sentry.invalid/1'
+        ..sendClientReports = false
+        ..transport = transport);
+      addTearDown(hub.close);
+      for (final statuses in [{503: 2}, {404: 1, 503: 1}]) {
+        await hub.captureEvent(SentryBootstrap.updateSourcesEvent(
+          UpdateSourceFailures(network: 1, invalidResponse: 1, statuses: statuses),
+        ));
+      }
+      expect(transport.events, hasLength(2));
+      for (final event in transport.events) {
+        expect(event['level'], 'error');
+        expect(event['fingerprint'], ['self-update download', 'mixed']);
+        expect(event['contexts']['update_sources']['http_count'], 2);
+      }
+      expect(transport.events.last['contexts']['update_sources'], {
+        'network_count': 1,
+        'invalid_response_count': 1,
+        'http_count': 2,
+        'http_statuses': {'404': 1, '503': 1},
+      });
+    });
+    test('suppression context is serialized only on the matching warning', () async {
+      final transport = RecordingTransport();
+      final hub = Hub(SentryOptions()
+        ..dsn = 'https://x@sentry.invalid/1'
+        ..sendClientReports = false
+        ..transport = transport);
+      addTearDown(hub.close);
+      await hub.captureMessage('merged', level: SentryLevel.warning, withScope: sdkWarningScope(3));
+      await hub.captureMessage('unrelated', level: SentryLevel.error, withScope: sdkWarningScope(0));
+      expect(transport.events, hasLength(2));
+      expect(transport.events.first['contexts']['sdk_warning_budget'], {
+        'suppressed_count': 3,
+        'window_seconds': 600,
+      });
+      expect(transport.events.last['contexts']?['sdk_warning_budget'], isNull);
+    });
     test('未安装过滤器，事件、面包屑、身份字段和调试 ID 原值进入传输', () async {
       await SentryBootstrap.installEarly(
         dsn: 'https://x@sentry.invalid/1',
@@ -751,6 +872,7 @@ class FakeSentryRuntime implements SentryBootstrapRuntime {
   FlutterExceptionHandler? _previousHandler;
   final errors = <CapturedException>[];
   final messages = <String>[];
+  final skippedCounts = <int>[];
 
   @override
   Future<void> initialize(void Function(SentryFlutterOptions) configure) async {
@@ -799,8 +921,9 @@ class FakeSentryRuntime implements SentryBootstrapRuntime {
   }
 
   @override
-  Future<void> captureMessage(String message, SentryLevel level) async {
+  Future<void> captureMessage(String message, SentryLevel level, {int skipped = 0}) async {
     _checkReporting();
+    skippedCounts.add(skipped);
     messages.add(message);
   }
 }

@@ -4,7 +4,6 @@ library;
 
 import 'dart:async';
 
-import 'package:flutter/widgets.dart' show DecoratedSliver;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -73,7 +72,7 @@ _MockService _serviceWith(List<OrderSummary> orders) {
 }
 
 void main() {
-  testWidgets('刷新中保留订单，只显示细进度条，成功后替换记录', (tester) async {
+  testWidgets('刷新中保留订单，标题栏显示进度，成功后替换记录', (tester) async {
     final service = _serviceWith([_order('A', '刷新前的订单', XbOrderStatus.completed)]);
     await _pumpOrders(tester, service);
     final response = Completer<XbResult<XbPagedList<OrderSummary>>>();
@@ -81,13 +80,15 @@ void main() {
         .thenAnswer((_) => response.future);
     final refresh = tester.widget<RefreshIndicator>(find.byType(RefreshIndicator)).onRefresh();
     await tester.pump();
-    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.descendant(of: find.byType(AppBar), matching: find.text('正在刷新订单')), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(find.text('正在刷新订单，显示上次记录'), findsNothing);
     expect(find.text('刷新前的订单', findRichText: true), findsOneWidget);
     response.complete(XbSuccess(XbPagedList(items: [_order('B', '刷新后的订单', XbOrderStatus.completed)],
         page: 1, pageSize: 50, total: 1)));
     await refresh;
     await tester.pumpAndSettle();
+    expect(find.text('正在刷新订单'), findsNothing);
     expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(find.text('刷新后的订单', findRichText: true), findsOneWidget);
   });
@@ -225,7 +226,7 @@ void main() {
     final card = find.ancestor(of: button, matching: find.byType(XbCard));
     final cardRect = tester.getRect(card);
     final buttonRect = tester.getRect(button);
-    // 按钮铺满卡片内容区：每边 1 px 卡片边框 + 13 px 按钮内距。
+    // 按钮铺满卡片内容区：每边 1 dp 卡片边框 + 13 dp 按钮内距。
     const inset = 1.0 + 13.0;
     expect(buttonRect.left, cardRect.left + inset);
     expect(buttonRect.right, cardRect.right - inset);
@@ -252,6 +253,39 @@ void main() {
       .copyWith(createdAt: DateTime(2026, 4, 30));
   final second = _order('TRADE-NEW', '第二条记录', XbOrderStatus.cancelled);
   final third = _order('TRADE-PROC', '第三条记录', XbOrderStatus.processing);
+
+  for (final width in [390.0, 1000.0]) {
+    testWidgets('跨页待付置顶，历史列表大幅跳滚后仍打开正确原单 $width', (tester) async {
+      final service = _MockService();
+      final rows = [
+        for (var i = 0; i < 201; i++)
+          _order('H-$i', '记录 $i', XbOrderStatus.completed),
+        _order('P-201', '最后一页待付', XbOrderStatus.pending),
+      ];
+      for (var page = 1; page <= 5; page++) {
+        final number = page;
+        when(() => service.getOrders(page: number, pageSize: 50, forceRefresh: number == 1))
+            .thenAnswer((_) async => XbSuccess(XbPagedList(
+              items: rows.skip((number - 1) * 50).take(50).toList(),
+              page: number, pageSize: 50, total: rows.length,
+            )));
+      }
+      when(() => service.getOrder('H-200'))
+          .thenAnswer((_) async => const XbSuccess<OrderDetail?>(null));
+      await _pumpOrders(tester, service, width: width);
+      expect(find.text('继续支付').hitTestable(), findsOneWidget);
+      final last = find.text('记录 200', findRichText: true);
+      expect(last, findsNothing);
+      final scroll = tester.state<ScrollableState>(find.byType(Scrollable).first);
+      scroll.position.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(last.hitTestable(), findsOneWidget);
+      await tester.tap(last);
+      await tester.pumpAndSettle();
+      expect(tester.widget<OrderPaymentPage>(find.byType(OrderPaymentPage)).tradeNo, 'H-200');
+      verify(() => service.getOrder('H-200')).called(1);
+    });
+  }
 
   testWidgets('移动历史订单同卡分隔，保持服务顺序及原订单详情入口', (
     tester,

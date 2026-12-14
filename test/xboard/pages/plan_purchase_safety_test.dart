@@ -181,8 +181,11 @@ void main() {
 
       expect(tester.widget<FilledButton>(button).onPressed, isNotNull);
       await tester.ensureVisible(button);
+      expect(button.hitTestable(), findsOneWidget);
       await tester.tap(button);
-      await tester.tap(button);
+      // The confirmation route already intercepts touches before the next
+      // frame. Exercise the painted callback again to test the submit lock.
+      tester.widget<FilledButton>(button).onPressed!();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(service.submitCalls, 1);
@@ -261,7 +264,7 @@ void main() {
       final tokens = XbTokens.of(tester.element(back));
       expect(
         tester.widget<OutlinedButton>(back).style!.backgroundColor!.resolve({}),
-        Colors.transparent,
+        tokens.actionSurface,
       );
       expect(tester.widget<OutlinedButton>(back).style!.side!.resolve({})!.color, isNot(tokens.line));
       expect(tester.getSize(back).width, 72);
@@ -291,6 +294,8 @@ void main() {
       final edit = find.descendant(of: field, matching: find.byType(EditableText));
       expect(tester.getRect(surface).contains(tester.getCenter(edit)), isTrue);
       expect(tester.widget<TextField>(field).maxLength, 64);
+      expect(tester.widget<TextField>(field).enableSuggestions, isTrue);
+      expect(tester.widget<TextField>(field).autocorrect, isFalse);
 
       await tester.showKeyboard(field);
       await tester.pumpAndSettle();
@@ -402,7 +407,12 @@ void main() {
         }
         expect(tester.getBottomLeft(details).dy, lessThan(tester.getTopLeft(period).dy));
         expect(tester.getBottomLeft(details).dy, lessThan(tester.getTopLeft(find.byType(XbSelectableOption).first).dy));
-        expect(find.text('¥10.00', findRichText: true), findsOneWidget);
+        expect(find.descendant(
+          of: find.byType(XbSelectableOption),
+          matching: find.text('¥10.00', findRichText: true),
+        ), findsOneWidget);
+        expect(find.descendant(of: submit, matching: find.text('¥10.00')),
+            width < 840 ? findsOneWidget : findsNothing);
         expect(find.text('¥100.00', findRichText: true), findsOneWidget);
         expect(service.submitCalls, 0);
 
@@ -419,6 +429,11 @@ void main() {
         await tester.tap(verify);
         await tester.pumpAndSettle();
         expect(find.text('优惠券已应用'), findsOneWidget);
+        if (width < 840) {
+          expect(find.descendant(of: submit, matching: find.text('¥99.00')), findsOneWidget);
+        } else {
+          expect(find.text('${plan.name} · 年付 · ¥99.00', findRichText: true), findsOneWidget);
+        }
         expect(service.submitCalls, 0);
 
         await tester.ensureVisible(submit);

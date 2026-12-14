@@ -2,6 +2,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../config/xboard_config.dart';
+import '../../../widgets/xb_components.dart' show XbHairline;
 import '../../../widgets/xb_theme.dart';
 import '../../../widgets/xb_ui_kit.dart' show XbGradientAction;
 
@@ -40,11 +41,13 @@ Future<void> showModeInfoDialog(BuildContext context) => xbShowDialog<void>(
               '两种模式的区别，是哪些访问会经过代理。',
               style: TextStyle(color: tokens.onv, fontSize: 14, height: 1.5),
             ),
-            const SizedBox(height: 19),
+            const SizedBox(height: 6),
+            const XbHairline(margin: 12),
             const _ModeExplanation(smart: true),
-            Divider(height: 35, thickness: 1, color: tokens.hair),
+            const XbHairline(margin: 12),
             const _ModeExplanation(smart: false),
-            const SizedBox(height: 22),
+            const XbHairline(margin: 12),
+            const SizedBox(height: 6),
             XbGradientAction(
               onPressed: () => Navigator.of(context).pop(),
               child: const Text('知道了'),
@@ -63,31 +66,21 @@ class _ModeExplanation extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = XbTokens.of(context);
-    final ink = smart ? const Color(0xff286759) : const Color(0xff496587);
-    final tint = smart ? const Color(0xffeaf4ef) : const Color(0xffedf2f8);
+    final ink = smart ? tokens.onOk : tokens.onv;
     final paths = smart
         ? '<circle cx="5" cy="15" r="2"/><path d="M7 15h4c5 0 4-7 9-7h4m-3-3 3 3-3 3M11 15c5 0 4 7 9 7h4m-3-3 3 3-3 3"/>'
         : '<path d="M4 8h5c4 0 4 7 9 7h8m-4-4 4 4-4 4M4 22h5c4 0 4-7 9-7M4 15h5"/>';
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Container(
-          width: 39,
-          height: 39,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: tint,
-            borderRadius: BorderRadius.circular(XbTokens.rSm),
-          ),
-          child: SvgPicture.string(
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 30" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">$paths</svg>',
-            width: 28,
-            height: 28,
-            excludeFromSemantics: true,
-            colorFilter: ColorFilter.mode(ink, BlendMode.srcIn),
-          ),
+        SvgPicture.string(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 30" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">$paths</svg>',
+          width: 21,
+          height: 21,
+          excludeFromSemantics: true,
+          colorFilter: ColorFilter.mode(ink, BlendMode.srcIn),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 10),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -112,7 +105,7 @@ class _ModeExplanation extends StatelessWidget {
                         vertical: 1,
                       ),
                       decoration: BoxDecoration(
-                        color: tint,
+                        color: XbTokens.ok.withValues(alpha: .11),
                         borderRadius: BorderRadius.circular(5),
                       ),
                       child: Text(

@@ -22,7 +22,7 @@ import '../../../_fixtures/fake_connectivity.dart';
 import 'package:fl_clash/models/models.dart'
     show Delay, Group, Proxy, ProxiesTabState, TestDelayParams;
 import 'package:fl_clash/providers/app.dart'
-    show delayDataSourceProvider, groupsProvider;
+    show coreStatusProvider, delayDataSourceProvider, groupsProvider;
 import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/providers/config.dart' show currentProfileIdProvider;
 import 'package:fl_clash/xboard/providers/network_recovery_provider.dart';
@@ -109,6 +109,7 @@ _pumpRetryGroup(
   final container = ProviderContainer(
     overrides: [
       xbNodesAdapterProvider.overrideWith((ref) => adapter),
+      coreStatusProvider.overrideWithBuild((_, _) => CoreStatus.connected),
       groupsProvider.overrideWithBuild((ref, _) => groups),
       proxiesTabStateProvider.overrideWith(
         (ref) => ProxiesTabState(

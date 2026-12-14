@@ -73,6 +73,10 @@ flutter test --no-pub test/xboard/golden/desktop_shell_golden_test.dart
 
 ## 历史
 
+- 2026-12-14 逐屏复查修复后：仅两张 `a11y_order_{light,dark}_1.0.png` 按批准更新「实付金额」标签。[增量摘要](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/brand-ui-20261214/amount-labels.tsv)。新增 `shell_large_text_test.dart`，不改其余图片。
+
+- 2026-12-14：双端品牌界面逐组复核，修正 4 张候选后用户批准 30 张。仅回写与候选原图一致的 PNG，普通模式复验 57 项通过。范围与摘要见[审阅记录](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/brand-ui-20261214/README.md)。
+
 - 2026-06-27：全量基线在规范环境（Linux / Flutter 3.44.0 / Noto CJK）重生成，修复跨环境像素漂移；
   CI 锁 Flutter 版本 + 装 fonts-noto-cjk 确定化；新增本说明。
 - 2026-10-13：桌面复查发现原基线仍包含方块文字，且固定套餐日期已到期；

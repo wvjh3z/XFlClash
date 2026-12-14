@@ -1,7 +1,7 @@
 /// D04: retain the real page and account provider across subscription recovery.
 /// HTTP/sync and Core group inputs are controlled; this is not a device test.
 library;
-import '../../../_fixtures/xb_action_finders.dart';
+import '../xb_action_finders.dart';
 
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart'

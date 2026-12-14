@@ -35,6 +35,37 @@ void main() {
   });
   tearDown(() => directory.delete(recursive: true));
 
+  for (final (type, body) in [
+    ('application/octet-stream', '  <!DOCTYPE HTML><html>challenge'),
+    ('application/octet-stream', '<HTML>error'),
+    ('application/problem+json; charset=UTF-8', '{"error":true}'),
+    ('text/html', 'not an installer'),
+    ('application/octet-stream', ''),
+  ]) {
+    test('200 $type with ${body.length} document bytes is not an installer', () async {
+      final adapter = _Adapter((_, _) => ResponseBody.fromString(body, 200,
+          headers: {Headers.contentTypeHeader: [type]}));
+      final dio = Dio()..httpClientAdapter = adapter;
+      addTearDown(dio.close);
+      await expectLater(xbDownloadUpdateSource(dio, _url, file,
+          onProgress: (_, _) {}, canRecover: () => true),
+        throwsA(isA<DioException>().having((e) => e.error, 'cause', isA<FormatException>())));
+      expect(adapter.requests, hasLength(1));
+    });
+  }
+
+  test('HTML split across an initial response and valid resume is rejected', () async {
+    final adapter = _Adapter((_, n) => n == 1
+        ? _body('<ht'.codeUnits, 200, 6)
+        : _body('ml>'.codeUnits, 206, 3, range: 'bytes 3-5/6'));
+    final dio = Dio()..httpClientAdapter = adapter;
+    addTearDown(dio.close);
+    await expectLater(xbDownloadUpdateSource(dio, _url, file,
+        onProgress: (_, _) {}, canRecover: () => true),
+      throwsA(isA<DioException>().having((e) => e.error, 'cause', isA<FormatException>())));
+    expect(adapter.requests, hasLength(2));
+  });
+
   test('only the exact remaining bytes of the same representation are appended', () async {
     final adapter = _Adapter((options, n) {
       expect(options.uri.toString(), _url);

@@ -48,6 +48,14 @@ class XbTokens {
   final Color onWarn;
   final Color onOk;
 
+  Color get actionSurface => this == dark
+      ? const Color(0xff1a1d23)
+      : const Color(0xffffffff);
+  Color get actionEdge => Color.alphaBlend(on.withValues(alpha: .12), line);
+  Color get alertInk => this == dark
+      ? const Color(0xffff897b)
+      : const Color(0xffc42c1a);
+
   // —— 语义状态色（原型 --ok / --warn / --bad / --info / --conn）——
   // 浅深通用（原型深色未单独覆盖语义色），统一定义于此。
   static Color busyActionFill(Color brand) => brand == const Color(0xffd92e1a)
@@ -249,7 +257,7 @@ ThemeData buildXbTheme({required Color brandColor, required Brightness brightnes
       ),
     ),
     // 次按钮（.b.ghost / .cta.out）：品牌描边。字重保持 w700：品牌红描边按钮在浅底上
-    // 属小号红字，w700 满足 WCAG「大/粗文本」对比阈值（红 #d92e1a 14px 普通字重仅 4.46<4.5）。
+    // 属小号红字，w700 满足 WCAG「大/粗文本」对比阈值（红 #d92e1a 14 dp 普通字重仅 4.46<4.5）。
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         foregroundColor: brandColor,
@@ -431,12 +439,16 @@ Future<T?> xbShowDialog<T>({
   required Color brandColor,
   required WidgetBuilder builder,
   bool barrierDismissible = true,
+  // Rich content and fullscreen viewers own their constraints and route scrim.
+  bool customLayout = false,
 }) {
   return showDialog<T>(
     context: context,
     barrierDismissible: barrierDismissible,
-    barrierColor: DialogTheme.of(context).barrierColor ?? Colors.black54,
-    builder: (_) => _XbDialogContent(brandColor: brandColor, builder: builder),
+    barrierColor: customLayout ? null : DialogTheme.of(context).barrierColor ?? Colors.black54,
+    builder: (_) => customLayout
+        ? _XbBrandThemeHost(brandColor: brandColor, child: Builder(builder: builder))
+        : _XbDialogContent(brandColor: brandColor, builder: builder),
   );
 }
 

@@ -470,12 +470,13 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
     }
 
     if (!current()) return stopped;
-    if (!couponCurrent()) return expiredCoupon;
+    final expiryBeforeCreate = replaced ? cancelledWithoutReplacement : expiredCoupon;
+    if (!couponCurrent()) return expiryBeforeCreate;
     if (!await quoteStillAvailable()) {
       return replaced ? cancelledWithoutReplacement : changedQuote;
     }
     if (!current()) return stopped;
-    if (!couponCurrent()) return expiredCoupon;
+    if (!couponCurrent()) return expiryBeforeCreate;
     session.createUnconfirmed = true;
     final creation = await _runGuarded('createOrder', () async {
       final no = await _withKnownWriteRejection(

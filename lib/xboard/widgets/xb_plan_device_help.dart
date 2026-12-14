@@ -70,7 +70,9 @@ String withPlanDeviceHelp(String source) {
     if (match.end == value.length && i + 1 < chunks.length) {
       final next = text(i + 1);
       if (device == null ? !label.hasMatch(next) && RegExp(r'节点|线路').hasMatch(next)
-          : RegExp(r'台|设备|同时使用').hasMatch(next)) i++;
+          : RegExp(r'台|设备|同时使用').hasMatch(next)) {
+        i++;
+      }
     }
     dom.Node last = chunks[i].lastWhere((n) => n.data.trim().isNotEmpty);
     while (last.parentNode is dom.Element &&
@@ -151,81 +153,61 @@ class _DeviceHelpDialog extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: BoxDecoration(
-              color: t.sfc,
-              borderRadius: BorderRadius.circular(XbTokens.rMd),
-            ),
-            child: Column(
-              children: [
-                for (final rule in rules) ...[
-                  if (rule != rules.first) Divider(height: 1, color: t.line),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 11),
-                    child: Row(
+          for (final rule in rules) ...[
+            Divider(height: 1, thickness: 1, color: t.hair),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 11),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(rule.$1, size: 20, color: rule.$4 ? XbTokens.bad : t.onOk),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(
-                          rule.$1,
-                          size: 20,
-                          color: rule.$4 ? XbTokens.bad : t.onOk,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      rule.$2,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: Color.alphaBlend(
-                                        (rule.$4 ? XbTokens.bad : XbTokens.ok)
-                                            .withValues(alpha: rule.$4 ? .09 : .11), t.sf2),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Text(
-                                      rule.$4 ? '严禁' : '支持',
-                                      softWrap: false,
-                                      style: TextStyle(
-                                        color: rule.$4 ? XbTokens.bad : t.onOk,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                rule.$2,
+                                style: const TextStyle(fontWeight: FontWeight.w700),
                               ),
-                              const SizedBox(height: 4),
-                              Text(
-                                rule.$3,
+                            ),
+                            const SizedBox(width: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Color.alphaBlend(
+                                  (rule.$4 ? XbTokens.bad : XbTokens.ok)
+                                      .withValues(alpha: rule.$4 ? .09 : .11), t.sf2),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                rule.$4 ? '严禁' : '支持',
+                                softWrap: false,
                                 style: TextStyle(
-                                  color: t.onv,
-                                  fontSize: 13,
-                                  height: 1.45,
+                                  color: rule.$4 ? XbTokens.bad : t.onOk,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          rule.$3,
+                          style: TextStyle(color: t.onv, fontSize: 13, height: 1.45),
                         ),
                       ],
                     ),
                   ),
                 ],
-              ],
+              ),
             ),
-          ),
+          ],
+          Divider(height: 1, thickness: 1, color: t.hair),
           const SizedBox(height: 10),
           Text(
             '请保护好订阅链接，个人及家庭日常共享请勿公开传播。',

@@ -109,6 +109,13 @@ Future<void> main(List<String> args) async {
             jsonDecode(File('tool/windows/vc_runtime.json').readAsStringSync())
                 as Map;
         policy['architecture'] = arch;
+        if (arch == 'arm64') {
+          policy.addAll(policy['arm64Policy'] as Map);
+        }
+        File('${payload.parent.path}/vc_runtime_policy.iss').writeAsStringSync(
+          '#define XbVcArch "$arch"\n'
+          '#define XbVcMinimum "${policy['minimumVersion']}"\n',
+        );
         File(
           'build/windows-prerequisites/vc_runtime.json',
         ).writeAsStringSync(jsonEncode(policy));

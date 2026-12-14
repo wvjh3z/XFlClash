@@ -3,6 +3,8 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show HttpServer, InternetAddress, ContentType;
 import 'package:fl_clash/enum/enum.dart' show CoreStatus;
 import 'package:fl_clash/providers/app.dart' show coreStatusProvider, initProvider;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,6 +17,14 @@ import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' show RateLimitKind;
+import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' show XBoardSDK;
+import 'package:flutter_xboard_sdk/src/core/auth/memory_token_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
+import 'package:fl_clash/xboard/services/subscription_triggers.dart';
+import 'package:fl_clash/xboard/sdk/xboard_service_impl.dart';
+import 'package:fl_clash/xboard/util/subscription_cache.dart';
 import 'package:mocktail/mocktail.dart';
 
 import 'package:fl_clash/xboard/config/bootstrap_constants.dart';
@@ -33,6 +43,32 @@ import '../../_fixtures/fake_token_storage.dart';
 import '_bootstrap_crypto_helper.dart';
 
 class _MockService extends Mock implements XboardService {}
+
+class _HeldCache extends SubscriptionCache {
+  final entered = Completer<void>();
+  final gate = Completer<void>();
+
+  @override
+  Future<void> write(XbDomainSubscription sub, {
+    required String? token, bool Function()? isSessionCurrent,
+  }) async {
+    entered.complete();
+    await gate.future;
+    await super.write(sub, token: token, isSessionCurrent: isSessionCurrent);
+  }
+}
+
+class _ObservedLoginService extends XboardServiceImpl {
+  _ObservedLoginService({required super.sdk, required super.subscriptionCache});
+  final urlStarted = Completer<void>();
+
+  @override
+  Future<XbResult<String>> getSubscribeUrl() {
+    final request = super.getSubscribeUrl();
+    urlStarted.complete();
+    return request;
+  }
+}
 
 class _PausedTokenRead extends FakeTokenStorage {
   _PausedTokenRead() : super(initialToken: 'tokA');
@@ -236,6 +272,73 @@ void main() {
       decryptor: BootstrapDecryptor(aesKey: testAesKey),
       dio: dio,
     );
+  }
+
+  for (final readers in [0, 1, 3]) {
+    test('login: $readers profile readers, one metadata GET and one download', () async {
+      SharedPreferences.setMockInitialValues({});
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final paths = <String>[];
+      final cache = _HeldCache();
+      final sdk = XBoardSDK.instance;
+      final store = MemoryTokenStorage();
+      await sdk.initialize('http://127.0.0.1:${server.port}', customStorage: store);
+      addTearDown(sdk.dispose);
+      await sdk.saveToken('tokA');
+      final app = _ObservedLoginService(sdk: sdk, subscriptionCache: cache);
+      server.listen((req) async {
+        paths.add(req.uri.path);
+        await app.urlStarted.future;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'status': 'success', 'data': {
+          'email': 'fixture@example.invalid', 'uuid': 'demo',
+          'subscribe_url': 'https://orig.com/thunder/tok',
+          'plan_id': 1, 'transfer_enable': 500, 'u': 2, 'd': 7,
+          'plan': {'id': 1, 'name': 'fixture'},
+        }}));
+        await req.response.close();
+      });
+      final adapter = _StubAdapter((_) async => _plain(cipher));
+      final done = Completer<XbSyncOutcome>();
+      final c = ProviderContainer(overrides: [
+        xboardServiceProvider.overrideWithValue(app),
+        subscriptionServiceProvider.overrideWith((ref) {
+          final sync = XboardSubscriptionService(
+            service: app, encrypted: encWith(adapter), profilePort: port, db: db,
+            tokenStorage: store, flavorId: 'brandA', waitForFirstFrame: () async {},
+            startupCoreReady: () => true, retryDelays: const [],
+            onOutcome: (outcome, _) => done.complete(outcome),
+          );
+          ref.onDispose(sync.dispose);
+          return sync;
+        }),
+      ]);
+      addTearDown(c.dispose);
+      c.read(bootstrapReadyProvider.notifier).set(true);
+      c.read(xboardSdkProvider.notifier).set(sdk);
+      c.listen<AuthState>(authStateProvider, (previous, next) {
+        if (previous != next && next == AuthState.authenticated) {
+          SubscriptionTriggers.onAuthenticated(c);
+        }
+      });
+      expect(await c.read(authStateProvider.notifier).completeAuthentication(), isTrue);
+      final profiles = [for (var i = 0; i < readers; i++) c.read(userProfileProvider.future)];
+      try {
+        expect(await done.future.timeout(const Duration(seconds: 5)), XbSyncOutcome.ok);
+        if (readers > 0) {
+          await cache.entered.future.timeout(const Duration(seconds: 5));
+          for (final profile in profiles) {
+            expect((await profile.timeout(const Duration(seconds: 2))).usedBytes, 9);
+          }
+        }
+        expect(paths, ['/api/v1/user/getSubscribe']);
+        expect(adapter.hits, hasLength(1));
+        expect(port.fileCalls, 1);
+      } finally {
+        cache.gate.complete();
+      }
+    });
   }
 
   XboardSubscriptionService sut(
@@ -758,6 +861,61 @@ void main() {
       ));
     });
   }
+
+  for (final switched in [false, true]) {
+    test('Windows disconnect during profile lookup, switched=$switched', () async {
+      var ready = true;
+      var revision = 1;
+      var lookupStarted = false;
+      final token = _CheckpointTokenStorage();
+      token.fail = (_) {
+        if (lookupStarted) ready = false;
+        return false;
+      };
+      final adapter = _StubAdapter((_) async => _plain(cipher));
+      final s = sut(encWith(adapter), tokenStorage: token,
+        sessionRevision: () => revision, startupCoreReady: () => ready,
+        validationCoreReady: () {
+          lookupStarted = true;
+          return ready;
+        });
+      final result = await s.sync();
+      expect(ready, isFalse);
+      expect(port.fileCalls, 0);
+      expect(await db.allRows(), isEmpty);
+      expect(result, XbSyncOutcome.waitingForCore);
+      token.fail = null;
+      if (switched) revision++;
+      ready = true;
+      await Future.wait([s.onCoreReady(), s.onCoreReady()]);
+      expect(port.fileCalls, switched ? 0 : 1);
+      expect(adapter.hits, hasLength(1));
+    });
+  }
+
+  test('Windows staging deferral reuses reserved ID and payload once on ready', () async {
+    final adapter = _StubAdapter((_) async => _plain(cipher));
+    var ready = true;
+    final s = sut(encWith(adapter), validationCoreReady: () => ready,
+      startupCoreReady: () => ready, retryDelays: const [Duration.zero]);
+    port.fileStarted = Completer<void>();
+    port.fileGate = Completer<void>();
+    port.writeError = const ProfileValidationDeferred();
+    final flight = s.sync();
+    await port.fileStarted!.future;
+    ready = false;
+    port.fileGate!.complete();
+    expect(await flight, XbSyncOutcome.waitingForCore);
+    expect(port.profiles, isEmpty);
+    final reserved = (await db.allRows()).single.profileId;
+    port.fileStarted = null;
+    port.writeError = null;
+    ready = true;
+    await Future.wait([s.onCoreReady(), s.onCoreReady()]);
+    expect(port.profiles.keys, [reserved]);
+    expect(port.fileCalls, 2);
+    expect(adapter.hits, hasLength(1));
+  });
 
   for (final expired in [false, true]) {
     test('Windows waits for Core before validation, expired candidate=$expired', () async {
@@ -1531,6 +1689,78 @@ void main() {
     expect(calls, 1);
   });
 
+  for (final scenario in ['queued', 'sent', 'receipt', 'offline', 'switched']) {
+    test('payment requires metadata issued after confirmation: $scenario', () async {
+      final started = [Completer<void>(), Completer<void>()];
+      final release = [Completer<void>(), Completer<void>()];
+      var reads = 0;
+      var revision = 1;
+      var paid = false;
+      when(() => service.getSubscribeUrl()).thenAnswer((_) async {
+        final index = reads++;
+        final host = paid ? 'paid.example' : 'old.example';
+        if (index < started.length) {
+          started[index].complete();
+          await release[index].future;
+        }
+        return XbResult.success('https://$host/thunder/tok');
+      });
+      final adapter = _StubAdapter((_) async => _plain(cipher));
+      final token = _CheckpointTokenStorage();
+      final sync = sut(encWith(adapter), tokenStorage: token,
+          sessionRevision: () => revision, validationCoreReady: () => true);
+      final first = sync.sync();
+      await started[0].future;
+      final joined = <Future<XbSyncOutcome>>[];
+      if (scenario == 'receipt') {
+        token.fail = (_) => port.profiles.isNotEmpty;
+        release[0].complete();
+        expect(await first, XbSyncOutcome.confirmationPending);
+        token.fail = null;
+        joined.add(sync.sync(force: true));
+      } else {
+        joined.addAll([first, sync.sync(force: true)]);
+        if (scenario == 'queued') {
+          paid = true;
+          joined.add(sync.syncAfterPayment());
+        }
+        release[0].complete();
+      }
+      await started[1].future;
+      if (!paid) {
+        paid = true;
+        joined.addAll([sync.syncAfterPayment(), sync.syncAfterPayment()]);
+      }
+      joined.add(sync.sync(force: true));
+      if (scenario == 'switched') revision++;
+      if (scenario == 'offline') {
+        port.writeError = const ProfileValidationUnavailable('offline core');
+      }
+      release[1].complete();
+      final outcomes = await Future.wait(joined);
+      if (scenario == 'switched') {
+        expect(outcomes, everyElement(XbSyncOutcome.skipped));
+        expect(reads, 2);
+        expect(adapter.hits, ['old.example']);
+      } else {
+        if (scenario == 'offline') {
+          expect(outcomes, everyElement(XbSyncOutcome.coreUnavailable));
+          port.writeError = null;
+          await sync.onCoreReady();
+          expect(port.fileCalls, 4); // Three downloads and one local replay.
+        } else {
+          expect(outcomes, everyElement(XbSyncOutcome.ok));
+        }
+        expect(reads, scenario == 'queued' ? 2 : 3);
+        expect(adapter.hits, [
+          'old.example',
+          if (scenario != 'queued') 'old.example',
+          'paid.example',
+        ]);
+      }
+    });
+  }
+
   test('refresh during the follow-up keeps its candidate for offline validation', () async {
     final started = [Completer<void>(), Completer<void>()];
     final gates = [Completer<void>(), Completer<void>()];
@@ -1830,6 +2060,25 @@ void main() {
     expect((await db.allRows()).map((row) => row.profileId), [3, 5]);
     expect(await s.sync(), XbSyncOutcome.skipped);
   });
+
+  for (final fail in [false, true]) {
+    test('deferred logout reports final disk cleanup separately: fail=$fail', () async {
+      final s = sut(encWith(_StubAdapter((_) async => _plain(cipher))));
+      final owner = _hash('tokA');
+      port.profiles[1] = 'owned';
+      if (fail) port.failingDeletes.add(1);
+      await db.putIndex(profileId: 1, flavorId: 'brandA', userIdHash: owner);
+      final gate = Completer<void>();
+      final pending = db.profileMutations.run('brandA', owner, () => gate.future);
+      await s.clearForSessionOwner(owner).timeout(const Duration(seconds: 2));
+      expect(port.deletedIds, isEmpty);
+      final result = s.deferredSessionCleanup;
+      gate.complete();
+      await pending;
+      expect(await result, !fail);
+      expect((await db.allRows()).isNotEmpty, fail);
+    });
+  }
 
   test('清理失败保留该索引且继续清理其他归属记录，向调用者报告失败', () async {
     final s = sut(encWith(_StubAdapter((_) async => _plain(cipher))));

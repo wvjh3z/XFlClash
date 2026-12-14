@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'brand_compatibility.dart';
 import 'sources.dart';
 
 final _plainController = RegExp(r'\bScrollController\(');
@@ -22,6 +23,7 @@ int _lineOf(String source, int offset) =>
 void main() {
   test('scroll views in lib let a bottom sheet take their drags', () {
     final offenders = <String>[];
+    final brand = BrandCompatibility('sheet_scroll_controller');
 
     for (final entity in sourceEntities()) {
       if (entity is! File ||
@@ -34,7 +36,9 @@ void main() {
         continue;
       }
       final source = entity.readAsStringSync();
+      final lines = source.split('\n');
       for (final match in _plainController.allMatches(source)) {
+        if (brand.accepts(path, lines[_lineOf(source, match.start) - 1])) continue;
         offenders.add(
           '$path:${_lineOf(source, match.start)} — a plain ScrollController '
           'never hands a drag to the bottom sheet around it; use '
@@ -42,6 +46,7 @@ void main() {
         );
       }
       for (final match in _primaryOptOut.allMatches(source)) {
+        if (brand.accepts(path, lines[_lineOf(source, match.start) - 1])) continue;
         offenders.add(
           '$path:${_lineOf(source, match.start)} — primary: false scrolls '
           'with a controller of its own, which never hands a drag to the '
@@ -50,6 +55,7 @@ void main() {
       }
     }
 
+    offenders.addAll(brand.stale);
     expect(offenders, isEmpty, reason: offenders.join('\n'));
   });
 }

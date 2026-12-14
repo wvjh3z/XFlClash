@@ -13,7 +13,7 @@ library;
 import 'dart:async';
 import 'dart:ffi' show Abi;
 import '../util/android_update_abi.dart';
-import 'dart:io' show Platform, Process;
+import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -21,6 +21,7 @@ import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart'
     show AppUpdateModel, XBoardSDK, NetworkException;
 
 import '../providers/xboard_providers.dart';
+import '../util/unix_update_abi.dart';
 import 'endpoint_race_controller.dart';
 
 /// 更新检查结果。
@@ -354,13 +355,7 @@ class XbUpdateService {
       return arch.contains('ARM64') ? 'arm64' : 'x64';
     }
     if (Platform.isLinux || Platform.isMacOS) {
-      try {
-        final r = await Process.run('uname', ['-m']);
-        final m = (r.stdout as String).trim().toLowerCase();
-        return (m == 'aarch64' || m == 'arm64') ? 'arm64' : 'x64';
-      } catch (_) {
-        return 'x64';
-      }
+      return unixUpdateAbi();
     }
     return 'x64';
   }

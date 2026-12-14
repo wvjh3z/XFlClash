@@ -70,18 +70,26 @@ void main() {
         isStart: true,
         expiryNow: now,
         sub: _subExpiring(now.add(const Duration(days: 7))));
-    expect(find.textContaining('仅剩 7 天'), findsOneWidget);
+    expect(find.text('7 天到期'), findsOneWidget);
+    expect(find.text('续费'), findsOneWidget);
     expect(t.takeException(), isNull);
     await expectXbGolden(t, find.byKey(const ValueKey('home-golden-window')), 'goldens/home_expiry_7d.png');
   });
 
   testWidgets('首页 · 套餐已过期 golden', (t) async {
-    final now = DateTime.now();
+    final now = DateTime.utc(2026, 6, 1, 12);
     await pumpHome(t,
         auth: AuthState.authenticated,
-        core: CoreStatus.connected,
-        isStart: true,
+        core: CoreStatus.disconnected,
+        isStart: false,
+        expiryNow: now,
         sub: _subExpiring(now.subtract(const Duration(days: 1))));
+    expect(find.text('已过期'), findsOneWidget);
+    expect(find.text('续费后可连接'), findsOneWidget);
+    expect(find.text('点击连接'), findsNothing);
+    expect(find.text('套餐到期，续费后可用'), findsOneWidget);
+    expect(find.text('连接后自动优选'), findsNothing);
+    expect(find.text('重置'), findsNothing);
     expect(t.takeException(), isNull);
     await expectXbGolden(t, find.byKey(const ValueKey('home-golden-window')), 'goldens/home_expiry_expired.png');
   });

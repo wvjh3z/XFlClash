@@ -20,6 +20,14 @@ import '../models/xb_notice.dart';
 import '../models/xb_result.dart';
 import '../models/xb_tutorial.dart';
 
+/// Optional display-only operations. Transactional reads never join these.
+abstract interface class XboardDisplayReads {
+  void Function() beginLoginRead();
+  void endLoginRead();
+  Future<XbResult<XbDomainSubscription>> getDisplaySubscription();
+  Future<XbResult<int>> getCommissionRate();
+}
+
 /// 会话结束所需的本地生命周期能力，独立于面板业务接口。
 /// 归属和 SDK revision 必须在清 Token 前捕获，旧会话不能清理新会话。
 abstract interface class XboardSessionLifecycle {

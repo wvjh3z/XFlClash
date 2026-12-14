@@ -10,10 +10,11 @@ import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
-import 'package:fl_clash/xboard/shell/tabs/home/xb_expiry_card.dart';
+import 'package:fl_clash/xboard/shell/tabs/home/xb_home_quota.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_traffic_notice.dart';
 import 'package:fl_clash/xboard/shell/tabs/shop/xb_shop_navigation.dart';
-import 'package:fl_clash/xboard/widgets/xb_plan_notice_card.dart';
+import 'package:fl_clash/xboard/util/format.dart';
+import 'package:fl_clash/xboard/widgets/xb_theme.dart' show XbTokens;
 import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart';
 import 'package:fl_clash/xboard/pages/reset_traffic_page.dart';
 
@@ -56,10 +57,23 @@ void main() {
   test('exact byte thresholds, exhausted, invalid total and negative use', () {
     for (final row in [
       (799, 1000, null),
-      (800, 1000, 80),
-      (899, 1000, 80),
-      (900, 1000, 80),
-      (949, 1000, 80),
+      (800, 1000, null),
+      (899, 1000, null),
+      (900, 1000, 90),
+      (949, 1000, 90),
+      (90 * gb - 1, 100 * gb, null),
+      (90 * gb, 100 * gb, 90),
+      (95 * gb - 1, 100 * gb, 90),
+      (95 * gb, 100 * gb, 95),
+      (100 * gb - 1, 100 * gb, 95),
+      (100 * gb, 100 * gb, 100),
+      (900, 1001, null),
+      (901, 1001, 90),
+      (950, 1001, 90),
+      (951, 1001, 95),
+      (899999999999999999, 1000000000000000000, null),
+      (900000000000000000, 1000000000000000000, 90),
+      (950000000000000000, 1000000000000000000, 95),
       (950, 1000, 95),
       (999, 1000, 95),
       (1000, 1000, 100),
@@ -79,9 +93,16 @@ void main() {
       TargetPlatform.linux,
     ]) {
       for (final dark in [false, true]) {
-        for (final percent in [80, 90, 94.99, 95, 99.99, 100]) {
+        for (final used in [
+          90 * gb - 1,
+          90 * gb,
+          95 * gb - 1,
+          95 * gb,
+          100 * gb - 1,
+          100 * gb,
+        ]) {
           testWidgets(
-            '$b $platform dark=$dark used=$percent shared styling and reset',
+            '$b $platform dark=$dark usedBytes=$used quota and reset',
             (t) async {
               brand(b);
               addTearDown(XboardConfig.resetForTest);
@@ -98,7 +119,9 @@ void main() {
               final c = ProviderContainer(
                 overrides: [
                   authStateProvider.overrideWith(_Auth.new),
-                  userProfileProvider.overrideWith((ref) async => sub(percent)),
+                  userProfileProvider.overrideWith(
+                    (ref) async => sub(0).copyWith(usedBytes: used),
+                  ),
                   xboardServiceProvider.overrideWithValue(service),
                 ],
               );
@@ -114,45 +137,37 @@ void main() {
                     home: Scaffold(
                       body: XbBrandTheme(
                         brandColor: const Color(0xffd92e1a),
-                        child: Column(
-                          children: [
-                            const XbExpiryCard(),
-                            XbTrafficNotice(
-                              centered: platform != TargetPlatform.android,
-                            ),
-                          ],
-                        ),
+                        child: const XbHomeQuota(),
                       ),
                     ),
                   ),
                 ),
               );
               await t.pumpAndSettle();
-              expect(find.byType(XbPlanNoticeCard), findsNWidgets(2));
-              final card = t.widget<XbPlanNoticeCard>(
-                find.descendant(
-                  of: find.byType(XbTrafficNotice),
-                  matching: find.byType(XbPlanNoticeCard),
-                ),
-              );
-              expect(card.urgent, percent >= 95);
-              expect(card.actionLabel, '重置流量');
+              final volume = find.byKey(const ValueKey('home-volume'));
+              final expiry = find.byKey(const ValueKey('home-expiry'));
+              expect(t.getCenter(volume).dx, lessThan(t.getCenter(expiry).dx));
+              expect(find.text('续费'), findsOneWidget);
               expect(
-                find.textContaining(
-                  '已用 ${((percent * 10).floor() / 10).toStringAsFixed(1)}%',
-                ),
-                findsOneWidget,
-              );
-              expect(
-                find.text(
-                  percent == 100
-                      ? '查看套餐，及时补充流量'
-                      : '剩余 ${(100 - percent).toStringAsFixed(1)} GB，请留意用量',
-                ),
+                find.text(used == 100 * gb - 1
+                    ? '剩余 <0.1 GB'
+                    : '剩余 ${xbGb(100 * gb - used)} GB'),
                 findsOneWidget,
               );
               expect(t.takeException(), isNull);
-              await t.tap(find.text('重置流量'));
+              if (used < 90 * gb) {
+                expect(find.text('重置'), findsNothing);
+                verifyNever(service.getPlans);
+                return;
+              }
+              final reset = find.text('重置');
+              expect(
+                t.widget<Text>(reset).style!.color,
+                used == 100 * gb
+                    ? t.widget<Text>(find.text('续费')).style!.color
+                    : XbTokens.of(t.element(reset)).onWarn,
+              );
+              await t.tap(reset);
               await t.pumpAndSettle();
               expect(
                 t
@@ -173,6 +188,9 @@ void main() {
         'changed-plan',
         'reset-usage',
         'no-plan',
+        'expired',
+        'invalid-total',
+        'negative-used',
         'loading',
         'error',
       ]) {
@@ -205,7 +223,7 @@ void main() {
                 home: Scaffold(
                   body: XbBrandTheme(
                     brandColor: Color(0xffd92e1a),
-                    child: XbTrafficNotice(),
+                    child: XbHomeQuota(),
                   ),
                 ),
               ),
@@ -216,11 +234,15 @@ void main() {
             (c.read(authStateProvider.notifier) as _Auth).leave();
           } else {
             fail = scenario == 'error';
-            current = scenario == 'changed-plan'
-                 ? sub(80, id: 8)
-                : scenario == 'no-plan'
-                ? sub(95, id: null)
-                 : sub(79.99);
+            current = switch (scenario) {
+              'changed-plan' => sub(90, id: 8),
+              'no-plan' => sub(95, id: null),
+              'expired' => sub(95).copyWith(expiredAt: DateTime.now()),
+              'invalid-total' => sub(95).copyWith(totalBytes: 0),
+              'negative-used' => sub(-1),
+              'reset-usage' => sub(90).copyWith(usedBytes: 90 * gb - 1),
+              _ => sub(95),
+            };
             c.invalidate(userProfileProvider);
             if (scenario != 'loading') {
               try {
@@ -229,7 +251,7 @@ void main() {
             }
           }
           // Invoke the painted callback before the next frame; it must read the new state.
-          t.widget<XbPlanNoticeCard>(find.byType(XbPlanNoticeCard)).onTap!();
+          t.widget<InkWell>(find.byKey(const ValueKey('home-volume'))).onTap!();
           await t.pumpAndSettle();
           if (scenario == 'changed-plan') {
             expect(
@@ -238,7 +260,9 @@ void main() {
             );
           } else {
             expect(find.byType(ResetTrafficPage), findsNothing);
-            expect(find.byType(XbTrafficNotice), findsOneWidget);
+            expect(find.byType(XbHomeQuota), findsOneWidget);
+            verifyNever(service.getPlans);
+            if (scenario != 'loading') expect(find.text('重置'), findsNothing);
           }
           expect(t.takeException(), isNull);
         });
@@ -272,7 +296,7 @@ void main() {
                   brandColor: const Color(0xffd92e1a),
                   child: XbShopNavigation(
                     onOpen: intents.add,
-                    child: const XbExpiryCard(),
+                    child: const XbHomeQuota(),
                   ),
                 ),
               ),
@@ -280,9 +304,9 @@ void main() {
           ),
         );
         await t.pumpAndSettle();
-        await t.tap(find.text('去续费'));
+        await t.tap(find.text('续费'));
         await t.pumpAndSettle();
-        await t.tap(find.text('去续费'));
+        await t.tap(find.text('续费'));
         expect(intents.map((intent) => intent.planId), [7, 7]);
         expect(identical(intents.first, intents.last), isFalse);
         expect(intents.every((intent) => intent.authenticated), isTrue);

@@ -1,0 +1,234 @@
+import 'dart:async';
+
+import 'package:fl_clash/xboard/config/xboard_config.dart';
+import 'package:fl_clash/xboard/models/xb_invite.dart';
+import 'package:fl_clash/xboard/pages/invite_commission_page.dart';
+import 'package:fl_clash/xboard/pages/share_friend_page.dart';
+import 'package:fl_clash/xboard/pages/xb_about_page.dart';
+import 'package:fl_clash/xboard/providers/invite_provider.dart';
+import 'package:fl_clash/xboard/providers/share_link_provider.dart';
+import 'package:fl_clash/xboard/util/app_version.dart';
+import 'package:fl_clash/xboard/widgets/xb_copy_action.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+
+const _links = XbShareLink(
+  enabled: true,
+  primaryUrl: 'https://download.example/',
+  backupUrl: 'https://backup.example/',
+);
+
+Finder _action(String label) => find.byWidgetPredicate(
+  (widget) => widget is XbCopyAction && widget.label == label,
+);
+
+Future<void> _tap(WidgetTester tester, String label) async {
+  final icon = find
+      .descendant(of: _action(label), matching: find.byType(Icon))
+      .last;
+  await tester.ensureVisible(icon);
+  await tester.tap(icon);
+  await tester.pump();
+}
+
+void _clipboard(WidgetTester tester, Future<void> Function(String) write) {
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    if (call.method == 'Clipboard.setData') {
+      await write((call.arguments as Map)['text'] as String);
+    }
+    return null;
+  });
+  addTearDown(
+    () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+  );
+}
+
+void _setup(WidgetTester tester, String brand, double width) {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = Size(width, 1200);
+  addTearDown(tester.view.reset);
+  XboardConfig.bind(
+    XboardConfig(
+      appName: brand,
+      flavorId: brand,
+      debug: true,
+      formA: true,
+      kIsTest: true,
+      subscribeUserAgent: 'fixture',
+      devApiEndpoint: '',
+      devSubscriptionEndpoint: '',
+    ),
+  );
+  addTearDown(XboardConfig.resetForTest);
+}
+
+void main() {
+  for (final brand in ['brand_a', 'brand_b']) {
+    for (final width in [390.0, 1100.0]) {
+      testWidgets('$brand $width 邀请码未就绪时不提供普通下载链接', (tester) async {
+        _setup(tester, brand, width);
+        final writes = <String>[];
+        _clipboard(tester, (text) async => writes.add(text));
+        await tester.pumpWidget(ProviderScope(
+          overrides: [
+            inviteInfoProvider.overrideWith((_) async => const XbInviteInfo(
+              code: null, registeredCount: 0, pendingYuan: 0, totalYuan: 0,
+              commissionRate: 10, commissionBalanceYuan: 0, accountBalanceYuan: 0,
+            )),
+            commissionRecordsProvider.overrideWith((_) async => []),
+            shareLinkProvider.overrideWith((_) async => _links),
+          ],
+          child: const MaterialApp(home: InviteCommissionPage()),
+        ));
+        await tester.pumpAndSettle();
+        expect(find.text('取得有效邀请码后，才可复制邀请链接。'), findsOneWidget);
+        expect(_action('主要地址'), findsNothing);
+        expect(_action('备用地址'), findsNothing);
+        expect(find.text('重新获取邀请码'), findsOneWidget);
+        expect(writes, isEmpty);
+      });
+
+      testWidgets('$brand $width 主备分享和邀请码独立计时，失败可选取并重试', (tester) async {
+        _setup(tester, brand, width);
+        final writes = <String>[];
+        _clipboard(tester, (text) async {
+          writes.add(text);
+          if (writes.length == 1) throw PlatformException(code: 'denied');
+        });
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              inviteInfoProvider.overrideWith(
+                (_) async => const XbInviteInfo(
+                  code: 'Ab2',
+                  registeredCount: 0,
+                  pendingYuan: 0,
+                  totalYuan: 0,
+                  commissionRate: 10,
+                  commissionBalanceYuan: 0,
+                  accountBalanceYuan: 0,
+                ),
+              ),
+              commissionRecordsProvider.overrideWith((_) async => []),
+              shareLinkProvider.overrideWith((_) async => _links),
+            ],
+            child: const MaterialApp(home: InviteCommissionPage()),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await _tap(tester, '主要地址');
+        expect(find.text('重试'), findsOneWidget);
+        expect(
+          tester.widget<SelectableText>(find.byType(SelectableText)).data,
+          writes.single,
+        );
+        expect(writes.single, startsWith('下载地址：${_links.primaryUrl}\n温馨提示：'));
+        expect(writes.single, endsWith('\n注册时填写我的邀请码：Ab2'));
+        await _tap(tester, '主要地址');
+        expect(find.byType(SelectableText), findsNothing);
+        expect(writes.last, writes.first);
+        await tester.pump(const Duration(seconds: 1));
+        await _tap(tester, '备用地址');
+        expect(writes.last, contains(_links.backupUrl));
+        await tester.pump(const Duration(seconds: 1));
+        await _tap(tester, '邀请码');
+        expect(writes.last, 'Ab2');
+        expect(find.text('已复制'), findsNWidgets(3));
+        for (final remaining in [2, 1, 0]) {
+          await tester.pump(const Duration(seconds: 1));
+          expect(find.text('已复制'), findsNWidgets(remaining));
+        }
+      });
+    }
+  }
+
+  testWidgets('游客分享保留提示；刷新、换号和离页丢弃迟到结果', (tester) async {
+    _setup(tester, 'brand_a', 390);
+    final pending = <Completer<void>>[];
+    final writes = <String>[];
+    _clipboard(tester, (text) {
+      writes.add(text);
+      pending.add(Completer<void>());
+      return pending.last.future;
+    });
+    var link = _links;
+    final container = ProviderContainer(
+      overrides: [
+        shareLinkProvider.overrideWith((_) async => link),
+        commissionReadOwnerProvider.overrideWith(
+          (_) => (CommissionSession(1), null),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: ShareFriendPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, '主要地址');
+    expect(writes.single, contains('请复制链接到浏览器中打开下载'));
+    expect(writes.single, isNot(contains('邀请码')));
+    link = const XbShareLink(
+      enabled: true,
+      primaryUrl: 'https://new.example/',
+      backupUrl: '',
+    );
+    container.invalidate(shareLinkProvider);
+    await tester.pumpAndSettle();
+    await _tap(tester, '主要地址');
+    expect(writes.last, contains(link.primaryUrl));
+    pending.first.completeError(PlatformException(code: 'late'));
+    await tester.pump();
+    expect(find.text('正在复制…'), findsOneWidget);
+    container.invalidate(commissionReadOwnerProvider);
+    await tester.pumpAndSettle();
+    pending[1].complete();
+    await tester.pump();
+    expect(find.text('已复制'), findsNothing);
+    await _tap(tester, '主要地址');
+    await tester.pumpWidget(const SizedBox.shrink());
+    pending.last.completeError(PlatformException(code: 'late'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('关于页桌面复制两个实际版本，失败可选取；手机只展示', (tester) async {
+    _setup(tester, 'brand_b', 1100);
+    PackageInfo.setMockInitialValues(
+      appName: 'Fixture',
+      packageName: 'test.fixture',
+      version: '0.9.5',
+      buildNumber: '60',
+      buildSignature: '',
+    );
+    final writes = <String>[];
+    _clipboard(tester, (text) async {
+      writes.add(text);
+      if (writes.length == 2) throw PlatformException(code: 'denied');
+    });
+    await tester.pumpWidget(
+      const ProviderScope(child: MaterialApp(home: XbAboutPage())),
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, '客户端版本');
+    await _tap(tester, '内核版本');
+    expect(writes, [xbDisplayVersionLabel(), '0.9.5']);
+    expect(
+      tester.widget<SelectableText>(find.byType(SelectableText)).data,
+      '0.9.5',
+    );
+    await _tap(tester, '内核版本');
+    expect(find.text('已复制'), findsNWidgets(2));
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(find.byType(XbCopyAction), findsNothing);
+    expect(find.text('内核 0.9.5'), findsOneWidget);
+  });
+}

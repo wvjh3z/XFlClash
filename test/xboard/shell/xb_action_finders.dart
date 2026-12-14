@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' show Text, Tooltip;
 
 /// Same action across a desktop text button and an Android capsule tooltip.
 Finder findActionLabel(Pattern pattern) {

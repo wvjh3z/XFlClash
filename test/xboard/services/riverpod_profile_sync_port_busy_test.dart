@@ -188,6 +188,7 @@ void main() {
       'logout',
       'dispose',
       'logout-after-commit',
+      'disconnect-at-commit',
       'persistent',
     ]) {
       test(
@@ -210,6 +211,7 @@ void main() {
             );
           }
           final setup = _Setup();
+          var coreReady = true;
           var current = true;
           var saves = 0;
           var held = true;
@@ -219,6 +221,7 @@ void main() {
             (ref) => RiverpodProfileSyncPort(
               ref,
               profileDatabase: db,
+              validationCoreReady: () => coreReady,
               profilePath: (id) async => '${dir.path}/$id.yaml',
               // Real file I/O, with core validation replaced; no production node data.
               saveProfile: (profile, bytes) async {
@@ -247,6 +250,7 @@ void main() {
           await holder.customStatement('BEGIN IMMEDIATE');
           inserts.onCommit = () {
             if (scenario == 'logout-after-commit') current = false;
+            if (scenario == 'disconnect-at-commit') coreReady = false;
           };
           inserts.onBusy = () async {
             if (scenario == 'persistent') return;
@@ -267,7 +271,25 @@ void main() {
                   label: brand == 'brand_a' ? 'OmoFly' : '袋鼠加速',
                   isSessionCurrent: () => current,
                 );
-            if (['recover', 'update', 'cold'].contains(scenario)) {
+            if (scenario == 'disconnect-at-commit') {
+              await expectLater(future, throwsA(isA<ProfileValidationDeferred>()));
+              expect(setup.applies, 0);
+              expect(container.read(currentProfileIdProvider), isNull);
+              expect((await db.profilesDao.query().get()).single.id, savedId);
+              expect(await File('${dir.path}/$savedId.yaml').readAsBytes(), [1, 2, 3]);
+              final reserved = savedId;
+              inserts.onCommit = null; // Only the first commit loses its Core.
+              coreReady = true;
+              final activated = await container.read(provider).putFileProfile(
+                profileId: reserved,
+                yamlBytes: Uint8List.fromList([1, 2, 3]),
+                label: brand,
+              );
+              expect(activated, reserved);
+              expect(container.read(currentProfileIdProvider), reserved);
+              expect(setup.applies, 1);
+              expect((await db.profilesDao.query().get()).single.id, reserved);
+            } else if (['recover', 'update', 'cold'].contains(scenario)) {
               expect(await future, savedId);
               expect(inserts.attempts, 2);
               expect(setup.applies, scenario == 'cold' ? 0 : 1);
@@ -307,7 +329,7 @@ void main() {
                 );
               }
             }
-            expect(saves, 1);
+            expect(saves, scenario == 'disconnect-at-commit' ? 2 : 1);
             expect(inserts.ids.toSet(), {savedId});
           } finally {
             if (held) await holder.customStatement('ROLLBACK');

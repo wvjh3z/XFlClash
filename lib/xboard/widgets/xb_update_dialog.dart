@@ -17,12 +17,13 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../providers/xboard_providers.dart';
 import '../providers/xboard_connectivity_provider.dart';
+import '../providers/update_diagnostic.dart';
 import '../services/xb_apk_downloader.dart';
 import '../services/xb_update_service.dart';
 import '../services/xb_update_sources.dart';
 import '../services/xb_update_region.dart';
 import '../services/xb_update_probe.dart';
-import 'xb_ui_kit.dart' show XbGradientAction;
+import 'xb_ui_kit.dart' show XbGradientAction, XbSecondaryAction;
 import 'xb_feedback.dart' show xbBrandColor;
 import 'xb_theme.dart' show xbShowDialog, XbTokens;
 
@@ -218,31 +219,36 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
 
     if (!mounted) return;
 
-    switch (result) {
-      case DownloadResult.success:
-        setState(() => _state = _DialogState.handedOff);
-        // Windows follows upstream: the interactive installer owns shutdown.
-        // Cancelling its UAC/wizard must not make this client exit prematurely.
-        if (Platform.isLinux) return;
-        // Android：安装器已调起，延迟关弹窗（给系统时间展示安装界面）
-        await Future.delayed(const Duration(milliseconds: 500));
-        if (mounted) Navigator.of(context).pop();
-      case DownloadResult.networkError:
-        setState(() {
-          _state = _DialogState.failed;
-          _errorMsg = _interrupted ?? '下载失败，网络异常';
-        });
-      case DownloadResult.busy:
-        setState(() {
-          _state = _DialogState.failed;
-          _errorMsg = '更新正在进行，请先完成或关闭已打开的安装器';
-        });
-      case DownloadResult.installFailed:
-        setState(() {
-          _state = _DialogState.failed;
-          _errorMsg = '安装启动失败，请手动安装';
-        });
+    if (!token.isCancelled) {
+      ref.read(updateDiagnosticProvider.notifier).record(result);
     }
+    final failure = switch (result) {
+      DownloadResult.success => null,
+      DownloadResult.networkError => _interrupted ?? '下载失败，网络异常',
+      DownloadResult.httpError => '下载服务器返回错误，请稍后重试或使用浏览器下载。',
+      DownloadResult.invalidResponse => '安装包响应异常或文件不完整，请重新下载。',
+      DownloadResult.mixedSourceError => '多条下载线路出现不同错误，请稍后重试或使用浏览器下载。',
+      DownloadResult.unexpectedError => '处理更新包时出现异常，请重试或使用浏览器下载。',
+      DownloadResult.storageError => '无法保存安装包，请检查可用空间和写入权限后重试。',
+      DownloadResult.installerDenied => '系统拒绝启动安装程序，请检查运行权限或手动安装。',
+      DownloadResult.installerInUse => '安装包正被占用，请关闭已有安装程序后重试。',
+      DownloadResult.installerMissing => '找不到安装包，请重新下载。',
+      DownloadResult.installerCancelled => '已取消安装，可稍后重试。',
+      DownloadResult.busy => '更新正在进行，请先完成或关闭已打开的安装器',
+      DownloadResult.installFailed => '安装启动失败，请手动安装',
+    };
+    if (failure != null) {
+      setState(() {
+        _state = _DialogState.failed;
+        _errorMsg = failure;
+      });
+      return;
+    }
+    setState(() => _state = _DialogState.handedOff);
+    // Windows keeps running until the interactive installer takes over.
+    if (Platform.isLinux) return;
+    await Future.delayed(const Duration(milliseconds: 500));
+    if (mounted) Navigator.of(context).pop();
   }
 
   void _recordProgress(CancelToken token, int received, int total) {
@@ -355,6 +361,7 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
       canPop: !_busy,
       child: AlertDialog(
         backgroundColor: t.sf2,
+        scrollable: true,
         // Keep the two-button layout width when the footer becomes a spinner
         // or progress bar. The route still constrains it on narrow screens.
         constraints: const BoxConstraints.tightFor(width: 272),
@@ -379,14 +386,7 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
             ),
           ],
         ),
-        content: _state == _DialogState.browser ||
-                _state == _DialogState.mobileConsent ||
-                _state == _DialogState.selecting ||
-                _state == _DialogState.downloading ||
-                _state == _DialogState.handedOff ||
-                (_state == _DialogState.initial && _info.force)
-            ? SingleChildScrollView(child: _buildContent(t, scheme))
-            : _buildContent(t, scheme),
+        content: _buildContent(t, scheme),
       ),
     );
   }
@@ -420,15 +420,15 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
         // Browser controls grow with text scaling; preserve existing states.
         if (_state == _DialogState.browser)
           ConstrainedBox(constraints: const BoxConstraints(minHeight: 118),
-              child: _buildFooter(t, scheme))
+              child: _buildFooter(scheme))
         else
-          ConstrainedBox(constraints: const BoxConstraints(minHeight: 84), child: Center(child: _buildFooter(t, scheme))),
+          ConstrainedBox(constraints: const BoxConstraints(minHeight: 84), child: Center(child: _buildFooter(scheme))),
       ],
     );
   }
 
   /// 原有状态底部高72；浏览器状态按文字与按钮内容自适应。
-  Widget _buildFooter(XbTokens t, ColorScheme scheme) {
+  Widget _buildFooter(ColorScheme scheme) {
     switch (_state) {
       case _DialogState.mobileConsent:
         return Column(mainAxisSize: MainAxisSize.min, children: [
@@ -443,7 +443,7 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
         return Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _initialButtons(t),
+            _initialButtons(),
             if (_info.force)
               const Padding(
                 padding: EdgeInsets.only(top: 10),
@@ -479,7 +479,7 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
                   style: TextStyle(fontSize: 12, color: scheme.error),
                 ),
               ),
-            _failedButtons(t),
+            _failedButtons(),
           ],
         );
     }
@@ -502,12 +502,11 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
             style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
         const SizedBox(height: 8),
         Row(children: [
-          Expanded(child: ConstrainedBox(constraints: const BoxConstraints(minHeight: 46), child: FilledButton(
-            style: FilledButton.styleFrom(padding: padding, backgroundColor: XbTokens.of(context).sfc, foregroundColor: XbTokens.of(context).on),
+          Expanded(child: XbSecondaryAction(
             onPressed: _busy ? null : _launchBrowser,
             child: Text(_browserOpening && !_switchingBrowserSource ? '正在打开…' : '重新打开',
                 textAlign: TextAlign.center, style: labelStyle),
-          ))),
+          )),
           const SizedBox(width: 11),
           Expanded(child: ConstrainedBox(constraints: const BoxConstraints(minHeight: 46), child: XbGradientAction(
             padding: padding,
@@ -520,65 +519,39 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
     );
   }
 
-  Widget _initialButtons(XbTokens t) {
+  Widget _initialButtons() {
     return Row(
       children: [
         if (!_info.force)
           Expanded(
-            child: SizedBox(
-              height: 46,
-              child: FilledButton(
-                onPressed: () => Navigator.of(context).pop(),
-                style: FilledButton.styleFrom(
-                  backgroundColor: t.sfc,
-                  foregroundColor: t.on,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(XbTokens.rMd),
-                  ),
-                ),
-                child: const Text('以后再说'),
-              ),
+            child: XbSecondaryAction(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('以后再说', textAlign: TextAlign.center),
             ),
           ),
         if (!_info.force) const SizedBox(width: 11),
         Expanded(
-          child: SizedBox(
-            height: 46,
-            child: XbGradientAction(
-              onPressed: _onUpdate,
-              child: const Text('立即更新'),
-            ),
+          child: XbGradientAction(
+            onPressed: _onUpdate,
+            child: const Text('立即更新', textAlign: TextAlign.center),
           ),
         ),
       ],
     );
   }
 
-  Widget _failedButtons(XbTokens t) {
+  Widget _failedButtons() {
     return Row(
       children: [
         Expanded(
-          child: SizedBox(
-            height: 46,
-            child: FilledButton(
-              onPressed: _fallbackToBrowser,
-              style: FilledButton.styleFrom(
-                backgroundColor: t.sfc,
-                foregroundColor: t.on,
-                elevation: 0,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(XbTokens.rMd),
-                ),
-              ),
-              child: const FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  '浏览器下载',
-                  maxLines: 1,
-                  style: TextStyle(fontSize: 14),
-                ),
+          child: XbSecondaryAction(
+            onPressed: _fallbackToBrowser,
+            child: const FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                '浏览器下载',
+                maxLines: 1,
+                style: TextStyle(fontSize: 14),
               ),
             ),
           ),
@@ -628,7 +601,7 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
               backgroundColor: scheme.primary.withValues(alpha: 0.2),
             ),
           ),
-          const SizedBox(height: 18), // 10px flex gap + 8px status margin
+          const SizedBox(height: 18), // 10 dp flex gap + 8 dp status margin
           Text(
             status,
             maxLines: transferring ? null : 1,

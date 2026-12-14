@@ -13,15 +13,26 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:fl_clash/xboard/widgets/xb_theme.dart' show XbTokens;
+import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbSecondaryAction;
 import '../../adapters/xb_nodes_adapter.dart';
+import '../../widgets/xb_login_progress.dart';
+import '../../../widgets/xb_components.dart' show XbSpinner;
 import '../../../providers/subscription_sync_status.dart';
-import '../../../services/xboard_subscription_service.dart';
 
 /// 当前线路卡。
 class XbLineCard extends ConsumerWidget {
-  const XbLineCard({super.key, this.onTapToNodes, this.embedded = false, this.blockedWithoutNodes = false});
+  const XbLineCard({
+    super.key,
+    this.onTapToNodes,
+    this.embedded = false,
+    this.blockedWithoutNodes = false,
+    this.blockedReason,
+    this.expired = false,
+  });
 
   final bool blockedWithoutNodes;
+  final String? blockedReason;
+  final bool expired;
 
   /// 点击切到节点 Tab 的回调（shell 注入）。带上当前生效节点的所属分组名 +
   /// 节点名，供节点页打开时定位到该分组并把该节点滚动到尽量居中。无选中则传 (null, null)。
@@ -33,10 +44,85 @@ class XbLineCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final progress = XbLoginProgress.of(context);
+    if (progress != null) {
+      final t = XbTokens.of(context);
+      final primary = Theme.of(context).colorScheme.primary;
+      final color = Theme.of(context).brightness == Brightness.dark
+          ? Color.lerp(primary, Colors.white, .45)!
+          : primary;
+      final retry = XbLoginProgress.foldedOf(context)?.retry;
+      final row = Padding(
+        padding: EdgeInsets.symmetric(
+          vertical: embedded ? 2 : 12,
+          horizontal: embedded ? 0 : 16,
+        ),
+        child: Row(
+          children: [
+            Container(
+              alignment: Alignment.center,
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: .08),
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: progress.busy
+                  ? XbSpinner(color: color, size: 19)
+                  : Icon(Icons.info_outline, color: color, size: 21),
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    progress.title,
+                    maxLines: retry == null ? 1 : null,
+                    overflow: retry == null ? TextOverflow.ellipsis : null,
+                    style: TextStyle(
+                      color: t.on,
+                      fontSize: embedded ? 15 : 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    progress.detail,
+                    maxLines: retry == null ? 1 : null,
+                    overflow: retry == null ? TextOverflow.ellipsis : null,
+                    style: TextStyle(color: t.onv, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            if (retry != null) ...[
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 48),
+                child: XbSecondaryAction(
+                  height: 40,
+                  onPressed: retry,
+                  child: const Text('重试'),
+                ),
+              ),
+            ] else if (!progress.busy)
+              Icon(Icons.chevron_right, color: t.onv),
+          ],
+        ),
+      );
+      final body = InkWell(
+        onTap: onTapToNodes == null ? null : () => onTapToNodes!(null, null),
+        borderRadius: BorderRadius.circular(12),
+        child: row,
+      );
+      return embedded ? body : Card(elevation: 0, color: t.card, child: body);
+    }
     final nodesAdapter = ref.watch(xbNodesAdapterProvider);
     final scheme = Theme.of(context).colorScheme;
 
-    final unavailable = blockedWithoutNodes && nodesAdapter.nodesView(ref).isEmpty;
+    final unavailable = blockedWithoutNodes;
     final selection = unavailable
         ? (group: null, node: null)
         : nodesAdapter.currentSelection(ref);
@@ -47,19 +133,20 @@ class XbLineCard extends ConsumerWidget {
     final String subtitle;
     if (hasSelection) {
       title = selection.node!;
-      subtitle =
-          selection.group != null ? '当前分组：${selection.group}' : '当前线路';
+      subtitle = ref.watch(nodeReadPhaseProvider) == NodeReadPhase.loading
+          ? '正在后台更新，当前线路可连接'
+          : selection.group != null
+          ? '当前分组：${selection.group}'
+          : '当前线路';
     } else {
-      title = '未选择线路';
-      final rejection = unavailable ? ref.watch(subscriptionSyncStatusProvider)?.outcome : null;
-      subtitle = unavailable
-          ? (rejection == XbSyncOutcome.noSubscription || rejection == XbSyncOutcome.subscriptionExpired
-              ? '当前套餐无可用线路' : '请检查网络并刷新节点')
-          : '连接后自动优选';
+      title = unavailable ? '暂无可用线路' : '未选择线路';
+      subtitle = expired
+          ? '套餐到期，续费后可用'
+          : unavailable ? blockedReason ?? '去节点页刷新，或查看套餐' : '连接后自动优选';
     }
 
     if (embedded) {
-      return _embeddedRow(context, ref, title, subtitle, selection);
+      return _embeddedRow(context, title, subtitle, selection, unavailable);
     }
 
     return Card(
@@ -72,7 +159,7 @@ class XbLineCard extends ConsumerWidget {
         borderRadius: BorderRadius.circular(16),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-          child: _row(scheme, title, subtitle),
+          child: _row(scheme, title, subtitle, unavailable, hasSelection),
         ),
       ),
     );
@@ -80,8 +167,13 @@ class XbLineCard extends ConsumerWidget {
 
   /// 嵌入模式：无 Card 外壳，直接行（外层标题卡提供卡片样式）。
   /// 原型 `.lrow`：左国旗方块 + 节点名（去旗）+ 分组 + chevron，与出口信息卡同语言。
-  Widget _embeddedRow(BuildContext context, WidgetRef ref, String title,
-      String subtitle, dynamic selection) {
+  Widget _embeddedRow(
+    BuildContext context,
+    String title,
+    String subtitle,
+    ({String? group, String? node}) selection,
+    bool unavailable,
+  ) {
     final t = XbTokens.of(context);
     final scheme = Theme.of(context).colorScheme;
     final (flag, name) = _splitFlag(title);
@@ -101,7 +193,10 @@ class XbLineCard extends ConsumerWidget {
                     width: 40,
                     height: 40,
                     child: Center(
-                      child: XbEmojiText(flag, style: const TextStyle(fontSize: 24)),
+                      child: XbEmojiText(
+                        flag,
+                        style: const TextStyle(fontSize: 24),
+                      ),
                     ),
                   )
                 : Container(
@@ -112,7 +207,11 @@ class XbLineCard extends ConsumerWidget {
                       color: t.sfc,
                       borderRadius: BorderRadius.circular(11),
                     ),
-                    child: Icon(Icons.lan_outlined, size: 19, color: t.onv),
+                    child: Icon(
+                      unavailable ? Icons.wifi_off : Icons.lan_outlined,
+                      size: 19,
+                      color: t.onv,
+                    ),
                   ),
             const SizedBox(width: 12),
             Expanded(
@@ -120,13 +219,16 @@ class XbLineCard extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
+                  _LineTitle(
+                    hasSelection: selection.node?.isNotEmpty == true,
+                    child: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 3),
@@ -134,7 +236,10 @@ class XbLineCard extends ConsumerWidget {
                     subtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                 ],
               ),
@@ -158,22 +263,35 @@ class XbLineCard extends ConsumerWidget {
     return (null, name);
   }
 
-  Widget _row(ColorScheme scheme, String title, String subtitle) {
+  Widget _row(
+    ColorScheme scheme,
+    String title,
+    String subtitle,
+    bool unavailable,
+    bool hasSelection,
+  ) {
     return Row(
       children: [
+        if (unavailable) ...[
+          Icon(Icons.wifi_off, size: 21, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 11),
+        ],
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              XbEmojiText(
-                title,
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w500,
-                  color: scheme.onSurface,
+              _LineTitle(
+                hasSelection: hasSelection,
+                child: XbEmojiText(
+                  title,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                    color: scheme.onSurface,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
               ),
               const SizedBox(height: 2),
               Text(
@@ -181,15 +299,57 @@ class XbLineCard extends ConsumerWidget {
                 // 长分组名单行省略，防折行撑高线路卡。
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: scheme.onSurfaceVariant,
-                ),
+                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
               ),
             ],
           ),
         ),
         Icon(Icons.chevron_right, color: scheme.onSurfaceVariant),
+      ],
+    );
+  }
+}
+
+/// A kept-alive home tab must not replay a completion from another page.
+class _LineTitle extends StatefulWidget {
+  const _LineTitle({required this.hasSelection, required this.child});
+  final bool hasSelection;
+  final Widget child;
+
+  @override
+  State<_LineTitle> createState() => _LineTitleState();
+}
+
+class _LineTitleState extends State<_LineTitle> {
+  int? _hiddenRevision;
+
+  @override
+  Widget build(BuildContext context) {
+    final revision = XbLoginProgress.readyRevisionOf(context);
+    if (!TickerMode.valuesOf(context).enabled ||
+        ModalRoute.isCurrentOf(context) == false ||
+        !widget.hasSelection) {
+      _hiddenRevision = revision;
+    }
+    if (revision == null || revision == _hiddenRevision) return widget.child;
+    final color = XbTokens.of(context).onOk;
+    return Row(
+      children: [
+        Flexible(child: widget.child),
+        const SizedBox(width: 6),
+        Icon(Icons.check_circle_rounded, size: 14, color: color),
+        const SizedBox(width: 3),
+        Semantics(
+          liveRegion: true,
+          child: Text(
+            '已就绪',
+            style: TextStyle(
+              fontSize: 11,
+              color: color,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
       ],
     );
   }

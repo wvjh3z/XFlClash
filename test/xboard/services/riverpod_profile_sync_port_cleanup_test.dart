@@ -17,13 +17,14 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _FakeSetupAction extends SetupAction {
   final List<bool> statusCalls = [];
+  bool accepted = true;
   @override
   void build() {}
 
   @override
   Future<bool> setRunning(bool isStart, {bool initialize = false}) async {
     statusCalls.add(isStart);
-    return true;
+    return accepted;
   }
 }
 
@@ -135,6 +136,17 @@ void main() {
     await port.deleteProfile(1);
     expect(setup.statusCalls, [false]);
     expect(await db.profilesDao.query().get(), isEmpty);
+  });
+
+  test('停用未成功时报告失败，保留所选配置及文件供排查', () async {
+    await seed(1, 'account');
+    final port = portFor(selectedId: 1);
+    setup.accepted = false;
+    await expectLater(port.deleteProfile(1), throwsStateError);
+    expect(setup.statusCalls, [false]);
+    expect(container!.read(currentProfileIdProvider), 1);
+    expect((await db.profilesDao.query().get()).single.id, 1);
+    expect(await File(pathFor(1)).exists(), isTrue);
   });
 
   test('正在使用被清理的账号 Profile 时停用并清选择，等待 DB 和文件删除', () async {

@@ -40,6 +40,7 @@ import 'package:fl_clash/xboard/services/xb_update_service.dart';
 import 'package:fl_clash/xboard/util/app_version.dart';
 import 'package:fl_clash/xboard/util/format.dart';
 import 'package:fl_clash/xboard/widgets/xb_components.dart';
+import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbSecondaryAction, XbGradientAction, XbIconBadge;
 import 'package:fl_clash/xboard/widgets/xb_plan_notice_card.dart';
 import 'package:fl_clash/xboard/widgets/xb_feedback.dart'
     show xbConfirm, xbBrandColor, xbToast, xbRefreshSuccess, xbRefreshFailure;
@@ -48,6 +49,8 @@ import 'package:fl_clash/xboard/widgets/xb_theme.dart'
     show xbDialogRoute, xbPush, xbShowDialog, XbTokens;
 import 'package:fl_clash/xboard/pages/xb_about_page.dart';
 import '../../widgets/xb_content_header.dart';
+import '../../widgets/xb_login_progress.dart';
+import '../../../sdk/xboard_service.dart' show XboardDisplayReads;
 import '../../widgets/xb_responsive.dart';
 import '../../widgets/xb_tab_refresh_indicator.dart';
 import 'xb_settings_page.dart';
@@ -59,7 +62,13 @@ const _resetThreshold = 0.90;
 final _rebateRateProvider = FutureProvider.autoDispose<int?>((ref) async {
   if (ref.watch(authStateProvider) != AuthState.authenticated) return null;
   final recovery = retryReadOnRecovery(ref);
-  final result = await ref.watch(xboardServiceProvider).getInviteInfo();
+  final service = ref.watch(xboardServiceProvider);
+  if (service is XboardDisplayReads) {
+    final result = await (service as XboardDisplayReads).getCommissionRate();
+    if (result case XbFailure(:final error)) recovery(error);
+    return result.dataOrNull;
+  }
+  final result = await service.getInviteInfo();
   if (result case XbFailure(:final error)) recovery(error);
   return result.dataOrNull?.commissionRate;
 }, retry: (_, _) => null);
@@ -96,6 +105,7 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
   /// 按钮与下拉共用刷新中状态和 60 秒冷却。
   bool _refreshing = false;
   bool _retrying = false;
+  bool _visited = false;
 
   bool _skeletonLoading(AsyncValue<XbDomainSubscription> profile) =>
       profile.isLoading && !profile.hasValue;
@@ -168,10 +178,15 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
         setState(() {
           _refreshing = false;
           _retrying = false;
+          _visited = false;
         });
       }
     });
     final isGuest = ref.watch(authStateProvider) != AuthState.authenticated;
+    if (widget.active && !isGuest) _visited = true;
+    final rebateRate = _visited && !isGuest
+        ? ref.watch(_rebateRateProvider).asData?.value
+        : null;
     final profile = isGuest ? null : ref.watch(userProfileProvider);
     if (widget.active && CrispSupportService.isEnabled && !CrispSupportService.usesExternalBrowser &&
         (isGuest || (profile?.asData != null && !profile!.isLoading && !profile.hasError))) {
@@ -196,20 +211,18 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
           final accountBlock = isGuest
               ? _GuestCard(onTapLogin: widget.onTapLogin)
               : stale != null
-                  ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                      Semantics(
-                        label: '上次同步的账号资料',
-                        child: IgnorePointer(child: _AccountCard(sub: stale, active: widget.active, now: widget.now, large: isDesktop)),
+                  ? Semantics(
+                      label: '上次同步的账号资料',
+                      child: _AccountCard(
+                        sub: stale, active: widget.active, now: widget.now, large: isDesktop,
+                        stale: true,
+                        retryAccount: profile!.hasError && !profile.isLoading ? _retryAccount : null,
                       ),
-                      if (profile!.hasError && !profile.isLoading) ...[
-                        const SizedBox(height: 12),
-                        _AccountSyncNotice(onRetry: _retryAccount),
-                      ],
-                    ])
+                    )
               : skeleton
-                  ? const _AccountSkeleton()
+                  ? _AccountSkeleton(large: isDesktop)
                   : profile!.when(
-                      loading: () => const _AccountSkeleton(),
+                      loading: () => _AccountSkeleton(large: isDesktop),
                       error: (error, stack) => Container(
                         key: const ValueKey('mine-account-surface'),
                         constraints: _accountCardSize(context, isDesktop),
@@ -231,7 +244,7 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
                       data: (sub) => _AccountCard(sub: sub, active: widget.active, now: widget.now, large: isDesktop),
                     );
 
-          // 宽窗口双栏（C-分支，原型对齐）：左=信息卡/按钮 + 账户组；右=应用组。
+          // 宽窗口左栏放账号、订单与退出，右栏放帮助与应用。
           if (isDesktop) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -271,7 +284,8 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
                                       const SizedBox(height: 8),
                                       _SettingsSection(
                                         isGuest: isGuest,
-                                        showApp: false,
+                                        rebateRate: rebateRate,
+                                        showSupportAndApp: false,
                                         large: true,
                                       ),
                                     ],
@@ -281,9 +295,8 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
                                 Expanded(
                                   child: _SettingsSection(
                                     isGuest: isGuest,
-                                    showAccount: false,
+                                    showOrders: false,
                                     large: true,
-                                    hideSettingsEntry: true,
                                   ),
                                 ),
                               ],
@@ -307,7 +320,7 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
               const SizedBox(height: 16),
               accountBlock,
               const SizedBox(height: 16),
-              _SettingsSection(isGuest: isGuest),
+              _SettingsSection(isGuest: isGuest, rebateRate: rebateRate),
               if (isGuest) _GuestTermsFooter(),
             ],
           );
@@ -421,9 +434,13 @@ class _AccountCard extends StatefulWidget {
     this.active = true,
     this.now,
     this.large = false,
+    this.stale = false,
+    this.retryAccount,
   });
 
   final XbDomainSubscription sub;
+  final bool stale;
+  final VoidCallback? retryAccount;
 
   /// 变为可见时播放「流量数字 count-up + 进度条填充」动画（从 0 到终值）。
   final bool active;
@@ -441,6 +458,29 @@ class _AccountCard extends StatefulWidget {
 
 class _AccountCardState extends State<_AccountCard>
     with SingleTickerProviderStateMixin {
+  bool _copyingEmail = false;
+
+  Future<void> _copyEmail() async {
+    if (_copyingEmail || widget.stale || !widget.active) return;
+    final sub = widget.sub;
+    _copyingEmail = true;
+    var copied = false;
+    try {
+      await Clipboard.setData(ClipboardData(text: sub.email));
+      copied = true;
+    } on Exception {
+      // The OS may deny clipboard access. Keep the original action available.
+    } finally {
+      _copyingEmail = false;
+    }
+    if (!mounted || !widget.active || widget.stale ||
+        sub.uuid != widget.sub.uuid || sub.email != widget.sub.email ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return;
+    }
+    xbToast(context, copied ? '已复制邮箱' : '邮箱复制失败，请重试');
+  }
+
   /// 填充进度 0→1：同时驱动已用流量数字 count-up、已用百分比、进度条填充。
   /// 在卡片变可见（active=true）时从 0 重放；reduce-motion 时直接置 1（无动画）。
   late final AnimationController _fill = AnimationController(
@@ -494,13 +534,20 @@ class _AccountCardState extends State<_AccountCard>
     const white = Colors.white;
     final white70 = Colors.white.withValues(alpha: 0.88);
     final usedGb = sub.usedBytes / (1024 * 1024 * 1024);
+    final lines = XbLoginProgress.foldedOf(context);
+    final retry = widget.stale ? widget.retryAccount : lines?.retry;
+    final status = widget.stale
+        ? retry == null ? '正在同步账号资料…' : '当前显示上次资料，请刷新重试。'
+        : lines?.title;
+    final reset = _resetText(sub, now: widget.now);
+    final expiry = _expireText(sub, now: widget.now);
 
     return Container(
       key: const ValueKey('mine-account-surface'),
       constraints: _accountCardSize(context, large),
       padding: large
-          ? const EdgeInsets.fromLTRB(24, 22, 24, 22)
-          : const EdgeInsets.fromLTRB(18, 16, 18, 16),
+          ? const EdgeInsets.fromLTRB(24, 22, 24, 0)
+          : const EdgeInsets.fromLTRB(18, 16, 18, 0),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(XbTokens.rLg),
         gradient: LinearGradient(
@@ -564,10 +611,7 @@ class _AccountCardState extends State<_AccountCard>
               // 复制邮箱（已登录账号卡，原型 .cmpcopy）：点击写剪贴板 + toast。
               const SizedBox(width: 6),
               InkWell(
-                onTap: () {
-                  Clipboard.setData(ClipboardData(text: sub.email));
-                  xbToast(context, '已复制邮箱');
-                },
+                onTap: widget.stale ? null : _copyEmail,
                 borderRadius: BorderRadius.circular(6),
                 child: Padding(
                   padding: const EdgeInsets.all(3),
@@ -642,22 +686,40 @@ class _AccountCardState extends State<_AccountCard>
               ),
             ),
           ),
-          const SizedBox(height: 11),
-          // 到期行（保持原风格）。
-          _InfoRow(
-            icon: Icons.event,
-            text: _expireText(sub, now: widget.now),
-            color: white70,
-          ),
-          // 流量重置行（有重置日才显示，保持原风格）。
-          if (_resetText(sub, now: widget.now) != null) ...[
-            const SizedBox(height: 3),
-            _InfoRow(
-              icon: Icons.autorenew,
-              text: _resetText(sub, now: widget.now)!,
-              color: white70,
-            ),
+          if (reset != null) ...[
+            const SizedBox(height: 11),
+            _InfoRow(icon: Icons.event, text: expiry, color: white70),
           ],
+          // Keep the original line in layout even when it wraps on a small
+          // display. The transient status never contributes to card height.
+          Stack(children: [
+            Visibility(
+              visible: status == null,
+              maintainSize: true,
+              maintainAnimation: true,
+              maintainState: true,
+              child: Padding(
+                padding: EdgeInsets.only(top: reset == null ? 11 : 3, bottom: large ? 22 : 16),
+                child: _InfoRow(
+                  icon: reset == null ? Icons.event : Icons.autorenew,
+                  text: reset ?? expiry,
+                  color: white70,
+                ),
+              ),
+            ),
+            if (status != null)
+              Positioned.fill(
+                child: InkWell(
+                  onTap: retry,
+                  borderRadius: BorderRadius.circular(8),
+                  child: _AccountStatus(
+                    label: status,
+                    busy: widget.stale ? retry == null : lines!.busy,
+                    action: retry == null ? null : widget.stale ? '刷新' : '重试',
+                  ),
+                ),
+              ),
+          ]),
         ],
       ),
     );
@@ -710,7 +772,8 @@ class _InfoRow extends StatelessWidget {
 
 /// 加载骨架（已登录未就绪，R6.9），不附加刷新横幅。
 class _AccountSkeleton extends StatelessWidget {
-  const _AccountSkeleton();
+  const _AccountSkeleton({required this.large});
+  final bool large;
 
   @override
   Widget build(BuildContext context) {
@@ -720,6 +783,8 @@ class _AccountSkeleton extends StatelessWidget {
       children: [
         // 白底骨架卡（原型 .plancmp.plan-skel，紧凑无头像）。
         Container(
+          key: const ValueKey('mine-account-surface'),
+          constraints: _accountCardSize(context, large),
           padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
           decoration: BoxDecoration(
             color: t.card,
@@ -731,7 +796,7 @@ class _AccountSkeleton extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // 套餐名行（无头像）。
-              XbSkeletonBar(widthFactor: 0.55, height: 15),
+              Text('正在同步账号资料…', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
               SizedBox(height: 11),
               // 流量数字行。
               XbSkeletonBar(widthFactor: 0.46, height: 22),
@@ -752,135 +817,148 @@ class _AccountSkeleton extends StatelessWidget {
   }
 }
 
-class _AccountSyncNotice extends StatelessWidget {
-  const _AccountSyncNotice({required this.onRetry});
-  final VoidCallback onRetry;
+const _accountInfoIcon = Icons.info_outline;
+
+class _AccountStatus extends StatelessWidget {
+  const _AccountStatus({required this.label, required this.busy, this.action});
+  final String label;
+  final bool busy;
+  final String? action;
 
   @override
-  Widget build(BuildContext context) => XbPlanNoticeCard(
-    title: '账号资料同步失败',
-    desc: '当前显示上次资料，请刷新重试。',
-    icon: Icons.access_time,
-    urgent: false,
-    actionLabel: '刷新',
-    onTap: onRetry,
-  );
+  Widget build(BuildContext context) {
+    const text = TextStyle(color: Colors.white, fontSize: 12);
+    return Semantics(
+      key: const ValueKey('login-mine-progress'),
+      liveRegion: true,
+      child: Row(children: [
+        if (busy) const XbSpinner(color: Colors.white, size: 14, stroke: 1.8)
+        else const Icon(_accountInfoIcon, color: Colors.white, size: 15),
+        const SizedBox(width: 6),
+        Expanded(child: Text(label, style: text, maxLines: 1, overflow: TextOverflow.ellipsis)),
+        if (action != null) ...[
+          const SizedBox(width: 6),
+          Text(action!, style: text.copyWith(fontWeight: FontWeight.w700)),
+          const Icon(Icons.refresh, color: Colors.white, size: 15),
+        ],
+      ]),
+    );
+  }
 }
 
-/// 游客引导卡（R6.10）—— 原型灰渐变卡（与账号卡同布局，未登录用灰色，白字 + 白登录按钮）。
-class _GuestCard extends StatelessWidget {
+/// 游客只有登录入口，不提前读取或推测账号资料。
+class _GuestCard extends ConsumerWidget {
   const _GuestCard({this.onTapLogin});
 
   final VoidCallback? onTapLogin;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final white70 = Colors.white.withValues(alpha: 0.88);
-    // 暗色模式优化：浅灰渐变在深背景上过亮刺眼 → 改用低饱和深灰卡 + 品牌色 CTA；
-    // 亮色保持原型 mineGuest 灰渐变（#8a909e → #5a606e）+ 白底按钮。
-    final gradientColors = isDark
-        ? const [Color(0xFF333845), Color(0xFF24272F)]
-        : const [Color(0xFF8A909E), Color(0xFF5A606E)];
-    return Container(
+    final t = XbTokens.of(context);
+    final card = Container(
       padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(XbTokens.rLg),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: gradientColors,
-        ),
-        border: isDark ? Border.all(color: scheme.outlineVariant) : null,
-        boxShadow: [
-          BoxShadow(
-            color: isDark
-                ? Colors.black.withValues(alpha: 0.35)
-                : const Color(0x4D3C4250),
-            blurRadius: isDark ? 24 : 44,
-            offset: const Offset(0, 14),
-            spreadRadius: -16,
-          ),
-        ],
+        color: t.actionSurface,
+        border: Border.all(color: t.line),
+        boxShadow: t.shadow1,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          // 未登录标题（无头像，紧凑版）—— 文案居中（与原型一致）。
-          const Text(
-            '未登录',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-              color: Colors.white,
+          Row(children: [
+            XbIconBadge(
+              icon: Icons.person_outline, size: 46, iconSize: 24,
+              background: scheme.primary.withValues(alpha: .09),
+              iconColor: t.alertInk,
             ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '登录后同步专属节点与套餐',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 12, color: white70),
-          ),
-          const SizedBox(height: 13),
-          // CTA：亮色=白底/品牌字（灰卡高对比，原型）；暗色=品牌红底/白字（不刺眼、更协调）。
+            const SizedBox(width: 13),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('未登录', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: t.on)),
+              const SizedBox(height: 4),
+              Text('登录后查看套餐、线路和订单', style: TextStyle(fontSize: 12, color: t.onv)),
+            ])),
+          ]),
+          const SizedBox(height: 18),
           SizedBox(
             width: double.infinity,
-            child: FilledButton.icon(
+            child: XbGradientAction(
               onPressed: onTapLogin,
-              icon: const Icon(Icons.login, size: 18),
-              label: const Text('登录 / 注册'),
-              style: FilledButton.styleFrom(
-                backgroundColor: isDark ? scheme.primary : Colors.white,
-                foregroundColor: isDark ? Colors.white : scheme.primary,
-              ),
+              height: 44,
+              child: const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Icon(Icons.login, size: 18),
+                SizedBox(width: 7),
+                Flexible(child: Text('登录 / 注册')),
+              ]),
             ),
           ),
         ],
       ),
     );
+    if (!ref.watch(logoutCleanupWarningProvider)) return card;
+    // Keep this on the guest page: another dialog can cover it without being
+    // dismissed or consuming a transient toast while the user cannot see it.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          liveRegion: true,
+          child: XbPlanNoticeCard(
+            title: '已退出当前会话，部分清理未完成',
+            desc: '请检查本机的连接、订阅配置及登录状态。',
+            icon: _accountInfoIcon,
+            urgent: false,
+            actionLabel: '知道了',
+            onTap: () => ref.read(logoutCleanupWarningProvider.notifier).dismiss(),
+          ),
+        ),
+        card,
+      ],
+    );
   }
 }
 
-/// 设置入口区（原型分「账户 / 应用」两组，R6.8/R6.11）。
+/// 移动端单列展示三组入口；桌面按订单、帮助与应用分栏。
 class _SettingsSection extends ConsumerWidget {
   const _SettingsSection({
     required this.isGuest,
-    this.showAccount = true,
-    this.showApp = true,
+    this.rebateRate,
+    this.showOrders = true,
+    this.showSupportAndApp = true,
     this.large = false,
-    this.hideSettingsEntry = false,
   });
 
   final bool isGuest;
 
-  /// 桌面双栏：左栏只渲染账户组、右栏只渲染应用组；移动端两者都渲染。
-  final bool showAccount;
-  final bool showApp;
+  final int? rebateRate;
+  final bool showOrders;
+  final bool showSupportAndApp;
 
   /// 桌面放大态（原型 `.minelist .li` 桌面精修）：列表行更高、图标更大、字号更大。
   final bool large;
 
-  /// 隐藏「设置」入口（桌面有独立「设置」Tab → 我的 Tab 不再重复；移动端 3-Tab 无独立
-  /// 设置 Tab → 必须保留，默认 false）。仅影响应用组内「设置」行，关于/退出登录不受影响。
-  final bool hideSettingsEntry;
-
   /// 退出登录二次确认（破坏性操作，原型 15b）：destructive 红确认键。确认后执行登出编排
   /// （清本地凭据、归属配置和缓存）并等待清理；Xboard 没有服务端注销端点。
   Future<void> _confirmLogout(BuildContext context, WidgetRef ref) async {
+    final auth = ref.read(authStateProvider.notifier);
+    final revision = auth.sessionRevision;
     final ok = await xbConfirm(
       context,
       title: '退出登录',
-      message: '退出后需重新登录才能连接和管理套餐，确定退出吗？',
+      message: '退出时将尝试断开使用本账号配置的连接，并清理本设备上该账号的订阅配置。重新登录后可再次同步。确定退出吗？',
       confirmLabel: '退出登录',
       centered: true,
       destructive: true,
     );
-    if (!ok || !context.mounted) return;
+    if (!ok || !context.mounted ||
+        ref.read(authStateProvider) != AuthState.authenticated ||
+        !identical(ref.read(authStateProvider.notifier), auth) ||
+        auth.sessionRevision != revision) {
+      return;
+    }
     // 退出会立即切换游客布局并卸载本设置区，不能再靠旧 context 关闭根弹窗。
     // 保存本次路由，只移除自己；清理期间有其他弹窗时也不误关栈顶。
-    final auth = ref.read(authStateProvider.notifier);
     final navigator = Navigator.of(context, rootNavigator: true);
     final loadingRoute = xbDialogRoute<void>(
       context: context,
@@ -900,19 +978,19 @@ class _SettingsSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final rebateRate = showAccount && !isGuest
-        ? ref.watch(_rebateRateProvider).asData?.value
-        : null;
+    final rebateRate = this.rebateRate;
+    Widget memberRow(XbListRow row) =>
+        isGuest ? Opacity(opacity: 0.45, child: row) : row;
+    final accent = Theme.of(context).colorScheme.primary;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (showAccount) ...[
-          // ── 账户组 ──
-          const XbGroupLabel('账户'),
+        if (showOrders) ...[
+          const XbGroupLabel('订单与返佣'),
           XbListCard(
             rows: [
-              ...[
-              XbListRow(
+              memberRow(XbListRow(
+                plainIcon: true,
                 icon: Icons.receipt_long,
                 label: '我的订单',
                 large: large,
@@ -925,9 +1003,10 @@ class _SettingsSection extends ConsumerWidget {
                         const OrderListPage(),
                         brandColor: xbBrandColor(),
                       ),
-              ),
+              )),
               // 游客不可点；后台下发有效比例时才显示品牌色角标。
-              XbListRow(
+              memberRow(XbListRow(
+                plainIcon: true,
                 icon: Icons.redeem,
                 label: '邀请返佣',
                 large: large,
@@ -943,10 +1022,18 @@ class _SettingsSection extends ConsumerWidget {
                         const InviteCommissionPage(),
                         brandColor: xbBrandColor(),
                       ),
-              ),
+              )),
+            ],
+          ),
+        ],
+        if (showSupportAndApp) ...[
+          const XbGroupLabel('帮助与支持'),
+          XbListCard(
+            rows: [
               // 使用教程（form-a）：需登录（知识库是 user 接口，带 token）。游客显示「登录后可见」、
               // 不可点；登录态 push 教程列表（仅后端「官方客户端」分类）。
-              XbListRow(
+              memberRow(XbListRow(
+                plainIcon: true,
                 icon: Icons.menu_book,
                 label: '使用教程',
                 large: large,
@@ -959,8 +1046,7 @@ class _SettingsSection extends ConsumerWidget {
                         const TutorialListPage(),
                         brandColor: xbBrandColor(),
                       ),
-              ),
-              ].map((row) => isGuest ? Opacity(opacity: 0.45, child: row) : row),
+              )),
               // 在线客服（D9 Crisp）：不登录也可用（游客匿名会话）。
               // websiteId 未配置（XboardConfig.crispWebsiteId 空）→ 隐藏入口，不暴露空会话。
               if (CrispSupportService.isEnabled)
@@ -968,15 +1054,14 @@ class _SettingsSection extends ConsumerWidget {
               _OfficialSiteRow(large: large),
             ],
           ),
-        ],
-        if (showApp) ...[
           // ── 应用组 ──
           const XbGroupLabel('应用'),
           XbListCard(
             rows: [
               // 「设置」入口：仅在无独立设置 Tab 时显示（移动端）。桌面有独立设置 Tab → 隐藏去重。
-              if (!hideSettingsEntry)
+              if (!large)
                 XbListRow(
+                  plainIcon: true,
                   icon: Icons.settings,
                   label: '设置',
                   large: large,
@@ -990,6 +1075,7 @@ class _SettingsSection extends ConsumerWidget {
               // 分享好友（form-a 分享功能）：免登录（ShareLink 是 guest 接口）—— 游客也可点，
               // 打开仅展示下载落地页主/备地址供分享，无邀请码 / 无佣金。
               XbListRow(
+                plainIcon: true,
                 icon: Icons.share,
                 label: '分享好友',
                 large: large,
@@ -1000,17 +1086,22 @@ class _SettingsSection extends ConsumerWidget {
                 ),
               ),
               _AboutRow(large: large),
-              if (!isGuest)
-                XbListRow(
-                  icon: Icons.logout,
-                  label: '退出登录',
-                  large: large,
-                  danger: true,
-                  showChevron: false,
-                  // 破坏性操作二次确认（与「取消订单」一致），确认后执行登出（◇ 复用形态 B 编排，R6.11）。
-                  onTap: () => _confirmLogout(context, ref),
-                ),
             ],
+          ),
+        ],
+        if (showOrders && !isGuest) ...[
+          SizedBox(height: large ? 24 : 18),
+          XbSecondaryAction(
+            height: large ? 48 : 46,
+            onPressed: () => _confirmLogout(context, ref),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.logout, size: 18, color: accent),
+                const SizedBox(width: 9),
+                Text('退出登录', style: TextStyle(color: accent)),
+              ],
+            ),
           ),
         ],
       ],
@@ -1057,6 +1148,7 @@ class _AboutRow extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final hasUpdate = ref.watch(availableUpdateProvider) != null;
     return XbListRow(
+      plainIcon: true,
       icon: Icons.info_outline,
       label: '关于',
       large: large,
@@ -1140,6 +1232,7 @@ class _OfficialSiteRowState extends ConsumerState<_OfficialSiteRow> with XbSubmi
 
   @override
   Widget build(BuildContext context) => XbListRow(
+    plainIcon: true,
     icon: Icons.language, label: submitting ? '正在打开官网…' : '打开官网', large: widget.large,
     showChevron: !submitting, onTap: submitting ? null : () => runSubmit(_open),
   );
@@ -1356,27 +1449,46 @@ class _SupportRowState extends ConsumerState<_SupportRow>
     });
     final open = submitting ? null : () => runSubmit(() => _openSupport(context, ref));
     if (widget.floating) {
-      final brand = xbBrandColor();
+      final t = XbTokens.of(context);
       return Material(
-        elevation: 2,
-        borderRadius: BorderRadius.circular(24),
+        color: t.card,
+        elevation: 3,
+        shadowColor: const Color(0x14081529),
+        shape: StadiumBorder(side: BorderSide(color: t.line)),
         clipBehavior: Clip.antiAlias,
-        child: Ink(
-          decoration: BoxDecoration(
-            color: submitting ? XbTokens.busyActionFill(brand) : null,
-            gradient: submitting ? null : LinearGradient(colors: [Color.lerp(brand, Colors.white, 0.16)!, brand]),
-          ),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            TextButton(onPressed: open, child: Text(submitting ? '正在打开客服…' : '继续聊天', style: const TextStyle(color: Colors.white))),
-            Container(width: 1, height: 16, color: Colors.white38),
-            IconButton(tooltip: '隐藏聊天入口', icon: const Icon(Icons.close, color: Colors.white, size: 18),
-              onPressed: submitting ? null : () =>
-                  ref.read(_resumeChatProvider.notifier).setVisible(false)),
-          ]),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextButton(
+              onPressed: open,
+              style: TextButton.styleFrom(
+                foregroundColor: t.on,
+                disabledForegroundColor: t.onv,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.forum, color: xbBrandColor(), size: 18),
+                  const SizedBox(width: 7),
+                  Text(submitting ? '正在打开客服…' : '继续聊天'),
+                ],
+              ),
+            ),
+            Container(width: 1, height: 18, color: t.line),
+            IconButton(
+              tooltip: '隐藏聊天入口',
+              icon: Icon(Icons.close, color: t.onv, size: 18),
+              onPressed: submitting
+                  ? null
+                  : () => ref.read(_resumeChatProvider.notifier).setVisible(false),
+            ),
+          ],
         ),
       );
     }
     return XbListRow(
+    plainIcon: true,
     icon: Icons.support_agent,
     label: submitting ? '正在打开客服…' : '在线客服',
     large: widget.large,

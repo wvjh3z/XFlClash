@@ -17,6 +17,7 @@ import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/subscription_sync_status.dart';
 import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
+import 'package:fl_clash/xboard/pages/reset_traffic_page.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/nodes_tab.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/xb_node_group.dart';
@@ -114,7 +115,7 @@ void main() {
     expect(find.text('立即登录', findRichText: true), findsOneWidget);
   });
 
-  testWidgets('Android 游客使用淡品牌底徽标与白字渐变登录按钮，键盘可进入', (
+  testWidgets('Android 游客使用锁形地球插图与白字渐变登录按钮，键盘可进入', (
     tester,
   ) async {
     const brand = Color(0xFFD92E1A);
@@ -129,14 +130,8 @@ void main() {
       onTapLogin: () => logins++,
     );
     final badge = find.byKey(const ValueKey('nodes-guest-badge'));
-    expect(tester.getSize(badge), const Size(80, 80));
-    final globe = find.descendant(of: badge, matching: find.byIcon(Icons.public));
-    expect(tester.widget<Icon>(globe).size, 36);
-    final badgeDecoration = tester.widget<DecoratedBox>(badge).decoration as BoxDecoration;
-    expect((badgeDecoration.gradient! as LinearGradient).colors, [
-      Color.alphaBlend(brand.withValues(alpha: 0.14), XbTokens.light.sfc),
-      XbTokens.light.sfc,
-    ]);
+    expect(tester.getSize(badge), const Size(150, 102));
+    expect(find.text('登录账号后，自动同步套餐和可用线路。'), findsOneWidget);
 
     final gradient = find.byKey(const ValueKey('nodes-guest-login-gradient'));
     final loginDecoration = tester.widget<DecoratedBox>(
@@ -214,6 +209,47 @@ void main() {
     expect(login, findsOneWidget);
   });
 
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('服务端用尽、本地仅 80%：重置解释冲突且不下单 width=$width', (tester) async {
+      tester.view.physicalSize = Size(width, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await pumpNodes(tester, auth: AuthState.authenticated, extraOverrides: [
+        userProfileProvider.overrideWith((_) async => const XbDomainSubscription(
+          email: 'fixture@example.invalid', uuid: 'fixture', planId: 1,
+          totalBytes: 100, usedBytes: 80,
+        )),
+      ]);
+      final c = ProviderScope.containerOf(tester.element(find.byType(NodesTab)));
+      c.read(subscriptionSyncStatusProvider.notifier).publish(
+        XbSyncOutcome.trafficExhausted, c.read(authStateProvider.notifier).sessionRevision,
+      );
+      await tester.pump();
+      await tester.tap(find.text('重置流量'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.textContaining('请到「我的」刷新账号资料后重试'), findsOneWidget);
+      expect(find.byType(ResetTrafficPage), findsNothing);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+    });
+  }
+
+  testWidgets('流量用尽提供重置和换套餐，提示有效期不变', (tester) async {
+    await pumpNodes(tester, auth: AuthState.authenticated, extraOverrides: [
+      userProfileProvider.overrideWith((_) async => const XbDomainSubscription(
+        email: 'fixture@example.invalid', uuid: 'fixture', planId: 1,
+        totalBytes: 1024, usedBytes: 1024,
+      )),
+    ]);
+    expect(find.byKey(const ValueKey('nodes-exhausted-art')), findsOneWidget);
+    expect(find.text('重置流量'), findsOneWidget);
+    expect(find.text('购买 / 更改套餐'), findsOneWidget);
+    expect(find.text('重置流量不会延长套餐有效期'), findsOneWidget);
+    expect(find.text('刷新节点'), findsOneWidget);
+  });
+
   testWidgets('已登录 + 无分组 → 空态引导续费（R4.6）', (tester) async {
     await pumpNodes(tester, auth: AuthState.authenticated, extraOverrides: [
       userProfileProvider.overrideWith((_) async => const XbDomainSubscription(
@@ -221,7 +257,8 @@ void main() {
       )),
     ]);
     expect(find.text('当前无可用线路', findRichText: true), findsOneWidget);
-    // 按钮文案：续费 / 购买（用户可能无套餐需新购）。
+    expect(find.byKey(const ValueKey('nodes-empty-art')), findsOneWidget);
+    expect(find.textContaining('已购买套餐？请先刷新节点。'), findsOneWidget);
     expect(find.text('前往续费 / 购买', findRichText: true), findsOneWidget);
     // 空态内不再放「刷新重试」（右上角已有「刷新节点」）。
     expect(find.text('刷新重试', findRichText: true), findsNothing);
@@ -327,6 +364,37 @@ void main() {
     // 切到香港组 → 显示其节点（选中行可见），不显示智能优选组节点。
     expect(find.text('🇭🇰 香港 BGP 02', findRichText: true), findsOneWidget);
     expect(find.text('🇯🇵 东京 IEPL 02', findRichText: true), findsNothing);
+  });
+
+  testWidgets('退出换号：同名分组不继承旧选择和首页滚动目标', (tester) async {
+    await pumpNodes(
+      tester,
+      auth: AuthState.authenticated,
+      tab: _multiTab(),
+      targetGroup: '香港',
+      targetNode: '🇭🇰 香港 BGP 02',
+      targetNonce: 1,
+    );
+    await tester.pumpAndSettle();
+    final hk = find.text('🇭🇰 香港 BGP 02', findRichText: true);
+    XbNodeGroup hkGroup() => tester.widget<XbNodeGroup>(
+      find.ancestor(of: hk, matching: find.byType(XbNodeGroup)),
+    );
+    expect(hkGroup().scrollToNode, '🇭🇰 香港 BGP 02');
+
+    final auth = ProviderScope.containerOf(tester.element(find.byType(NodesTab)))
+        .read(authStateProvider.notifier);
+    auth.markUnauthenticated();
+    await tester.pumpAndSettle();
+    auth.startAuthenticating();
+    await tester.pump();
+    auth.markAuthenticated();
+    await tester.pumpAndSettle();
+    expect(find.text('🇯🇵 东京 IEPL 02', findRichText: true), findsOneWidget);
+    expect(hk, findsNothing);
+    await tester.tap(find.text('香港', findRichText: true).first);
+    await tester.pumpAndSettle();
+    expect(hkGroup().scrollToNode, isNull);
   });
 
   testWidgets('套餐已过期（仍有分组缓存）→ 清空节点 + 过期空态（不展示缓存节点）', (tester) async {

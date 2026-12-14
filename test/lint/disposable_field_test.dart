@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'brand_compatibility.dart';
 import 'sources.dart';
 
 const _disposableTypes = {
@@ -56,6 +57,9 @@ bool _isGenerated(String path) {
 void main() {
   test('every self-created disposable field is released in the same file', () {
     final offenders = <String>[];
+    // The proxy result remains observable during repeated shutdown attempts.
+    // The native chat stream survives individual sessions and re-subscriptions.
+    final brand = BrandCompatibility('disposable_field');
 
     for (final entity in sourceEntities()) {
       if (entity is! File || !entity.path.endsWith('.dart')) {
@@ -83,12 +87,13 @@ void main() {
         final released =
             source.contains('$field.dispose()') ||
             source.contains('$field.close()');
-        if (!released) {
+        if (!released && !brand.accepts(relative, lines[i])) {
           offenders.add('$relative:${i + 1} $field ($type)');
         }
       }
     }
 
+    offenders.addAll(brand.stale);
     expect(
       offenders,
       isEmpty,

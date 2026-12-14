@@ -22,6 +22,7 @@ import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/home_tab.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/home_latency_provider.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_connect_orb.dart';
+import 'package:fl_clash/xboard/shell/tabs/home/xb_home_quota.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_ip_card.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_line_card.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_mode_segment.dart';
@@ -135,7 +136,7 @@ void main() {
 
     // 五个子组件齐全（连接球 + 速率磁贴 + 线路 + 模式 + 出口）。
     expect(find.byType(XbConnectOrb), findsOneWidget);
-    // 桌面速率改为三个独立磁贴（原型 .mtiles）：下载/上传/延迟。
+    // 桌面速率栏与手机共用读数，保留三个文字标签。
     expect(find.text('下载'), findsOneWidget);
     expect(find.text('上传'), findsOneWidget);
     expect(find.text('延迟'), findsOneWidget);
@@ -149,6 +150,13 @@ void main() {
     final orb = tester.getCenter(find.byType(XbConnectOrb));
     final line = tester.getCenter(find.byType(XbLineCard));
     final ip = tester.getCenter(find.byType(XbIpCard));
+    final volume = tester.getRect(find.byKey(const ValueKey('home-volume')));
+    final expiry = tester.getRect(find.byKey(const ValueKey('home-expiry')));
+    expect(volume.right, lessThan(expiry.left));
+    expect(expiry.right, lessThan(640));
+    expect(volume.center.dy, expiry.center.dy);
+    expect(volume.top, greaterThan(tester.getRect(find.byType(XbConnectOrb)).bottom));
+    expect(volume.bottom, lessThan(tester.getRect(find.text('下载')).top));
 
     // 连接球在左栏（屏幕中线左侧），线路/出口在右栏（中线右侧）。
     expect(orb.dx, lessThan(640), reason: '连接球应在左栏');
@@ -170,8 +178,12 @@ void main() {
     expect(find.byType(XbIpCard), findsOneWidget);
     // 原型游客态无当前线路卡。
     expect(find.byType(XbLineCard), findsNothing);
-    // 登录引导横幅通栏显示。
-    expect(find.text('登录解锁全部功能'), findsOneWidget);
+    expect(tester.widget<XbHomeQuota>(find.byType(XbHomeQuota)).guest, isTrue);
+    final login = tester.getCenter(find.text('登录账号'));
+    expect(login.dx, lessThan(640));
+    expect(login.dy, greaterThan(tester.getRect(find.byType(XbConnectOrb)).bottom));
+    expect(login.dy, lessThan(tester.getRect(find.text('下载')).top));
+    expect(tester.getCenter(find.text('查看套餐')).dx, greaterThan(640));
 
     final orb = tester.getCenter(find.byType(XbConnectOrb));
     final mode = tester.getCenter(find.byType(XbModeSegment));

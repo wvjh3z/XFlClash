@@ -11,6 +11,54 @@ import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# Keep production parsing, comparison, both registry views and file selection.
+# Replace only machine-dependent inputs in the temporary harness.
+NATIVE_INPUTS = r'''
+function FixtureInstalled(RootKey: Integer; Key, Name: String; var Value: Cardinal): Boolean;
+begin
+  Result := (Key = 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64') and
+    (Name = 'Installed') and ((RootKey = HKLM32) or (FixtureVcState <> 'view32'));
+  Value := 1;
+  if FixtureVcState = 'absent' then Value := 0;
+end;
+
+function FixtureVersion(RootKey: Integer; Key, Name: String; var Value: String): Boolean;
+begin
+  Result := Name = 'Version';
+  Value := 'v14.44.35211.00';
+  if FixtureVcState = 'newer' then Value := 'v14.52.37029.00';
+  if FixtureVcState = 'overflow' then Value := '14.52.65536.0';
+  if FixtureVcState = 'empty-part' then Value := '14.52..0';
+  if FixtureVcState = 'old' then Value := 'v14.9.40000.0';
+  if FixtureVcState = 'short' then Value := '14.44.35211';
+  if FixtureVcState = 'malformed' then Value := 'v14.52.37029.0-beta';
+end;
+
+function FixtureFile(Path: String; var Value: Int64): Boolean;
+begin
+  if FixtureVcState = 'exception' then RaiseException('fixture read failure');
+  Result := StrToVersion('14.52.37029.0', Value);
+  if ExtractFileName(Path) = FixtureVcState then Result := False;
+  if (FixtureVcState = 'old-dll') and (ExtractFileName(Path) = 'vcruntime140_1.dll') then
+    Result := StrToVersion('14.44.35210.9', Value);
+end;
+'''
+
+
+def native_fixture(source):
+    source = source.replace('  XbVcPage: TOutputProgressWizardPage;',
+                            '  FixtureVcState: String;\n  XbVcPage: TOutputProgressWizardPage;')
+    for old, new in [('Is64BitInstallMode', "(FixtureVcState <> 'mode32')"),
+                     ('IsX64OS', "(FixtureVcState <> 'emulated')"), ('IsArm64', 'False'),
+                     ('RegQueryDWordValue(', 'FixtureInstalled('),
+                     ('RegQueryStringValue(', 'FixtureVersion('),
+                     ('GetPackedVersion(', 'FixtureFile(')]:
+        assert source.count(old) == 1, old
+        source = source.replace(old, new)
+    return source.replace('function XbVcParseVersion(', NATIVE_INPUTS + '\nfunction XbVcParseVersion(')
+
+
 HARNESS = r'''
 procedure AssertDiagnostic(Condition: Boolean; Name: String);
 begin
@@ -47,7 +95,21 @@ end;
 procedure TestClassification;
 var
   MessageText: String;
+  Cases: TArrayOfString;
+  I: Integer;
 begin
+  FixtureVcState := 'ready';
+  AssertDiagnostic(XbVcNativeReady, 'native minimum accepted');
+  FixtureVcState := 'newer';
+  AssertDiagnostic(XbVcNativeReady, 'Microsoft registry version with trailing .00');
+  FixtureVcState := 'view32';
+  AssertDiagnostic(XbVcNativeReady, 'native alternate registry view');
+  Cases := ['absent', 'old', 'short', 'malformed', 'overflow', 'empty-part', 'old-dll', 'exception',
+    'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'mode32', 'emulated'];
+  for I := 0 to GetArrayLength(Cases) - 1 do begin
+    FixtureVcState := Cases[I];
+    AssertDiagnostic(not XbVcNativeReady, 'full checker required: ' + Cases[I]);
+  end;
   XbVcHasReport := False;
   XbVcHasRedist := False;
   MessageText := XbVcError(1, XbVcLogPath);
@@ -293,6 +355,11 @@ Name: "{app}\app"; Filename: "{app}\client.exe"
     assert ' nowait postinstall' in launch_entry
     entries += '[Run]\n' + launch_entry.replace(' nowait postinstall', ' waituntilterminated postinstall')
     stubs = r'''
+procedure InitializeWizard;
+begin
+  FixtureVcState := 'absent';
+  if GetEnv('XB_VC_FIXTURE_CODE') = 'ready' then FixtureVcState := 'ready';
+end;
 procedure RecordCopy;
 begin
   SaveStringToFile(ExpandConstant('{app}\copies'), 'x', True);
@@ -312,7 +379,7 @@ procedure KillProcesses; begin FixtureMark('stop'); end;
                       events, encoding='utf-8-sig')
     subprocess.run([iscc, str(script)], cwd=fixture, check=True)
     cases = []
-    for code, expected in [(0, 0), (3010, 3010), (1641, 3010), (1, 4000)]:
+    for code, expected in [('ready', 0), (0, 0), (3010, 3010), (1641, 3010), (1, 4000)]:
         case = fixture / str(code)
         case.mkdir()
         installed = case / 'installed'
@@ -324,8 +391,8 @@ procedure KillProcesses; begin FixtureMark('stop'); end;
         run = subprocess.run([fixture / 'diagnostic-harness.exe', '/VERYSILENT', '/NORESTART',
                               '/SUPPRESSMSGBOXES', '/SP-', f'/DIR={installed}'], timeout=90,
                              env={**os.environ, 'XB_VC_FIXTURE_LOG': str(log), 'XB_VC_FIXTURE_CODE': str(code)})
-        ok = (run.returncode == expected and log.exists() and
-              log.read_text().splitlines() == ['checked'] and
+        checked = not log.exists() if code == 'ready' else log.exists() and log.read_text().splitlines() == ['checked']
+        ok = (run.returncode == expected and checked and
               (installed / 'copies').read_bytes() == b'x' and not (case / 'launches').exists()
               and (case / 'order').read_text() == ('unregister;stop;' if code == 0 else 'capture;unregister;stop;clear;'))
         cases.append({'checker': code, 'expected': expected, 'exit': run.returncode, 'passed': ok})
@@ -374,10 +441,11 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     source = (ROOT / 'windows/packaging/exe/vc_runtime.iss').read_text(encoding='utf-8-sig')
-    source = source[source.index('[CustomMessages]'):]
+    source = native_fixture(source[source.index('[CustomMessages]'):])
     # Both sets of production messages and complete production Pascal code.
     language = ROOT / 'windows/packaging/exe/ChineseSimplified.isl'
     header = '\n'.join([
+        '#define XbVcArch "x64"', '#define XbVcMinimum "14.44.35211.0"',
         '[Setup]', 'AppName=VC diagnostic harness', 'AppVersion=1',
         'DefaultDirName={tmp}\\xb-vc-harness', 'PrivilegesRequired=lowest',
         'Uninstallable=no', 'CreateAppDir=no', 'OutputDir=.',

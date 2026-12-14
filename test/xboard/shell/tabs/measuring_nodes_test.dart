@@ -16,6 +16,11 @@ import 'package:fl_clash/xboard/widgets/xb_components.dart' show XbSpinner;
 class _ManualTest extends XbNodesAdapter {
   final result = Completer<Delay?>();
   int calls = 0;
+  int selections = 0;
+  @override
+  void selectNode(WidgetRef ref, String groupName, String proxyName, {bool computed = false}) {
+    selections++;
+  }
   @override
   Future<Delay?> testNode(WidgetRef ref, {required String proxyName, required String type, String? testUrl}) {
     calls++;
@@ -36,6 +41,7 @@ Future<ProviderContainer> pumpNode(WidgetTester tester, int? rawDelay, {XbNodesA
     child: const MaterialApp(
       home: Scaffold(
         body: XbNodeGroup(
+          showDelayAction: false,
           group: XbGroupSummary(
             name: 'HK',
             nodeCount: 1,
@@ -83,6 +89,30 @@ void main() {
   });
 
   group('节点页延迟行：测速中屏蔽跳变', () {
+    testWidgets('组测中点黄环不选线；结束后点闪电只测单行', (tester) async {
+      final adapter = _ManualTest();
+      final container = await pumpNode(tester, null, adapter: adapter);
+      final measuring = container.read(xbMeasuringNodesProvider.notifier);
+      measuring.start('HK01');
+      await tester.pump();
+      await tester.tap(find.byType(XbSpinner));
+      expect(adapter.calls, 0);
+      expect(adapter.selections, 0);
+      measuring.finish('HK01');
+      await tester.pump();
+      final speed = find.byWidgetPredicate(
+        (w) => w is Icon && w.icon == Icons.bolt && w.size == 18,
+      );
+      expect(find.bySemanticsLabel('HK01 · 测延迟'), findsOneWidget);
+      await tester.tap(speed);
+      await tester.pump();
+      expect(adapter.calls, 1);
+      expect(adapter.selections, 0);
+      adapter.result.complete(null);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('HK01', findRichText: true));
+      expect(adapter.selections, 1);
+    });
     testWidgets('手动单节点测速只显示黄色转圈，重复点不重发', (tester) async {
       final adapter = _ManualTest();
       await pumpNode(tester, 120, adapter: adapter);
@@ -98,6 +128,7 @@ void main() {
       await tester.tap(ring);
       await tester.pump();
       expect(adapter.calls, 1);
+      expect(adapter.selections, 0);
       adapter.result.complete(null);
       await tester.pumpAndSettle();
       expect(find.text('30ms'), findsOneWidget);

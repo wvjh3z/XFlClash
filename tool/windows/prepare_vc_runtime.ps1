@@ -5,6 +5,21 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'vc_runtime.ps1')
 
+function Write-XbRuntimePolicy([string]$Directory, $Config) {
+    # Both checkers use the same runner-selected policy, never the build host.
+    $minimum = ConvertTo-XbVersion $Config.minimumVersion
+    if ($Config.architecture -cnotin @('x64', 'arm64') -or $null -eq $minimum -or
+        $minimum.Major -ne 14 -or $minimum.Minor -gt 65535 -or
+        $minimum.Build -gt 65535 -or $minimum.Revision -gt 65535) {
+        throw 'Invalid native VC runtime policy'
+    }
+    $Config | ConvertTo-Json | Set-Content (Join-Path $Directory 'vc_runtime.json') -Encoding UTF8
+    @(
+        '#define XbVcArch "' + $Config.architecture + '"'
+        '#define XbVcMinimum "' + $minimum.ToString(4) + '"'
+    ) | Set-Content (Join-Path $Directory 'vc_runtime_policy.iss') -Encoding ASCII
+}
+
 function Test-XbCompilerPolicy([string]$BuildDirectory, $Config) {
     $files = @(Get-ChildItem -LiteralPath (Join-Path $BuildDirectory 'CMakeFiles') -Filter CMakeCXXCompiler.cmake -Recurse -File)
     if ($files.Count -ne 1) { throw 'Missing or ambiguous CMake compiler inventory; use a clean Windows build directory' }
@@ -120,7 +135,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             # This pinned Microsoft X64 redistributable contains both ARM64 and
             # X64 runtimes. The installer policy targets the actual runner, not
             # the build host or the redistributable bootstrapper's architecture.
-            $config | ConvertTo-Json | Set-Content (Join-Path $directory 'vc_runtime.json') -Encoding UTF8
+            Write-XbRuntimePolicy $directory $config
         }
         Write-Output "VC runtime verified: bundled $($config.bundledVersion), minimum $($config.minimumVersion)"
         exit 0
