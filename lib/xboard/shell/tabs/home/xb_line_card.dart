@@ -9,6 +9,7 @@
 library;
 
 import 'package:fl_clash/xboard/widgets/xb_emoji_text.dart';
+import 'package:fl_clash/xboard/widgets/xb_announcement.dart' show XbNoticeVisibility;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -41,6 +42,12 @@ class XbLineCard extends ConsumerWidget {
   /// 嵌入模式（桌面右栏「当前线路」标题卡内）：去掉自身 Card 外壳与内边距，
   /// 只渲染「节点名 + 分组 + chevron」行（外层标题卡已提供卡片样式）。
   final bool embedded;
+
+  // Root sheets do not cover the shell's nested Navigator from its own
+  // ModalRoute's perspective. Use the shell's existing visibility signal too.
+  static bool routeVisible(BuildContext context) =>
+      ModalRoute.isCurrentOf(context) != false &&
+      context.dependOnInheritedWidgetOfExactType<XbNoticeVisibility>()?.visible != false;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -122,10 +129,27 @@ class XbLineCard extends ConsumerWidget {
     final nodesAdapter = ref.watch(xbNodesAdapterProvider);
     final scheme = Theme.of(context).colorScheme;
 
-    final unavailable = blockedWithoutNodes;
-    final selection = unavailable
+    // Cold restore has no login overlay, and Core groups survive logout.
+    // Share the list's applied-profile proof even when the VPN is stopped.
+    final candidate = blockedWithoutNodes
         ? (group: null, node: null)
         : nodesAdapter.currentSelection(ref);
+    // Keep an already confirmed line behind transparent dialogs, but never
+    // open or retain a pending ownership probe for an obscured route.
+    final canObserve = routeVisible(context) ||
+        (ref.exists(loginProfileKindProvider) && nodesAdapter.canUseNodes(ref));
+    final unavailable = blockedWithoutNodes ||
+        (candidate.node != null && (!canObserve || !nodesAdapter.canUseNodes(ref, listen: true)));
+    final selection = unavailable ? (group: null, node: null) : candidate;
+    void openNodes() {
+      // A stale frame can still receive a tap after an account/profile change.
+      if (selection.node == null || !nodesAdapter.canUseNodes(ref)) {
+        onTapToNodes!(null, null);
+      } else {
+        onTapToNodes!(selection.group, selection.node);
+      }
+    }
+    final onTap = onTapToNodes == null ? null : openNodes;
     // 只要有生效节点就显示它（不依赖连接态）：上行节点名，下行「当前分组：X」。
     // 无任何选中（全空链）→ 占位引导。
     final hasSelection = selection.node != null && selection.node!.isNotEmpty;
@@ -146,16 +170,14 @@ class XbLineCard extends ConsumerWidget {
     }
 
     if (embedded) {
-      return _embeddedRow(context, title, subtitle, selection, unavailable);
+      return _embeddedRow(context, title, subtitle, hasSelection, unavailable, onTap);
     }
 
     return Card(
       elevation: 0,
       color: scheme.surfaceContainerLow,
       child: InkWell(
-        onTap: onTapToNodes == null
-            ? null
-            : () => onTapToNodes!(selection.group, selection.node),
+        onTap: onTap,
         borderRadius: BorderRadius.circular(16),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
@@ -171,16 +193,15 @@ class XbLineCard extends ConsumerWidget {
     BuildContext context,
     String title,
     String subtitle,
-    ({String? group, String? node}) selection,
+    bool hasSelection,
     bool unavailable,
+    VoidCallback? onTap,
   ) {
     final t = XbTokens.of(context);
     final scheme = Theme.of(context).colorScheme;
     final (flag, name) = _splitFlag(title);
     return InkWell(
-      onTap: onTapToNodes == null
-          ? null
-          : () => onTapToNodes!(selection.group, selection.node),
+      onTap: onTap,
       borderRadius: BorderRadius.circular(12),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),
@@ -220,7 +241,7 @@ class XbLineCard extends ConsumerWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _LineTitle(
-                    hasSelection: selection.node?.isNotEmpty == true,
+                    hasSelection: hasSelection,
                     child: Text(
                       name,
                       maxLines: 1,

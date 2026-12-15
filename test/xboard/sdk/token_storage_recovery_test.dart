@@ -16,6 +16,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 
 const _channel = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
 const _recordA = '${kXbAccessTokenKey}_brand_a_record_v2';
+const _legacyAes = '${kXbAccessTokenKey}_aesgcm';
 
 class _Preferences extends InMemorySharedPreferencesStore {
   _Preferences() : super.empty();
@@ -500,13 +501,101 @@ void main() {
     },
   );
 
-  test('corrupt record does not fall back to stale legacy key', () async {
+  for (final (type, value) in [('String', '{broken'), ('Int', 42)]) {
+    test('corrupt $type record blocks legacy and permits new login', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      secure.values[kXbAccessTokenKey] = 'stale-account';
+      final legacy = AesEncryptedSharedPrefsTokenStorage(aesKey: key);
+      await legacy.writeToken('stale-encrypted');
+      await preferences.setValue(type, 'flutter.$_recordA', value);
+
+      final sdk = XBoardSDK.instance;
+      await sdk.initialize(
+        'https://fixture.invalid',
+        customStorage: await open(),
+        enableLogging: false,
+      );
+      expect(sdk.isAuthenticated, isFalse);
+      expect(await sdk.getToken(), isNull);
+      expect(await record(), {'version': 2, 'backend': 'fallback'});
+      expect(secure.calls, isEmpty);
+
+      final saved = await sdk.saveTokenIfSession(
+        'new-account',
+        sdk.authSession.revision,
+      );
+      expect(saved, isNotNull);
+      expect(sdk.isAuthenticated, isTrue);
+      expect(await (await open()).readToken(), 'new-account');
+      expect(await legacy.readToken(), 'stale-encrypted');
+      expect(secure.calls, isEmpty);
+    });
+  }
+
+  test('valid secure record wins over malformed legacy AES', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    await (await open()).writeToken('current-account');
+    final current = await record();
+    expect(current['backend'], 'secure');
+    secure.calls.clear();
+    secure.values[kXbAccessTokenKey] = 'stale-account';
+    await preferences.setValue('Int', 'flutter.$_legacyAes', 42);
+    expect(await (await open()).readToken(), 'current-account');
+    expect(await record(), current);
+    expect(secure.calls.single.method, 'read');
+    expect((secure.calls.single.arguments as Map)['key'], current['key']);
+  });
+
+  test('malformed legacy AES blocks older native account on restart', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     secure.values[kXbAccessTokenKey] = 'stale-account';
-    await preferences.setValue('String', 'flutter.$_recordA', '{broken');
+    await preferences.setValue('Int', 'flutter.$_legacyAes', 42);
+    final storage = await SecureStorageTokenStorage.create(
+      fallbackAesKey: key,
+      namespace: 'brand_a',
+      allowUnscopedLegacy: true,
+    );
+    await storage.ready;
+    expect(await storage.readToken(), isNull);
+    expect(await record(), {'version': 2, 'backend': 'fallback'});
     expect(await (await open()).readToken(), isNull);
     expect(secure.calls, isEmpty);
+    final legacy = AesEncryptedSharedPrefsTokenStorage(aesKey: key);
+    expect(await legacy.readToken(), isNull);
+    expect((await preferences.getAll())['flutter.$_legacyAes'], 42);
   });
+
+  for (final damagedKey in [_recordA, _legacyAes]) {
+    test('lost repair of integer $damagedKey rejects login until retry', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      secure.values[kXbAccessTokenKey] = 'stale-account';
+      await preferences.setValue('Int', 'flutter.$damagedKey', 42);
+      preferences.loseWrite = true;
+      final storage = await SecureStorageTokenStorage.create(
+        fallbackAesKey: key,
+        namespace: 'brand_a',
+        allowUnscopedLegacy: true,
+      );
+      final sdk = XBoardSDK.instance;
+      await sdk.initialize(
+        'https://fixture.invalid',
+        customStorage: storage,
+        enableLogging: false,
+      );
+      final revision = sdk.authSession.revision;
+      await expectLater(
+        sdk.saveTokenIfSession('not-saved', revision),
+        throwsStateError,
+      );
+      expect(sdk.isAuthenticated, isFalse);
+      expect(await sdk.getToken(), isNull);
+      expect((await preferences.getAll())['flutter.$damagedKey'], 42);
+      preferences.loseWrite = false;
+      expect(await sdk.saveTokenIfSession('retry', revision), isNotNull);
+      expect(await (await open()).readToken(), 'retry');
+      expect(secure.calls, isEmpty);
+    });
+  }
 
   test('corrupt ciphertext is retired and new login recovers', () async {
     secure.failWrite = true;

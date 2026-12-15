@@ -10,6 +10,7 @@ import 'package:fl_clash/xboard/config/xb_brand_defaults.dart';
 import 'package:fl_clash/xboard/storage/data_directory_lock.dart';
 import 'package:fl_clash/xboard/widgets/xb_welcome_dialog.dart';
 import 'package:fl_clash/xboard/services/sentry_bootstrap.dart';
+import 'package:fl_clash/xboard/services/profile_start_guard.dart';
 import 'package:fl_clash/common/launch.dart';
 import 'package:fl_clash/common/migration.dart';
 import 'package:fl_clash/common/tray.dart';
@@ -154,7 +155,15 @@ class Bootstrap {
     final appStateOverrides = buildAppStateOverrides(appState);
     final configOverrides = buildConfigOverrides(config);
     final container = ProviderContainer(
-      overrides: [...appStateOverrides, ...configOverrides],
+      overrides: [
+        ...appStateOverrides,
+        ...configOverrides,
+        if (XboardConfig.current.formA)
+          profileStartGuardProvider.overrideWith((ref) =>
+              (id, {required initializing}) => confirmProfileStart(
+                ref.container, id, initializing: initializing,
+              )),
+      ],
     );
     globalState.container = container;
     container

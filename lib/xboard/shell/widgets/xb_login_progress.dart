@@ -13,7 +13,8 @@ import '../../services/xboard_subscription_service.dart';
 import '../../widgets/xb_announcement.dart' show XbNoticeVisibility;
 import '../../widgets/xb_components.dart' show XbSpinner;
 import '../../widgets/xb_theme.dart';
-import '../../widgets/xb_ui_kit.dart' show XbGradientAction, XbSecondaryAction;
+import '../../widgets/xb_ui_kit.dart'
+    show XbGradientAction, XbIconBadge, XbSecondaryAction;
 import '../adapters/xb_nodes_adapter.dart';
 
 enum _Step { waiting, busy, done, failed }
@@ -97,6 +98,7 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
   Timer? _delay, _slowTimer, _waitTimer;
   Timer? _readyTimer;
   int? _readyRevision;
+  int? _readyProfileId;
   bool _folded = false, _delayed = false, _slow = false, _overdue = false;
   bool _retrying = false;
 
@@ -117,6 +119,13 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
         _startWait();
       }
       setState(() {});
+    });
+    ref.listenManual(nodeReadPhaseProvider, (_, phase) {
+      // Each background validation goes through loading. Give its result a
+      // fresh idle window, even if the original download took over 20 seconds.
+      if (_session != null && phase == NodeReadPhase.coreUnavailable) {
+        _startWait();
+      }
     });
   }
 
@@ -140,6 +149,7 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
     _waitTimer?.cancel();
     _readyTimer?.cancel();
     _readyRevision = null;
+    _readyProfileId = null;
     _session = null;
     _folded = _delayed = _retrying = false;
   }
@@ -158,12 +168,17 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
 
   void _ready(int revision) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_current(revision)) return;
+      if (!_current(revision) ||
+          !ref.read(authStateProvider.notifier).isSessionCurrent(revision) ||
+          ref.read(loginProfileKindProvider) != LoginProfileKind.subscription) {
+        return;
+      }
       final notify = _delayed && ModalRoute.of(context)?.isCurrent != false;
       setState(() {
         _reset();
         if (!notify) return;
         _readyRevision = revision;
+        _readyProfileId = ref.read(loginSelectionProvider);
         _readyTimer = Timer(const Duration(seconds: 2), () {
           if (mounted && _readyRevision == revision) {
             setState(() => _readyRevision = null);
@@ -173,10 +188,20 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
     });
   }
 
+  bool _canRetry(NodeReadPhase phase) =>
+      !_retrying &&
+      switch (phase) {
+        NodeReadPhase.failed => true,
+        NodeReadPhase.idle || NodeReadPhase.coreUnavailable => _overdue,
+        _ => false,
+      };
+
   Future<void> _retry(int revision) async {
-    if (!_current(revision) ||
-        _retrying ||
-        ref.read(interfaceUnavailableProvider)) {
+    if (!_current(revision) || ref.read(interfaceUnavailableProvider)) {
+      return;
+    }
+    final phase = ref.read(nodeReadPhaseProvider);
+    if (!_canRetry(phase) || ref.read(subscriptionCoreDisconnectedProvider)) {
       return;
     }
     try {
@@ -210,8 +235,6 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
     var line = _Step.waiting;
     var icon = Icons.lan_outlined;
     if (revision != null && _current(revision)) {
-      final nodes = ref.watch(xbNodesAdapterProvider);
-      final hasLines = nodes.hasLoginRoutes(ref);
       final phase = ref.watch(nodeReadPhaseProvider);
       final status = ref.watch(subscriptionSyncStatusProvider);
       final outcome = status?.revision == revision ? status?.outcome : null;
@@ -228,7 +251,7 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
       };
       if (denied != null) {
         info = (title: denied, detail: '前往节点页查看详情', busy: false, retry: null);
-      } else if (hasLines) {
+      } else if (ref.watch(xbNodesAdapterProvider).hasLoginRoutes(ref)) {
         _ready(revision);
       } else {
         package = profile.isLoading
@@ -237,13 +260,9 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
             ? _Step.failed
             : _Step.done;
         final offline = ref.watch(interfaceUnavailableProvider);
-        final waiting =
-            phase == NodeReadPhase.waitingForCore ||
-            phase == NodeReadPhase.coreUnavailable;
-        final disconnected =
-            waiting && ref.watch(subscriptionCoreDisconnectedProvider);
-        final failed = !_retrying && phase == NodeReadPhase.failed;
-        final noRoutes = !_retrying && _overdue && phase == NodeReadPhase.idle;
+        final unavailable = phase == NodeReadPhase.coreUnavailable;
+        final waiting = phase == NodeReadPhase.waitingForCore;
+        final disconnected = ref.watch(subscriptionCoreDisconnectedProvider);
         if (offline) {
           icon = Icons.wifi_off;
           lineStatus = '等待联网';
@@ -253,16 +272,6 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
             busy: false,
             retry: null,
           );
-        } else if (failed || noRoutes) {
-          icon = Icons.cloud_off_rounded;
-          line = _Step.failed;
-          lineStatus = failed ? '获取失败' : '暂无线路';
-          info = (
-            title: failed ? '未能获取线路' : '暂未获取到线路',
-            detail: '无需重新登录，请重试',
-            busy: false,
-            retry: () => _retry(revision),
-          );
         } else if (disconnected) {
           lineStatus = '内核未连接';
           info = (
@@ -271,6 +280,28 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
             busy: false,
             retry: null,
           );
+        } else if (_canRetry(phase)) {
+          final failed = phase == NodeReadPhase.failed;
+          line = _Step.failed;
+          if (unavailable) {
+            lineStatus = '校验未完成';
+            message = '请确认代理内核已就绪后重试。';
+            info = (
+              title: '本机代理内核未就绪',
+              detail: message,
+              busy: false,
+              retry: () => _retry(revision),
+            );
+          } else {
+            icon = Icons.cloud_off_rounded;
+            lineStatus = failed ? '获取失败' : '暂无线路';
+            info = (
+              title: failed ? '未能获取线路' : '暂未获取到线路',
+              detail: '无需重新登录，请重试',
+              busy: false,
+              retry: () => _retry(revision),
+            );
+          }
         } else {
           final applying =
               phase == NodeReadPhase.idle && outcome == XbSyncOutcome.ok;
@@ -285,6 +316,10 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
             title = '正在等待代理内核';
             lineStatus = '等待内核';
             detail = '内核就绪后自动继续';
+          } else if (unavailable && !_retrying) {
+            title = '线路校验暂未完成';
+            lineStatus = '等待内核';
+            detail = '正在等待代理内核恢复';
           } else if (phase == NodeReadPhase.refreshQueued) {
             title = '线路刷新已排队';
             lineStatus = '已排队';
@@ -339,7 +374,8 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
     return XbLoginProgress._(
       info: info,
       overlayVisible: show,
-      readyRevision: _readyRevision,
+      readyRevision: _readyRevision != null && ref.watch(loginSelectionProvider) == _readyProfileId
+          ? _readyRevision : null,
       detail: _folded && lineStatus.isNotEmpty ? detail : null,
       child: XbNoticeVisibility(
         visible: visible,
@@ -359,7 +395,7 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
               if (show) ...[
                 const ModalBarrier(
                   dismissible: false,
-                  color: Color(0x6111141B),
+                  color: XbTokens.loginScrim,
                 ),
                 _ProgressPanel(info: info!, detail: detail, onFold: fold),
               ],
@@ -383,38 +419,42 @@ class _ProgressPanel extends StatelessWidget {
     final failed = info.retry != null;
     final embedded = onFold == null;
     final (:lineStatus, :package, :line, :message, :icon) = detail;
-    final description = embedded
-        ? failed
-              ? '请检查网络后重新获取线路。'
-              : info.detail
-        : failed
-        ? '账号已登录，无需重新登录。'
-        : !info.busy
-        ? info.detail
-        : message;
+    final String description;
+    if (failed) {
+      description = !embedded
+          ? '账号已登录，无需重新登录。'
+          : message.isEmpty
+          ? '请检查网络后重新获取线路。'
+          : message;
+    } else {
+      description = embedded || !info.busy ? info.detail : message;
+    }
     final accent = failed
         ? Theme.of(context).colorScheme.error
         : Theme.of(context).colorScheme.primary;
     final content = ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: embedded ? 424 : 372),
+      constraints: BoxConstraints(
+        maxWidth: embedded
+            ? XbTokens.progressEmbeddedWidth
+            : XbTokens.progressPanelWidth,
+      ),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(21),
+        padding: const EdgeInsets.all(XbTokens.progressInset),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
               children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: .11),
-                    borderRadius: BorderRadius.circular(15),
-                  ),
-                  child: Icon(icon, color: accent, size: 26),
+                XbIconBadge(
+                  icon: icon,
+                  size: XbTokens.progressBadgeSize,
+                  radius: XbTokens.progressBadgeRadius,
+                  background: XbTokens.loginBadgeFill(accent),
+                  iconColor: accent,
+                  iconSize: XbTokens.progressBadgeIcon,
                 ),
-                const SizedBox(width: 13),
+                const SizedBox(width: XbTokens.progressBadgeGap),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -427,7 +467,7 @@ class _ProgressPanel extends StatelessWidget {
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                      const SizedBox(height: 3),
+                      const SizedBox(height: XbTokens.progressTitleGap),
                       Text(
                         description,
                         style: TextStyle(color: t.onv, fontSize: 12.5),
@@ -437,7 +477,7 @@ class _ProgressPanel extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: XbTokens.progressSectionGap),
             _step(context, '账号登录', '已完成', _Step.done),
             _step(
               context,
@@ -450,15 +490,19 @@ class _ProgressPanel extends StatelessWidget {
               package,
             ),
             _step(context, '可用线路', lineStatus, line),
-            if (!embedded || failed) const SizedBox(height: 18),
+            if (!embedded || failed)
+              const SizedBox(height: XbTokens.progressSectionGap),
             if (embedded && failed)
               XbGradientAction(
                 onPressed: info.retry,
                 child: const Text('重新获取线路'),
               )
             else if (!embedded && failed) ...[
-              Text('请检查网络连接后重试。', style: TextStyle(color: t.onv)),
-              const SizedBox(height: 12),
+              Text(
+                message.isEmpty ? '请检查网络连接后重试。' : message,
+                style: TextStyle(color: t.onv),
+              ),
+              const SizedBox(height: XbTokens.s3),
               Row(
                 children: [
                   Expanded(
@@ -468,13 +512,12 @@ class _ProgressPanel extends StatelessWidget {
                       child: const Text('先逛逛'),
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: XbTokens.s2),
                   Expanded(
                     flex: 3,
                     child: XbGradientAction(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 6,
+                      padding: const EdgeInsets.all(
+                        XbTokens.progressActionInset,
                       ),
                       onPressed: info.retry,
                       child: const Text('重新获取线路', textAlign: TextAlign.center),
@@ -494,7 +537,10 @@ class _ProgressPanel extends StatelessWidget {
     if (embedded) {
       return Center(
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          padding: const EdgeInsets.symmetric(
+            horizontal: XbTokens.progressSectionGap,
+            vertical: XbTokens.s3,
+          ),
           child: Card(
             key: const ValueKey('login-nodes-progress'),
             color: t.card,
@@ -507,8 +553,13 @@ class _ProgressPanel extends StatelessWidget {
     }
     return Dialog(
       backgroundColor: t.card,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      insetPadding: const EdgeInsets.symmetric(
+        horizontal: XbTokens.s5,
+        vertical: XbTokens.s6,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(XbTokens.rLg),
+      ),
       child: content,
     );
   }
@@ -517,25 +568,20 @@ class _ProgressPanel extends StatelessWidget {
     final t = XbTokens.of(context);
     final color = switch (step) {
       _Step.done => t.onOk,
-      _Step.busy =>
-        Theme.of(context).brightness == Brightness.dark
-            ? Color.lerp(
-                Theme.of(context).colorScheme.primary,
-                Colors.white,
-                .45,
-              )!
-            : Theme.of(context).colorScheme.primary,
+      _Step.busy => t.progressInk(Theme.of(context).colorScheme.primary),
       _Step.failed => Theme.of(context).colorScheme.error,
       _Step.waiting => t.onv,
     };
     return Semantics(
       liveRegion: true,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10),
+        padding: const EdgeInsets.symmetric(
+          vertical: XbTokens.progressStepInset,
+        ),
         child: Row(
           children: [
             if (step == _Step.busy)
-              XbSpinner(color: color, size: 19)
+              XbSpinner(color: color, size: XbTokens.progressStepIcon)
             else
               Icon(
                 step == _Step.done
@@ -543,10 +589,10 @@ class _ProgressPanel extends StatelessWidget {
                     : step == _Step.failed
                     ? Icons.error_rounded
                     : Icons.schedule,
-                size: 19,
+                size: XbTokens.progressStepIcon,
                 color: color,
               ),
-            const SizedBox(width: 12),
+            const SizedBox(width: XbTokens.s3),
             Expanded(
               child: Text(
                 label,

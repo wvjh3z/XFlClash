@@ -5,12 +5,101 @@ import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
 import 'package:flutter_xboard_sdk/src/core/auth/memory_token_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service_impl.dart';
+import 'package:fl_clash/xboard/models/checkout_outcome_ui.dart';
 import 'package:fl_clash/xboard/models/order_summary.dart';
 import 'package:fl_clash/xboard/models/xb_result.dart';
 import 'package:fl_clash/xboard/models/xb_domain_error.dart';
 import 'package:fl_clash/xboard/models/xb_domain_types.dart';
 
 void main() {
+  const url = 'https://pay.invalid/order';
+  for (final (name, response, expected) in <(String, Map<String, dynamic>, Type)>[
+    for (final type in [0, 1, -1])
+      for (final nested in [false, true])
+        (
+          'type=$type nested=$nested',
+          {
+            'status': 'success',
+            if (nested)
+              'data': {'type': type, 'data': type == -1 ? true : url}
+            else ...{
+              'type': type,
+              'data': type == -1 ? true : url,
+            },
+          },
+          type == -1 ? CheckoutPaid : CheckoutRedirect,
+        ),
+    ('raw', {'type': 0, 'data': url}, CheckoutRedirect),
+    ('raw nested', {'data': {'type': 1, 'data': url}}, CheckoutRedirect),
+    ('raw nested free', {'data': {'type': -1, 'data': true}}, CheckoutPaid),
+    ('raw nested missing type', {'data': {'data': url}}, XbUnconfirmed),
+    ('nested null type must not fall through', {
+      'data': {'type': null, 'data': {'type': 1, 'data': url}},
+    }, XbUnconfirmed),
+    ('explicit success', {'success': true, 'type': 1, 'data': url}, CheckoutRedirect),
+    ('missing type', {'success': true, 'data': url}, XbUnconfirmed),
+    ('conflicting status', {
+      'status': 'success', 'success': false, 'type': 1, 'data': url,
+    }, XbUnconfirmed),
+    ('pagination hiding type', {
+      'current_page': 1, 'per_page': 10, 'type': 0,
+      'data': {'type': 1, 'data': url},
+    }, XbUnconfirmed),
+    ('nested missing type', {'status': 'success', 'data': {'data': url}}, XbUnconfirmed),
+    ('invalid type', {'success': true, 'type': '0', 'data': url}, XbUnconfirmed),
+    ('conflicting types', {
+      'status': 'success', 'type': 0, 'data': {'type': 1, 'data': url},
+    }, XbUnconfirmed),
+    ('invalid outer type', {
+      'success': true, 'type': 1.0, 'data': {'type': 1, 'data': url},
+    }, XbUnconfirmed),
+    ('contradictory success', {
+      'success': true, 'data': {'success': false, 'type': 1, 'data': url},
+    }, XbUnconfirmed),
+    ('invalid paid', {'type': -1, 'data': url}, XbUnconfirmed),
+    ('invalid link', {'type': 0, 'data': true}, XbUnconfirmed),
+    ('rejected', {'success': false, 'data': false, 'message': 'rejected'}, XbBusiness),
+  ]) {
+    test('checkout $name: one POST, only uncertain writes recheck the same order', () async {
+      SharedPreferences.setMockInitialValues({});
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final calls = <String>[];
+      server.listen((request) async {
+        calls.add('${request.method} ${request.uri}');
+        await request.drain<void>();
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode(request.method == 'POST' ? response : {
+          'status': 'success',
+          'data': {
+            'trade_no': 'T', 'plan_id': 1, 'total_amount': 100,
+            'period': 'month_price', 'status': 0,
+          },
+        }));
+        await request.response.close();
+      });
+      final instance = sdk.XBoardSDK.instance;
+      await instance.initialize('http://127.0.0.1:${server.port}', customStorage: MemoryTokenStorage());
+      addTearDown(instance.dispose);
+      var failovers = 0;
+      final service = XboardServiceImpl(
+        sdk: instance,
+        apiFailover: () async { failovers++; },
+      );
+      final result = await service.checkout('T', 'pay');
+      expect(failovers, 0);
+      final outcome = result.dataOrNull ?? result.errorOrNull;
+      expect(outcome.runtimeType, expected);
+      if (outcome is CheckoutRedirect) expect(outcome.url, url);
+      const detail = 'GET /api/v1/user/order/detail?trade_no=T';
+      expect(calls, [
+        detail,
+        'POST /api/v1/user/order/checkout',
+        if (expected == XbUnconfirmed) detail,
+      ]);
+    });
+  }
+
   test('list preserves unknown wire fields, strict detail fails, disabled channels are excluded', () async {
     SharedPreferences.setMockInitialValues({});
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

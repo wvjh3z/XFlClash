@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:fl_clash/common/preferences_store.dart';
 import 'package:fl_clash/xboard/storage/committed_preferences_store.dart';
+import 'package:fl_clash/xboard/storage/legacy_brand_migration.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -55,6 +56,46 @@ void main() {
     SharedPreferences.resetStatic();
     SharedPreferencesStorePlatform.instance = previousStore;
     await directory.delete(recursive: true);
+  });
+
+  test('confirmed recovery preserves foreign keys and retires the old snapshot', () async {
+    final store = openStore();
+    expect(await store.getAll(), {'flutter.config': 'old'});
+    await store.resetForStartupRecovery();
+    expect(await store.getAll(), isEmpty);
+    expect(await store.setValue('String', 'flutter.after', 'new'), isTrue);
+    expect(await readDisk(), {
+      'other': 'untouched',
+      'flutter.after': 'new',
+      'xboard.skip_legacy_import_v1': true,
+    });
+  });
+
+  test('only explicit recovery replaces invalid UTF-8', () async {
+    final store = openStore();
+    await File(path).writeAsBytes([255]);
+    await expectLater(store.getAll(), throwsA(anything));
+    expect(await File(path).readAsBytes(), [255]);
+    await store.resetForStartupRecovery();
+    expect(await openStore().getAll(), isEmpty);
+  });
+
+  test('confirmed reset remains signed out across old-brand migration', () async {
+    final old = File(join(directory.path, 'legacy.json'));
+    final key = ownedRecordKey('brand_a');
+    final record = jsonEncode({'version': 2, 'backend': 'fallback', 'value': 'fixture'});
+    await old.writeAsString(jsonEncode({'flutter.$key': record}));
+    final store = openStore();
+    SharedPreferencesStorePlatform.instance = store;
+    final prefs = await SharedPreferences.getInstance();
+    await migrateOwnedRecordFromFiles(prefs: prefs, files: [old], flavor: 'brand_a');
+    expect(prefs.getString(key), record);
+    await store.resetForStartupRecovery();
+    await prefs.clear();
+    final next = await reopen(replaceStore: true);
+    await migrateOwnedRecordFromFiles(prefs: next, files: [old], flavor: 'brand_a');
+    expect(next.getString(key), isNot(record));
+    expect((await readDisk())['other'], 'untouched');
   });
 
   for (final remove in [false, true]) {

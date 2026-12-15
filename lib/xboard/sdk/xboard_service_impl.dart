@@ -73,13 +73,16 @@ class XboardServiceImpl
     required XBoardSDK sdk,
     SubscriptionCache? subscriptionCache,
     Future<void> Function()? apiFailover,
+    bool Function(String)? isApiCandidate,
   }) : _sdk = sdk,
+       _isApiCandidate = isApiCandidate,
        _subscriptionCache = subscriptionCache ?? SubscriptionCache(),
        _apiFailover = apiFailover {
     _boundSdkRevision = _sdkRevision;
   }
 
   final XBoardSDK _sdk;
+  final bool Function(String)? _isApiCandidate;
   String? _tutorialResourceBase;
 
   Future<String?> _readTutorialResourceBase() async {
@@ -115,8 +118,10 @@ class XboardServiceImpl
   final Future<void> Function()? _apiFailover;
 
   bool _isLoggingOut = false;
+  int? _invalidatedAtRevision;
   int _operationEpoch = 0;
   late final int? _boundSdkRevision;
+  final _expiryRevisions = Expando<int>();
 
   int? get _sdkRevision {
     try {
@@ -133,12 +138,26 @@ class XboardServiceImpl
       _boundSdkRevision == revision &&
       _sdkRevision == revision;
 
-  XbResult<T> _stale<T>() => XbResult.failure(
-    XbDomainError.network(NetworkErrorKind.cancelled, '请求所属会话已结束'),
+  // Only surface the error that caused this exact transition. The session
+  // listener may already have sealed the service by the time Dio returns.
+  bool _ownsExpiry(XbDomainError? error) {
+    if (error is! XbUnauthorized) return false;
+    final expired = _expiryRevisions[error];
+    return expired != null &&
+        (!_isLoggingOut || _invalidatedAtRevision == expired) &&
+        _sdkRevision == expired &&
+        _sdk.authSession.state == AuthState.unauthenticated;
+  }
+
+  XbResult<T> _stale<T>([XbDomainError? error]) => XbResult.failure(
+    _ownsExpiry(error)
+        ? error!
+        : XbDomainError.network(NetworkErrorKind.cancelled, '请求所属会话已结束'),
   );
 
   @override
   void invalidateSessionRequests() {
+    if (!_isLoggingOut) _invalidatedAtRevision = _sdkRevision;
     endLoginRead();
     _operationEpoch++;
     _isLoggingOut = true;
@@ -271,7 +290,7 @@ class XboardServiceImpl
     try {
       if (preflight != null) {
         final ready = await preflight();
-        if (!current()) return _stale<T>();
+        if (!current()) return _stale<T>(ready.errorOrNull);
         if (ready case XbFailure<void>(:final error)) return XbFailure(error);
       }
       var result =
@@ -280,7 +299,7 @@ class XboardServiceImpl
               const XbUnconfirmed('generateInviteCode', '正在核对邀请码'),
             )
           : await body();
-      if (!current()) return _stale<T>();
+      if (!current()) return _stale<T>(result.errorOrNull);
       // Defensive boundary for legacy/custom SDK adapters returning false.
       if (result is XbSuccess<T> && result.data == false) {
         result = XbResult<T>.failure(XbUnconfirmed(operation, '操作结果尚未确认'));
@@ -294,13 +313,14 @@ class XboardServiceImpl
       switch (operation) {
         case 'createOrder':
           final orders = await getOrders(forceRefresh: true);
+          if (!current()) return _stale<T>(orders.errorOrNull);
           advice = orders is XbSuccess
               ? '已刷新订单列表，请前往“我的订单”核对，勿重复下单。'
               : '暂时无法查询订单，请稍后到“我的订单”核对，勿重复下单。';
         case 'checkout':
         case 'cancelOrder':
           final detail = await getOrder(tradeNo!);
-          if (!current()) return _stale<T>();
+          if (!current()) return _stale<T>(detail.errorOrNull);
           final order = detail is XbSuccess<OrderDetail?> ? detail.data : null;
           if (order != null && order.summary.tradeNo == tradeNo) {
             if (operation == 'checkout' &&
@@ -318,7 +338,7 @@ class XboardServiceImpl
             'getInviteInfo',
             () => _sdk.invite.getInviteInfo(),
           );
-          if (!current()) return _stale<T>();
+          if (!current()) return _stale<T>(info.errorOrNull);
           if (info is XbSuccess<InviteInfoModel>) {
             final usable = info.data.codes.where(
               (c) => c.isActive && c.code.trim().isNotEmpty,
@@ -331,7 +351,8 @@ class XboardServiceImpl
           advice = '请刷新邀请码核对；本次会话不会自动重复生成。';
         case 'withdrawCommission':
         case 'transferCommissionToBalance':
-          await getInviteInfo();
+          final info = await getInviteInfo();
+          if (!current()) return _stale<T>(info.errorOrNull);
           advice = '请核对余额及相关申请记录，勿重复提交；余额变化不能单独证明本次操作成功。';
         case 'register':
           advice = '请尝试登录确认账号是否已注册，勿立即重复注册。';
@@ -375,7 +396,7 @@ class XboardServiceImpl
       operation,
       () => _withValidity(current, body),
     );
-    if (!current()) return _stale<T>();
+    if (!current()) return _stale<T>(first.errorOrNull);
     // 失败且可换域名挽救（网络/服务端类）→ failOver 切域名后重试一次。业务/鉴权类换域名无用，不重试。
     if (first case XbFailure(
       :final error,
@@ -392,7 +413,7 @@ class XboardServiceImpl
           operation,
           () => _withValidity(current, body),
         );
-        return current() ? retry : _stale<T>();
+        return current() ? retry : _stale<T>(retry.errorOrNull);
       }
     }
     return first;
@@ -406,7 +427,17 @@ class XboardServiceImpl
     try {
       return XbResult.success(await body());
     } on AuthException catch (e) {
-      return XbResult.failure(XbDomainError.unauthorized(e.message));
+      final error = XbUnauthorized(e.message);
+      final revision = _sdkRevision;
+      if (revision != null && _boundSdkRevision != null &&
+          revision != _boundSdkRevision &&
+          _sdk.authSession.state == AuthState.unauthenticated) {
+        final expiry = _sdk.httpService.sessionExpiryFor(e);
+        if (expiry != null && expiry.from == _boundSdkRevision && expiry.to == revision) {
+          _expiryRevisions[error] = expiry.to;
+        }
+      }
+      return XbFailure(error);
     } on EndpointException catch (e) {
       return XbResult.failure(XbDomainError.server(e.code ?? 0, e.message));
     } on RequestNotDispatchedException catch (e) {
@@ -424,11 +455,14 @@ class XboardServiceImpl
         return XbFailure(XbBusiness(BusinessErrorKind.planNotFound, message, null));
       }
       if (e.code == 429 &&
-          (operation == 'getSubscribeUrl' || operation == 'getSubscription' || operation == 'getPlanNodes')) {
+          (_writeOperations.contains(operation) ||
+              operation == 'getSubscribeUrl' ||
+              operation == 'getSubscription' ||
+              operation == 'getPlanNodes')) {
         return XbResult.failure(XbDomainError.rateLimit(RateLimitKind.generic, null, e.message));
       }
       return XbResult.failure(
-        XbDomainError.business(BusinessErrorKind.generic, e.message, null),
+        XbDomainError.business(BusinessErrorKind.generic, e.message, e.validationErrors),
       );
     } catch (e, s) {
       // #1 监测：θ-11 catch-all = SDK 抛了未预期异常（fromJson TypeError / 后端结构变更等）。
@@ -787,7 +821,11 @@ class XboardServiceImpl
         planId: m.planId,
       );
     });
-    if (!current()) return _stale<XbDomainSubscription>();
+    if (!current()) {
+      return _stale<XbDomainSubscription>(
+        generation == null || generation == _displayGeneration ? result.errorOrNull : null,
+      );
+    }
     // R6 离线缓存 success 即写（决策 #11 / W4.4）：θ-8 守卫 logout 期间丢弃。
     // 缓存写失败绝不影响返回结果（Property 1 永不抛）—— 整体 try/catch 吞掉。
     if (result case XbSuccess(:final data)) {
@@ -839,7 +877,7 @@ class XboardServiceImpl
 
   @override
   Future<XbResult<List<PlanItem>>> getGuestCatalog() =>
-      loadGuestCatalog(_sdk.baseUrl, _mapPlan);
+      loadGuestCatalog(_sdk.baseUrl, _mapPlan, isApiCandidate: _isApiCandidate);
 
   @override
   Future<XbResult<List<PlanItem>>> getPlans() async =>
@@ -847,6 +885,31 @@ class XboardServiceImpl
         final plans = await _sdk.plan.getPlans();
         return plans.map(_mapPlan).toList();
       });
+
+  // The generic reader can infer success for a bare array, overwrite a
+  // conflicting flag and drop pagination. None of those reads proves intent.
+  Future<Object?> _readOrderEvidence(String path) async {
+    final envelope = await _sdk.httpService.getRequest(
+      path,
+      extra: {
+        '_preserve_envelope': true,
+        if (path == '/api/v1/user/getSubscribe') '_skip_retry': true,
+      },
+    );
+    final hasStatus = envelope.containsKey('status');
+    final hasSuccess = envelope.containsKey('success');
+    final data = envelope['data'];
+    final total = envelope['total'];
+    if ((!hasStatus && !hasSuccess) ||
+        (hasStatus && envelope['status'] != 'success') ||
+        (hasSuccess && envelope['success'] != true) ||
+        _paginationMarkers.any(envelope.containsKey) ||
+        (envelope.containsKey('total') &&
+            (data is! List || total is! int || total != data.length))) {
+      _unknownOrderResponse();
+    }
+    return data;
+  }
 
   @override
   Future<XbResult<String?>> confirmOrder(
@@ -870,10 +933,16 @@ class XboardServiceImpl
       );
     }
     try {
-      return await _sdk.httpService.withRequestValidity(
+      final result = await _sdk.httpService.withRequestValidity(
         current,
         () => _decideConfirmedOrder(session, quote, current, confirm, onStage),
       );
+      // The SDK captured page validity before the expiry listener changed
+      // the page's client revision. Only recheck receipt ownership here.
+      if (result.errorOrNull is XbUnauthorized && !_ownsExpiry(result.errorOrNull)) {
+        return const XbSuccess(null);
+      }
+      return result;
     } finally {
       session.writes.remove('orders');
     }
@@ -965,8 +1034,12 @@ class XboardServiceImpl
           _toSdkPeriod(period),
         );
         if (m == null) return null;
+        // A case-insensitive panel may return the stored spelling. Use it for
+        // both replacement validation and creation, never a different coupon.
+        final canonical = m.code ?? code;
+        if (canonical.toLowerCase() != code.toLowerCase()) return null;
         return CouponInfo(
-          code: code,
+          code: canonical,
           type: m.type ?? 0, // CouponModel.type int? → 兜底（第12轮）
           value: m.value ?? 0,
           endedAt: m.endedAt,
@@ -1097,14 +1170,27 @@ class XboardServiceImpl
     return value != null && value >= 0 && value <= maxCommissionInteger ? value : null;
   }
 
+  // The generic reader derives success from status and can hide a conflicting
+  // success flag. These reads authorize a withdrawal; verify both wire flags.
+  static const _commissionEnvelope = {'_preserve_envelope': true};
+
+  static bool _validCommissionEnvelope(Map<Object?, Object?> envelope) =>
+      (!envelope.containsKey('status') || envelope['status'] == 'success') &&
+      (!envelope.containsKey('success') || envelope['success'] == true);
+
   @override
   Future<XbResult<int>> getWithdrawalBalanceCents() => _guard('getWithdrawalBalanceCents', () async {
-    final response = await _sdk.httpService.getRequest('/api/v1/user/info');
-    final data = response['data'];
+    final response = await _sdk.httpService.getRequest(
+      '/api/v1/user/info',
+      extra: _commissionEnvelope,
+    );
+    final data = response.containsKey('data') ||
+            response.containsKey('status') || response.containsKey('success')
+        ? response['data']
+        : response;
     final raw = data is Map ? data['commission_balance'] : null;
     final cents = _panelInteger(raw);
-    if ((response.containsKey('success') && response['success'] != true) ||
-        cents == null) {
+    if (!_validCommissionEnvelope(response) || cents == null) {
       throw const FormatException('可用佣金响应无效');
     }
     return cents;
@@ -1125,16 +1211,26 @@ class XboardServiceImpl
     if (page < 1 || pageSize < 1) throw ParameterException('返佣记录分页参数无效');
     final response = await _sdk.httpService.getRequest(
       '/api/v1/user/invite/details?current=$page&page_size=$pageSize',
+      extra: _commissionEnvelope,
     );
     final data = response['data'];
     final rows = data is Map ? data['data'] : data;
-    final total = data is Map ? data['total'] ?? response['total'] : response['total'];
-    if ((response.containsKey('success') && response['success'] != true) ||
+    if (!_validCommissionEnvelope(response) ||
+        (data is Map && !_validCommissionEnvelope(data)) ||
         rows is! List || rows.length > pageSize) {
       throw const FormatException('返佣记录分页响应无效');
     }
+    int? total;
+    for (final envelope in [response, if (data is Map) data]) {
+      if (!envelope.containsKey('total')) continue;
+      final value = envelope['total'];
+      if (value is! int || value < 0 || value > maxCommissionInteger ||
+          (total != null && value != total)) {
+        throw const FormatException('返佣记录总数无效');
+      }
+      total = value;
+    }
     if (total != null) {
-      if (total is! int || total < 0) throw const FormatException('返佣记录总数无效');
       final remaining = page - 1 > total ~/ pageSize ? 0 : total - (page - 1) * pageSize;
       if (rows.length != remaining.clamp(0, pageSize)) {
         throw const FormatException('返佣记录分页响应无效');

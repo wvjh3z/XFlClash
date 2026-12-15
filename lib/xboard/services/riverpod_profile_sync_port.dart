@@ -14,24 +14,32 @@
 /// 调用方（XboardSubscriptionService）catch 后归一为 XbSyncOutcome.failed。
 library;
 
-import 'dart:io';
+import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:drift/drift.dart' show DoUpdate;
 import 'package:fl_clash/common/path.dart' show appPath;
 import 'package:fl_clash/database/database.dart'
-    show Database, database, TableInfoExt, ProfilesCompanionExt;
+    show
+        Database,
+        database,
+        TableInfoExt,
+        ProfilesCompanion,
+        ProfilesCompanionExt;
 import 'package:fl_clash/models/profile.dart';
 import 'package:fl_clash/core/method.dart'
     show CoreMethodException, isUnansweredCoreError;
 import 'package:fl_clash/common/common.dart' show MessageException;
+import 'package:fl_clash/plugins/service.dart' show service;
 import 'package:fl_clash/providers/core.dart' show coreHandlerProvider;
 import 'package:fl_clash/providers/database.dart' show profilesProvider;
 import 'package:fl_clash/providers/config.dart' show currentProfileIdProvider;
-import 'package:fl_clash/providers/app.dart' show initProvider;
+import 'package:fl_clash/providers/app.dart' show groupsProvider, initProvider, runningVpnOptionsProvider;
 import 'package:fl_clash/providers/state.dart' show isStartProvider;
 import 'package:fl_clash/providers/action.dart'
-    show profilesActionProvider, setupActionProvider;
+    show profilesActionProvider, proxiesActionProvider, setupActionProvider;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 
 import '../storage/profile_database_access.dart';
 import 'profile_sync_port.dart';
@@ -43,19 +51,49 @@ class RiverpodProfileSyncPort implements ProfileSyncPort {
     this._ref, {
     Database? profileDatabase,
     bool Function()? validationCoreReady,
+    MethodChannel? androidService,
     Future<String> Function(int profileId)? profilePath,
     Future<Profile> Function(Profile profile, Uint8List bytes)? saveProfile,
   }) : _saveProfile = saveProfile,
+       _androidService = androidService,
        _validationCoreReady = validationCoreReady,
        _database = profileDatabase ?? database,
        _profilePath =
            profilePath ?? ((id) => appPath.getProfilePath(id.toString()));
 
   final Future<Profile> Function(Profile, Uint8List)? _saveProfile;
+  final MethodChannel? _androidService;
   final bool Function()? _validationCoreReady;
   final Ref _ref;
   final Database _database;
   final Future<String> Function(int profileId) _profilePath;
+
+  ({int id, bool Function()? current})? _pendingReuse;
+  StreamSubscription<int>? _reuseListener;
+
+  void _scheduleApply(int profileId, bool Function()? current) {
+    final setup = _ref.read(setupActionProvider.notifier);
+    // A changed digest already refreshes groups through SetupAction. On
+    // reuse, recover a failed group read without pushing the YAML again.
+    if (_reuseListener == null) {
+      _reuseListener = setup.reusedProfiles.listen(_onReuse);
+      _ref.onDispose(() => _reuseListener?.cancel());
+    }
+    _pendingReuse = (id: profileId, current: current);
+    setup.applyProfileDebounce(silence: true);
+  }
+
+  void _onReuse(int id) {
+    final pending = _pendingReuse;
+    if (pending == null || pending.id != id) return;
+    _pendingReuse = null;
+    if (!_ref.mounted || pending.current?.call() == false ||
+        !_ref.read(initProvider) || _ref.read(currentProfileIdProvider) != id ||
+        _ref.read(groupsProvider).isNotEmpty) {
+      return;
+    }
+    unawaited(_ref.read(proxiesActionProvider.notifier).updateGroups());
+  }
 
   @override
   Future<int> createAndPutProfile({
@@ -159,31 +197,31 @@ class RiverpodProfileSyncPort implements ProfileSyncPort {
       }
       ensureCurrent();
 
-      // Profiles.put 是乐观状态 + 异步数据库写入。这里等待已有公开 DB API 提交，
-      // 才能在退出跨越提交时准确撤销；保留原标签去重规则，不改底座 schema/provider。
-      final row = profiles.optimizeLabel(saved).toCompanion();
-      try {
-        await retryProfileDatabaseWrite(
-          () => _database.profiles.put(row),
-          ensureCurrent: ensureCurrent,
-        );
-      } on ProfileSyncCancelled {
-        // Cancellation between busy attempts must not leave an old-session file.
-        await _deleteFile(saved.id);
-        rethrow;
-      }
-      if (!sessionIsCurrent()) {
-        await deleteProfile(saved.id, recoveryOwner: recoveryOwner);
-        throw const ProfileSyncCancelled();
-      }
-      // File and row now agree. Later activation failures must not roll the
-      // file back underneath the committed row. Session cleanup still owns both.
-      write?.commit();
-      _ref.invalidate(profilesProvider);
-      if (!sessionIsCurrent()) {
-        await deleteProfile(saved.id, recoveryOwner: recoveryOwner);
-        throw const ProfileSyncCancelled();
-      }
+      // Validation or a BUSY retry can outlive a local selection. Insert the
+      // full row only for a missing ID; atomically update just the fields
+      // owned by this sync on conflict, without a read/write race.
+      await _ref.read(profilesProvider.notifier).commitFileRefresh(
+        saved,
+        store: _database,
+        ensureCurrent: ensureCurrent,
+        persist: (profile) async {
+          final row = profile.toCompanion();
+          final refresh = ProfilesCompanion(
+            label: row.label,
+            lastUpdateDate: row.lastUpdateDate,
+          );
+          await retryProfileDatabaseWrite(
+            () => _database
+                .into(_database.profiles)
+                .insert(row, onConflict: DoUpdate((_) => refresh)),
+            ensureCurrent: ensureCurrent,
+          );
+          // A readback or activation failure must not roll the file back
+          // under a committed row. Session cleanup still owns both.
+          write?.commit();
+        },
+      );
+      ensureCurrent();
 
       // Selecting a new ID also schedules fullSetup via CoreManager. Keep the
       // committed row/file and resume through the existing owner-checked replay.
@@ -192,9 +230,7 @@ class RiverpodProfileSyncPort implements ProfileSyncPort {
       }
       _ref.read(currentProfileIdProvider.notifier).value = saved.id;
       if (_ref.read(initProvider)) {
-        _ref
-            .read(setupActionProvider.notifier)
-            .applyProfileDebounce(silence: true);
+        _scheduleApply(saved.id, isSessionCurrent);
       }
       // else: 核心未就绪 → 不触发 setup。initStatus 会在核心 ready 后用 force:true 加载。
       if (recoveryOwner != null) {
@@ -208,13 +244,38 @@ class RiverpodProfileSyncPort implements ProfileSyncPort {
       }
       return saved.id;
     } catch (error, stack) {
-      if (!sessionIsCurrent()) {
+      final cancelled = !sessionIsCurrent();
+      if (cancelled && (beforeWrite == null || recoveryOwner == null)) {
+        // A newly allocated, unindexed ID that never reached the database
+        // cannot be active. Undo its own write without using a disposed Ref.
+        if (!_ref.mounted && profileId == null &&
+            await _database.profilesDao.get(pending.id) == null) {
+          if (write != null) {
+            await write.rollback();
+          } else if (_saveProfile != null) {
+            await _deleteFile(pending.id);
+          }
+          throw const ProfileSyncCancelled();
+        }
         write?.abandonForSessionEnd();
         await deleteProfile(pending.id, recoveryOwner: recoveryOwner);
         throw const ProfileSyncCancelled();
       }
       try {
-        await write?.rollback();
+        // For an indexed subscription the reserving service owns compensation
+        // in its mutation lane. Only it knows whether the logout stop failed;
+        // retrying here with a disposed Ref would silently bypass that failure.
+        if (!cancelled) {
+          await write?.rollback();
+        } else if (recoveryOwner is ReservedProfileOwner) {
+          await write?.rollback(restoreReplacement: () async {
+            if (!await recoveryOwner.retainOnCancel(pending.id)) return false;
+            if (existing == null || await _database.profilesDao.get(pending.id) != existing) {
+              throw StateError('Profile row changed before recovery');
+            }
+            return true;
+          });
+        }
       } catch (recoveryError, recoveryStack) {
         SentryBootstrap.captureException(
           recoveryError,
@@ -222,6 +283,7 @@ class RiverpodProfileSyncPort implements ProfileSyncPort {
           where: 'subscription profile recovery; backup retained',
         );
       }
+      if (cancelled) throw const ProfileSyncCancelled();
       Error.throwWithStackTrace(error, stack);
     } finally {
       final cleanupError = await write?.cleanup();
@@ -252,14 +314,37 @@ class RiverpodProfileSyncPort implements ProfileSyncPort {
   );
 
   Future<void> _deactivateProfile(int profileId) async {
+    if (!_ref.mounted) throw StateError('Cannot confirm Profile deactivation');
     // 仅停用当前正被使用的账号 Profile；选中的手工/其他账号 Profile 不应被误断。
-    if (_ref.mounted && _ref.read(currentProfileIdProvider) == profileId) {
+    if (_ref.read(currentProfileIdProvider) == profileId) {
       if (_ref.read(isStartProvider)) {
         final stopped = await _ref.read(setupActionProvider.notifier).setRunning(false);
         if (!stopped) throw StateError('Profile deactivation failed');
       }
       // 停止期间用户可能切换 Profile，再确认选择态才清掉旧选择。
-      if (_ref.mounted && _ref.read(currentProfileIdProvider) == profileId) {
+      if (!_ref.mounted) throw StateError('Cannot confirm Profile deactivation');
+      if (_ref.read(currentProfileIdProvider) == profileId) {
+        // SetupAction clears runtime before the listener acknowledges a manual
+        // stop. A second stop would supersede its rollback on failure.
+        if (!_ref.read(setupActionProvider.notifier).profileRunSettled ||
+            _ref.read(runningVpnOptionsProvider) != null) {
+          throw StateError('Profile listener stop not confirmed');
+        }
+        // A zero runtime can also mean STOPPING. Only an explicit native
+        // acknowledgement permits cleanup, never a missing channel or timeout.
+        final channel = _androidService ?? service?.methodChannel;
+        if (channel != null) {
+          final stopped = await channel.invokeMethod<bool>('xbAwaitStopped')
+              .timeout(const Duration(seconds: 5));
+          if (!_ref.mounted || stopped != true) {
+            throw StateError('Android service stop not confirmed');
+          }
+          if (_ref.read(currentProfileIdProvider) != profileId) return;
+          if (!_ref.read(setupActionProvider.notifier).profileRunSettled ||
+              _ref.read(isStartProvider) || _ref.read(runningVpnOptionsProvider) != null) {
+            throw StateError('Profile restarted during Android service check');
+          }
+        }
         _ref.read(currentProfileIdProvider.notifier).value = null;
       }
     }
@@ -270,7 +355,12 @@ class RiverpodProfileSyncPort implements ProfileSyncPort {
     int profileId, {
     ProfileRecoveryOwner? recoveryOwner,
   }) async {
-    await deactivateProfile(profileId);
+    // A missing Ref is not evidence that the VPN stopped. With a live Ref
+    // always recheck selection, even after an earlier successful stop.
+    if (_ref.mounted || recoveryOwner is! DeactivatedProfileOwner ||
+        recoveryOwner.profileId != profileId) {
+      await deactivateProfile(profileId);
+    }
     // 明文文件和 DB 任一步失败都抛出，服务保留外挂索引以供恢复，不能假报清理成功。
     await _deleteFile(profileId);
     if (recoveryOwner != null) {
@@ -299,8 +389,9 @@ class RiverpodProfileSyncPort implements ProfileSyncPort {
 
   @override
   Future<bool> hasWrittenProfile(int profileId) async {
-    final stat = await File(await _profilePath(profileId)).stat();
-    if (stat.type != FileSystemEntityType.file || stat.size == 0) return false;
+    if (!await XbProfileFileWrite.hasPayload(await _profilePath(profileId))) {
+      return false;
+    }
     // The base profile deletion commits the row independently of this port.
     // Read it last: an old YAML file alone cannot confirm a deleted row.
     final row = await (_database.select(_database.profiles)

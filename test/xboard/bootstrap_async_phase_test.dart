@@ -245,6 +245,8 @@ void main() {
     () async {
       bindTestConfig();
       SharedPreferences.setMockInitialValues({});
+      final probing = Completer<void>();
+      final reachable = Completer<bool>();
       final updateApi = _MockAppUpdateApi();
       final requested = Completer<void>();
       var checks = 0;
@@ -264,21 +266,29 @@ void main() {
         container,
         tokenStorage: FakeTokenStorage(),
         sdk: sdk,
-        debugProbe: (_) async => true,
+        debugProbe: (endpoint) async {
+          if (endpoint != 'https://factory.example.com') return false;
+          if (!probing.isCompleted) probing.complete();
+          return reachable.future;
+        },
       );
       expect(container.read(bootstrapReadyProvider), isTrue);
       expect(checks, 0, reason: 'No cold-start or VPN-on check was requested');
 
+      // Resume also starts a race. Hold that actual probe instead of relying
+      // on process startup time for uname to delay an already valid check.
+      final race = container.read(injectedRaceControllerProvider)!;
       binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await Future<void>.delayed(Duration.zero);
+      await probing.future.timeout(const Duration(seconds: 5));
+      expect(race.isApiReadyFor(sdk.baseUrl), isFalse);
       expect(checks, 0, reason: 'Early resumed must wait for a valid API');
-      await container.read(injectedRaceControllerProvider)!.raceApi([
-        const BootstrapEndpoint(url: _apiA),
-      ]);
+      reachable.complete(true);
       await requested.future.timeout(const Duration(seconds: 5));
+      expect(race.isApiReadyFor(sdk.baseUrl), isTrue);
       await Future<void>.delayed(Duration.zero);
       expect(checks, 1);
+      race.finishApiInitialization();
       binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await Future<void>.delayed(Duration.zero);

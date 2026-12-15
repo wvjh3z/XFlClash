@@ -3,12 +3,45 @@ import 'dart:async';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/window.dart';
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/xboard/storage/brand_paths.dart';
+import 'package:fl_clash/xboard/storage/data_directory_lock.dart';
+import 'package:fl_clash/xboard/storage/linux_data_activation.dart';
 import 'package:fl_clash/xboard/widgets/xb_startup_screen.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rust_api/window.dart' show desktopWindow, WindowListener;
 import 'package:xboard_desktop/xboard_desktop.dart';
 
 typedef _RustFailure = ({Object error, StackTrace stack});
+
+Future<bool> claimLinuxDataDirectory(DataDirectoryLock lock, XbLaunchSession launch) async {
+  final acquired = await lock.acquire();
+  if (nativeBrandId.isEmpty || launch.exitRequested) return acquired;
+  try {
+    final signal = LinuxDataActivation(await appPath.lockFilePath, nativeBrandId);
+    if (!acquired) {
+      await signal.notify();
+    } else {
+      // Like the directory lock, this listener belongs to the process, not
+      // the startup widget. Do not retain the session after handoff.
+      await signal.listen(dataOwnerActivation(WeakReference(launch), lock));
+    }
+  } on Exception {
+    // Failure to publish or notify must never change directory ownership.
+  }
+  return acquired;
+}
+
+/// A directory notification is not a Rust activation: it must not retire
+/// startup listeners. The regular window takes over after the first frame.
+VoidCallback dataOwnerActivation(WeakReference<XbLaunchSession> owner, DataDirectoryLock lock) => () {
+  final session = owner.target;
+  if (!lock.isHeld || session?.exitRequested == true) return;
+  if (session != null && session._ownsWindow) {
+    session._activate();
+  } else {
+    unawaited(window?.show());
+  }
+};
 
 enum _Phase { starting, waiting, failure, handedOff, exited }
 
@@ -19,6 +52,81 @@ final class _Reveal {
   final bool explicit;
   int retries = 0;
   bool pending = false;
+}
+
+/// Platform replies can outlive the session or never arrive. All callbacks
+/// retained by the messenger (including the reply futures) target this bridge.
+final class _StartupSignals {
+  _StartupSignals(XbLaunchSession owner) : _owner = WeakReference(owner);
+
+  final WeakReference<XbLaunchSession> _owner;
+  Timer? _drainTimeout;
+  bool _stopOnBind = false;
+  // Positive counts unmatched AppKit reopens, negative unmatched Rust
+  // activations. Pair only until the main queue acknowledges observer removal.
+  int _reopenBalance = 0;
+
+  XbLaunchSession? get _current {
+    final owner = _owner.target;
+    return identical(owner?._signals, this) ? owner : null;
+  }
+
+  void listen() {
+    unawaited(XboardDesktop.listenForStartupSignals(_receive).then(_ready));
+  }
+
+  void _ready(bool waitForHandoff) {
+    _stopOnBind = !waitForHandoff;
+    if (_current?._bound == true) bound();
+  }
+
+  void bound() {
+    if (_stopOnBind) _drain();
+  }
+
+  void _receive(StartupSignal signal) {
+    final owner = _current;
+    if (owner == null || !owner._ownsWindow) return;
+    switch (signal) {
+      case StartupSignal.handoff:
+        _drain();
+      case StartupSignal.terminate:
+        owner.onWindowShouldTerminate();
+      case StartupSignal.reopen:
+        if (owner._rustAvailable) {
+          _reopenBalance++;
+          if (_reopenBalance <= 0) return;
+        }
+        owner._activate();
+      case StartupSignal.activate:
+        // Windows and GTK route to exactly one owner, never both.
+        owner._activate();
+    }
+  }
+
+  bool acceptRustActivation() {
+    // Unlike geometry or binding, activation proves Rust observes reopen.
+    // AppKit posts synchronously but either callback can reach Dart first.
+    _drain();
+    _reopenBalance--;
+    return _reopenBalance < 0;
+  }
+
+  void _drain() {
+    if (_drainTimeout != null) return;
+    _drainTimeout = Timer(XbLaunchSession._budget, close);
+    XboardDesktop.cancelStartupSignals().whenComplete(close).ignore();
+  }
+
+  void close() {
+    final owner = _current;
+    if (owner == null) return;
+    owner._signals = null;
+    XboardDesktop.removeStartupSignalHandler();
+    if (_drainTimeout == null) XboardDesktop.cancelStartupSignals().ignore();
+    _drainTimeout?.cancel();
+    _drainTimeout = null;
+  }
 }
 
 /// Owns the startup window until Application takes over, including the gap
@@ -42,6 +150,7 @@ final class XbLaunchSession with WindowListener {
   bool Function()? _isSilent;
   bool _rustAvailable = false;
   bool _bound = false;
+  _StartupSignals? _signals;
   Future<bool>? _binding;
   Future<void>? _failureChrome;
 
@@ -57,6 +166,7 @@ final class XbLaunchSession with WindowListener {
     _request = null;
     _onPlaceholderActivate = null;
     if (system.isDesktop && _ownsWindow && next != _Phase.failure) {
+      _signals?.close();
       desktopWindow.removeListener(this);
     }
     _phase = next;
@@ -82,6 +192,10 @@ final class XbLaunchSession with WindowListener {
 
   @override
   void onWindowActivate() {
+    if (_signals?.acceptRustActivation() ?? true) _activate();
+  }
+
+  void _activate() {
     _onPlaceholderActivate?.call();
     if (_ownsWindow) _requestWindow(explicit: true);
   }
@@ -99,6 +213,9 @@ final class XbLaunchSession with WindowListener {
       );
 
   Future<void> waitForRust() async {
+    if (system.isDesktop && _phase == _Phase.starting) {
+      XboardDesktop.cancelStartupSignals().ignore();
+    }
     final failure = await _rustReady;
     if (failure != null) {
       Error.throwWithStackTrace(failure.error, failure.stack);
@@ -112,6 +229,7 @@ final class XbLaunchSession with WindowListener {
     try {
       await desktopWindow.ensureInitialized();
       _bound = true;
+      _signals?.bound();
       if (_phase == _Phase.failure) _prepareErrorWindow();
       return true;
     } catch (error) {
@@ -125,7 +243,11 @@ final class XbLaunchSession with WindowListener {
   void showPlaceholder(String name, {VoidCallback? onActivate}) {
     _transition(_Phase.waiting);
     _onPlaceholderActivate = onActivate;
-    if (system.isDesktop) desktopWindow.addListener(this);
+    if (system.isDesktop) {
+      desktopWindow.addListener(this);
+      _signals = _StartupSignals(this);
+      _signals!.listen();
+    }
     runApp(
       XbStartupScreen(
         name: name,
@@ -167,6 +289,7 @@ final class XbLaunchSession with WindowListener {
     runApp(failure);
     if (!system.isDesktop) return;
     if (!branded) {
+      XboardDesktop.cancelStartupSignals().ignore();
       unawaited(window?.showInitFailure(onExit: exit));
       return;
     }

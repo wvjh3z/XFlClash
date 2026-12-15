@@ -11,19 +11,12 @@ import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'appimage_fixture.dart';
 import 'sentry_bootstrap_test.dart' show FakeSentryRuntime;
 
-// Synthetic non-executable AppImage containers, with different payload sizes.
-List<int> _appImage(int length) => List<int>.filled(length, 0)
-  ..setAll(0, [0x7f, 69, 76, 70, 2, 1, 1, 0, 65, 73, 2])
-  ..[18] = Abi.current() == Abi.linuxArm64 ? 183 : 62
-  ..[40] = 64
-  ..[52] = 64
-  ..[58] = 64
-  ..[60] = 1
-  ..setAll(128, 'hsqs'.codeUnits);
-final _originBytes = _appImage(224);
-final _proxyBytes = _appImage(256);
+final _machine = Abi.current() == Abi.linuxArm64 ? 183 : 62;
+final _originBytes = appImageFixture(_machine);
+final _proxyBytes = appImageFixture(_machine, padding: 32);
 const _pathProviderChannel = MethodChannel('plugins.flutter.io/path_provider');
 
 void main() {
@@ -238,22 +231,43 @@ void main() {
       expect(result, DownloadResult.unexpectedError);
     });
 
-    test('wrong CPU AppImage cannot reach handoff and retries the next mirror', () async {
+    for (final (problem, bytes) in [
+      ('wrong CPU', appImageFixture(_machine == 62 ? 183 : 62)),
+      ('truncated after SquashFS superblock', _originBytes.sublist(0, appImagePayloadOffset + 96)),
+    ]) {
+      test('$problem AppImage cannot reach handoff and retries the next mirror', () async {
+        final runtime = await recordFailures();
+        final bad = await _DownloadServer.start(bytes);
+        addTearDown(bad.close);
+        final result = await HttpOverrides.runWithHttpOverrides(
+          () => XbApkDownloader.downloadAndInstall(
+            urls: [bad.uri.toString(), origin.uri.toString()],
+            onProgress: (_, _) {},
+          ),
+          _RealHttpOverrides((_) => 'DIRECT'),
+        );
+        expect(bad.requests, hasLength(1));
+        expect(origin.requests, hasLength(1));
+        expect(result, DownloadResult.installFailed); // Linux handoff omitted.
+        expect(runtime.errors, isEmpty);
+      });
+    }
+
+    test('a lone truncated AppImage is an invalid response', () async {
       final runtime = await recordFailures();
-      final foreign = _appImage(224)..[18] = _originBytes[18] == 62 ? 183 : 62;
-      final bad = await _DownloadServer.start(foreign);
+      final bad = await _DownloadServer.start(_originBytes.sublist(0, _originBytes.length - 1));
       addTearDown(bad.close);
       final result = await HttpOverrides.runWithHttpOverrides(
         () => XbApkDownloader.downloadAndInstall(
-          urls: [bad.uri.toString(), origin.uri.toString()],
+          urls: [bad.uri.toString()],
           onProgress: (_, _) {},
         ),
         _RealHttpOverrides((_) => 'DIRECT'),
       );
       expect(bad.requests, hasLength(1));
-      expect(origin.requests, hasLength(1));
-      expect(result, DownloadResult.installFailed); // Linux handoff omitted.
-      expect(runtime.errors, isEmpty);
+      expect(result, DownloadResult.invalidResponse);
+      expect((runtime.errors.single.error as UpdateSourceFailures).invalidResponse, 1);
+      expect(await Directory('${temporaryDirectory.path}/update').list().toList(), isEmpty);
     });
 
     test('wrong container retries another mirror without raising a false alert', () async {

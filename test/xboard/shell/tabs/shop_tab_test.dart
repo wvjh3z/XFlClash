@@ -79,12 +79,14 @@ ProviderContainer _container(
   _Service service, {
   required Future<XbDomainSubscription> Function() profile,
   AuthState auth = AuthState.authenticated,
+  CatalogReadCache? cache,
 }) {
   final container = ProviderContainer(
     overrides: [
       authStateProvider.overrideWith(() => _Auth(auth)),
       userProfileProvider.overrideWith((_) => profile()),
       xboardServiceProvider.overrideWithValue(service),
+      if (cache != null) shopReadCacheProvider.overrideWithValue(cache),
     ],
   );
   container.read(bootstrapReadyProvider.notifier).set(true);
@@ -157,6 +159,86 @@ void main() {
     expect(calls, 3);
   });
   for (final auth in [AuthState.authenticated, AuthState.unauthenticated]) {
+    testWidgets('$auth pull refresh replaces a cached empty shop before expiry', (t) async {
+      final service = _Service();
+      final user = auth == AuthState.authenticated;
+      var reads = 0;
+      when(user ? service.getPlans : service.getGuestCatalog).thenAnswer(
+        (_) async => ++reads == 1 ? const XbSuccess(<PlanItem>[]) : const XbSuccess(_plans),
+      );
+      final c = _container(service, auth: auth, profile: () async => _profile(),
+          cache: CatalogReadCache(() => Duration.zero));
+      Future<void> reopen() async {
+        await t.pumpWidget(const SizedBox());
+        await t.pump();
+        await t.pumpWidget(_app(c));
+        await t.pumpAndSettle();
+      }
+
+      await reopen();
+      await reopen();
+      expect(reads, 1);
+      expect(_text('暂无可购买套餐'), findsOneWidget);
+      expect(find.byType(XbPlanNoticeCard), findsNothing);
+      await t.drag(_text('暂无可购买套餐'), const Offset(0, 360));
+      await t.pumpAndSettle();
+      expect(reads, 2);
+      expect(_text('暂无可购买套餐'), findsNothing);
+      expect(_text(user ? '续费 可续订套餐' : '购买 可续订套餐'), findsOneWidget);
+      await reopen();
+      expect(_text('可续订套餐'), findsOneWidget);
+      expect(reads, 2);
+      verifyNever(user ? service.getGuestCatalog : service.getPlans);
+      _noWrites(service);
+    });
+
+    testWidgets('$auth empty shop blocks offline refresh and retries a failed desktop refresh once', (t) async {
+      final service = _Service();
+      final pending = Completer<XbResult<List<PlanItem>>>();
+      var reads = 0, profiles = 0;
+      when(auth == AuthState.authenticated ? service.getPlans : service.getGuestCatalog)
+          .thenAnswer((_) async {
+        if (++reads == 1) return const XbSuccess(<PlanItem>[]);
+        if (reads == 2) return pending.future;
+        return const XbSuccess(_plans);
+      });
+      final c = _container(service, auth: auth, profile: () async {
+        profiles++;
+        return _profile();
+      });
+      await t.pumpWidget(_app(c, mobile: false));
+      await t.pumpAndSettle();
+      expect(_text('暂无可购买套餐'), findsOneWidget);
+
+      final network = c.read(interfaceUnavailableProvider.notifier);
+      final card = find.byType(XbPlanNoticeCard);
+      network.set(true);
+      await t.pumpAndSettle();
+      expect(_text('暂无可购买套餐'), findsNothing);
+      expect(t.widget<XbPlanNoticeCard>(card).title, '商店未同步');
+      expect(t.widget<XbPlanNoticeCard>(card).onTap, isNull);
+      await t.widget<RefreshIndicator>(find.byType(RefreshIndicator)).onRefresh();
+      network.set(false);
+      await t.pumpAndSettle();
+      expect(reads, 1);
+      expect(card, findsNothing);
+      await t.tap(_text('刷新'));
+      await t.tap(_text('刷新'));
+      await t.pump();
+      expect(reads, 2);
+      pending.complete(const XbFailure(XbNetwork(XbNetworkKind.timeout, 'fixture')));
+      await t.pumpAndSettle();
+      expect(t.widget<XbPlanNoticeCard>(card).title, '价格同步失败');
+      expect(find.textContaining('上次目录没有可购买套餐'), findsOneWidget);
+      expect(_text('暂无可购买套餐'), findsNothing);
+      await _tap(t, '刷新');
+      expect(card, findsNothing);
+      expect(_text('可续订套餐'), findsOneWidget);
+      expect(reads, 3);
+      expect(profiles, auth == AuthState.authenticated ? 1 : 0);
+      _noWrites(service);
+    });
+
     testWidgets('foreground restore keeps $auth shop prices across panel mirrors only', (t) async {
       SharedPreferences.setMockInitialValues({});
       final mobile = ThemeData().platform == TargetPlatform.android;
@@ -255,7 +337,7 @@ void main() {
       expect(notice.urgent, isFalse);
       expect(notice.icon, Icons.access_time);
       final source = {'price':'价格','profile':'套餐资料','both':'价格和套餐资料'}[scenario];
-      expect(notice.title, '${source}同步失败');
+      expect(notice.title, '$source同步失败');
       c.read(interfaceUnavailableProvider.notifier).set(true);
       await t.pump();
       expect(t.widget<XbPlanNoticeCard>(card).onTap, isNull);
@@ -332,6 +414,61 @@ void main() {
   }
 
   for (final auth in [AuthState.authenticated, AuthState.unauthenticated]) {
+    testWidgets('visible $auth shop refreshes prices expired offline only on verified recovery', (t) async {
+      var now = Duration.zero;
+      var reads = 0;
+      final service = _Service();
+      final next = Completer<XbResult<List<PlanItem>>>();
+      Future<XbResult<List<PlanItem>>> fetch() async =>
+          ++reads == 1 ? const XbSuccess(_plans) : await next.future;
+      when(service.getPlans).thenAnswer((_) => fetch());
+      when(service.getGuestCatalog).thenAnswer((_) => fetch());
+      final c = ProviderContainer(overrides: [
+        shopReadCacheProvider.overrideWithValue(CatalogReadCache(() => now)),
+        authStateProvider.overrideWith(() => _Auth(auth)),
+        xboardServiceProvider.overrideWithValue(service),
+        userProfileProvider.overrideWith((_) async => _profile()),
+        isOfflineProvider.overrideWithValue(false),
+      ]);
+      addTearDown(c.dispose);
+      c.read(bootstrapReadyProvider.notifier).set(true);
+      await t.pumpWidget(_app(c));
+      await t.pumpAndSettle();
+      expect(_text('可续订套餐'), findsOneWidget);
+      final network = c.read(interfaceUnavailableProvider.notifier);
+      final recovery = c.read(networkRecoveryProvider.notifier);
+      network.set(true);
+      await t.pump();
+      now = const Duration(hours: 23, minutes: 59, seconds: 59);
+      network.set(false);
+      recovery.publish();
+      await t.pumpAndSettle();
+      expect(reads, 1, reason: 'fresh recovery must not renew the TTL');
+
+      network.set(true);
+      now = const Duration(hours: 24);
+      await t.pump();
+      expect(_text('商店未同步'), findsOneWidget);
+      network.set(false);
+      await t.pump();
+      expect(reads, 1, reason: 'interface availability alone is not verification');
+      recovery.publish();
+      await t.pump();
+      await t.pump();
+      expect(reads, 2);
+      expect(_text('可续订套餐'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      recovery.publish();
+      await t.pump();
+      expect(reads, 2);
+      next.complete(XbSuccess([_plans.last]));
+      await t.pumpAndSettle();
+      expect(_text('可续订套餐'), findsNothing);
+      expect(_text('不限时套餐'), findsOneWidget);
+      expect(reads, 2);
+      _noWrites(service);
+    });
+
     testWidgets('visible $auth shop retries failed catalog only, without order writes', (t) async {
       final service = _Service();
       int reads = 0;
@@ -434,6 +571,50 @@ void main() {
     verify(service.getPlans).called(1);
     _noWrites(service);
   });
+
+  for (final scenario in ['fresh', 'accept', 'cancel', 'before-tap']) {
+    testWidgets('shop checks price TTL at checkout and after covered recovery: $scenario', (t) async {
+      var now = Duration.zero;
+      var reads = 0;
+      final service = _Service();
+      when(service.getPlans).thenAnswer((_) async =>
+          ++reads == 1 ? const XbSuccess(_plans) : XbSuccess([_plans.last]));
+      final c = _container(service,
+        profile: () async => _profile(),
+        cache: CatalogReadCache(() => now),
+      );
+      await t.pumpWidget(_app(c));
+      await t.pumpAndSettle();
+      if (scenario == 'before-tap') now = const Duration(hours: 24);
+      await _tap(t, '续费 可续订套餐');
+      if (scenario != 'before-tap') {
+        expect(_text('确认续费相同套餐'), findsOneWidget);
+        final network = c.read(interfaceUnavailableProvider.notifier);
+        network.set(true);
+        await t.pump();
+        now = scenario == 'fresh'
+            ? const Duration(hours: 23, minutes: 59, seconds: 59)
+            : const Duration(hours: 24);
+        network.set(false);
+        await t.pump();
+        c.read(networkRecoveryProvider.notifier).publish();
+        await t.pumpAndSettle();
+        expect(reads, 1, reason: 'the confirmation still covers the shop');
+        await _tap(t, scenario == 'cancel' ? '再想想' : '继续续费');
+      }
+      expect(_text('确认续费相同套餐'), findsNothing);
+      if (scenario == 'fresh') {
+        expect(find.byType(PlanDetailPage), findsOneWidget);
+        expect(reads, 1);
+      } else {
+        expect(find.byType(PlanDetailPage), findsNothing);
+        expect(reads, 2);
+        expect(_text('可续订套餐'), findsNothing);
+        expect(_text('不限时套餐'), findsOneWidget);
+      }
+      _noWrites(service);
+    });
+  }
 
   for (final scenario in ['renew', 'switch', 'expired']) {
     testWidgets('$scenario confirmation and period handoff never submit', (t) async {

@@ -1,6 +1,6 @@
 /// W1.5.10 — XboardModule.bootstrap 同步阶段单测（DD-17 render-first，零网络）。
 ///
-/// 注入 fake XBoardSDK + fake TokenStorage，验证 step 0-8 关键效果：
+/// 注入 fake TokenStorage，使用真实 SDK 验证冷启动身份，其余接线用 fake SDK：
 /// - SDK initialize 被调（用本地 endpoint）
 /// - 写 apiEndpoint / subscriptionEndpoint / xboardSdk / bootstrapReady provider
 /// - bootstrapReady 切 true（fallback 兜底）
@@ -16,16 +16,37 @@ import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fl_clash/xboard/config/xboard_config.dart';
+import 'package:fl_clash/xboard/providers/auth_state_provider.dart' as app;
+import 'package:fl_clash/xboard/providers/xboard_connectivity_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
+import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/xboard_module.dart';
 import 'package:fl_clash/xboard/sdk/secure_storage_token_storage.dart';
 
 import '../_fixtures/fake_token_storage.dart';
 import '../_fixtures/fake_xboard_sdk.dart';
 
+class _Subscriptions extends Mock implements XboardSubscriptionService {}
+
+class _ColdStartStorage extends FakeTokenStorage {
+  _ColdStartStorage(this.failAt) : super(initialToken: 'fixture-account');
+
+  final int? failAt;
+  int reads = 0;
+
+  @override
+  Future<String?> readToken() async {
+    if (++reads == failAt) throw StateError('Storage unavailable');
+    return super.readToken();
+  }
+}
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late ProviderContainer container;
   late FakeXBoardSDK sdk;
+  XBoardSDK? realSdk;
+  late _Subscriptions subscriptions;
 
   setUpAll(() {
     registerFallbackValue(_FakeTokenStorageFallback());
@@ -33,7 +54,13 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({}); // W4.6 firstLaunch 读 consent key
-    container = ProviderContainer();
+    subscriptions = _Subscriptions();
+    container = ProviderContainer(
+      overrides: [
+        subscriptionServiceProvider.overrideWithValue(subscriptions),
+        xboardConnectivityProvider.overrideWith((ref) => const Stream.empty()),
+      ],
+    );
     sdk = FakeXBoardSDK();
     // initialize 默认成功（具名参，用 any/named 宽松匹配）。
     when(() => sdk.initialize(
@@ -50,10 +77,54 @@ void main() {
         )).thenAnswer((_) async {});
   });
 
-  tearDown(() {
+  tearDown(() async {
+    await XboardModule.dispose();
+    realSdk?.dispose();
+    realSdk = null;
     container.dispose();
     XboardConfig.resetForTest();
   });
+
+  for (final (failAt, loggedIn) in [(null, true), (2, false), (3, true)]) {
+    test('真实 SDK 冷启动：读取故障 $failAt，UI 身份与 T2 跟随 SDK 会话', () async {
+      final storage = _ColdStartStorage(failAt);
+      final instance = XBoardSDK.instance;
+      realSdk = instance;
+      when(() => subscriptions.sync(force: true))
+          .thenAnswer((_) async => XbSyncOutcome.skipped);
+
+      await XboardModule.bootstrap(
+        container,
+        tokenStorage: storage,
+        sdk: instance,
+        debugProbe: (_) async => false,
+        config: const XboardConfig(
+          subscribeUserAgent: 'fixture flclash',
+          devApiEndpoint: 'https://fixture.invalid',
+          devSubscriptionEndpoint: 'https://fixture.invalid/sub',
+          debug: false,
+          kIsTest: true,
+        ),
+      );
+      await pumpEventQueue();
+
+      expect(container.read(bootstrapReadyProvider), isTrue);
+      expect(instance.isAuthenticated, loggedIn);
+      expect(await instance.getToken(), loggedIn ? 'fixture-account' : null);
+      expect(
+        container.read(app.authStateProvider),
+        loggedIn ? app.AuthState.authenticated : app.AuthState.unauthenticated,
+      );
+      final auth = container.read(app.authStateProvider.notifier);
+      expect(auth.isSessionCurrent(auth.sessionRevision), loggedIn);
+      if (loggedIn) {
+        verify(() => subscriptions.sync(force: true)).called(1);
+      }
+      verifyNoMoreInteractions(subscriptions);
+      // 首次启动检测和 SDK 初始化各读一次；UI 不再另读持久层。
+      expect(storage.reads, 2);
+    });
+  }
 
   test('同步阶段成功：写 4 provider + bootstrapReady=true', () async {
     final storage = FakeTokenStorage(); // 无 token

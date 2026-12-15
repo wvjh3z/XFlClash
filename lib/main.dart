@@ -7,7 +7,10 @@ import 'package:fl_clash/providers/config.dart' show appSettingProvider;
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart'
     show subscriptionFirstFrameProvider;
+import 'package:fl_clash/xboard/sdk/secure_storage_token_storage.dart';
+import 'package:fl_clash/xboard/startup/windows_data_activation.dart';
 import 'package:fl_clash/xboard/startup/xb_launch_session.dart';
+import 'package:fl_clash/xboard/storage/brand_paths.dart' show isolatedDesktopBrand;
 import 'package:fl_clash/xboard/storage/committed_preferences_store.dart';
 import 'package:fl_clash/xboard/storage/legacy_brand_migration.dart';
 import 'package:fl_clash/xboard/xboard_module.dart';
@@ -55,7 +58,14 @@ void startClient({
         }
 
         // Both UI modes share the same data and runtime initialization.
-        if (system.isDesktop && !await xbDataDirectoryLock.acquire()) exit(0);
+        if (system.isDesktop) {
+          final acquired = Platform.isWindows && xboardConfig.formA
+              ? await claimWindowsDataDirectory(xbDataDirectoryLock, launch)
+              : Platform.isLinux && xboardConfig.formA
+              ? await claimLinuxDataDirectory(xbDataDirectoryLock, launch)
+              : await xbDataDirectoryLock.acquire();
+          if (!acquired) exit(0);
+        }
         if (launch.exitRequested) return;
         if (Platform.isWindows || Platform.isLinux) {
           SharedPreferencesStorePlatform.instance = CommittedPreferencesStore(
@@ -127,6 +137,7 @@ Widget initFailureApp(
   Object error,
   StackTrace stack, {
   Future<void> Function() onExit = _exitAfterInitFailure,
+  bool? isAndroid,
 }) {
   commonPrint.log('Startup failed: $error\n$stack', logLevel: LogLevel.error);
   return InitErrorApp(
@@ -135,6 +146,18 @@ Widget initFailureApp(
     onClearData: () async {
       if (system.isDesktop && !xbDataDirectoryLock.isHeld) {
         throw StateError('Data directory lock unavailable');
+      }
+      if (isAndroid ?? Platform.isAndroid) {
+        await SecureStorageTokenStorage.resetForAndroidStartupRecovery(
+          namespace: XboardConfig.fromEnvironment().flavorId,
+        );
+      } else if (Platform.isWindows || Platform.isLinux) {
+        final store = SharedPreferencesStorePlatform.instance;
+        if (store is CommittedPreferencesStore) {
+          await store.resetForStartupRecovery();
+        }
+      } else if (Platform.isMacOS && isolatedDesktopBrand) {
+        await blockLegacyImportForMacReset(await appPath.homeDirPath);
       }
       await clearAppData();
     },

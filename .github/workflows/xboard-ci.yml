@@ -16,17 +16,39 @@ on:
         description: 'SDK commit or immutable tag; diagnostic mode requires full SHA'
         type: string
         required: true
-        default: 'bcc015ede7e9a726f328d8cca4c7598fe48399d4'
+        default: 'ac37daec74e7db3ae6a4b676e88b60ad34e3d2f8'
       docs_ref:
         description: 'Current documentation commit'
         type: string
         required: true
-        default: '11f09433aa952883a3981844a2fbd4944bc3e95e'
+        default: '255f22132197cd7be40a353e2ed0f804ece599c0'
 
 permissions:
   contents: read
 
 jobs:
+  windows-data-owner:
+    name: Verify Windows cross-install activation
+    if: ${{ !inputs.sdk_diagnostic_only }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run two native processes from different directories
+        env:
+          XBOARD_NATIVE_FOCUS_TEST: '1'
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 || exit /b 1
+          python tool/test/windows_data_owner_test.py --require-native -v
+
   sdk-access-diagnostic:
     name: Read-only private SDK access diagnostic
     if: ${{ inputs.sdk_diagnostic_only }}
@@ -162,10 +184,14 @@ jobs:
 
       # 形态 A 复用和主题约束；全量上游差异已由上面的统一白名单检查覆盖。
       - name: Seam import guard (adapter rule)
-        run: dart --packages=.dart_tool/package_config.json tool/check_seam_imports.dart
+        run: |
+          dart --packages=.dart_tool/package_config.json tool/test/check_seam_imports_test.dart
+          dart --packages=.dart_tool/package_config.json tool/check_seam_imports.dart
 
       - name: Theme entrypoint guard (no escape)
-        run: dart --packages=.dart_tool/package_config.json tool/check_xb_theme_entrypoints.dart
+        run: |
+          dart --packages=.dart_tool/package_config.json tool/test/check_xb_theme_entrypoints_test.dart
+          dart --packages=.dart_tool/package_config.json tool/check_xb_theme_entrypoints.dart
 
       - name: Analyze (xboard module, fatal-infos)
         run: flutter analyze lib/xboard
@@ -199,6 +225,8 @@ jobs:
           FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR: ${{ steps.editor_native.outputs.dir }}
         run: >-
           python tool/flutter_check.py test/xboard/ test/sdk_contract_test.dart test/_fixtures/
+          test/common/lock_test.dart test/widgets/scaffold_search_test.dart
+          test/providers/proxies_action_test.dart test/providers/setup_action_test.dart
           test/plugins/code_forge/caret_scroll_test.dart
           plugins/rust_api/test/xboard_symbols_test.dart
 

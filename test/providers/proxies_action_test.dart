@@ -111,6 +111,161 @@ void main() {
   }
 
   group('updateGroups', () {
+    ProxiesData routes(String name) => ProxiesData(
+      all: const ['Proxy'],
+      proxies: {
+        'Proxy': <String, dynamic>{
+          'name': 'Proxy',
+          'type': 'Selector',
+          'now': name,
+          'all': [name],
+        },
+        name: <String, dynamic>{'name': name, 'type': 'ss'},
+      },
+    );
+
+    for (final change in [
+      'newer read',
+      'profile roundtrip',
+      'core replacement',
+      'failed old read',
+    ]) {
+      test(
+        'stale group reads cannot overwrite the current snapshot ($change)',
+        () async {
+          final pending = Completer<ProxiesData>();
+          final started = Completer<void>();
+          when(core.getProxies).thenAnswer((_) {
+            if (started.isCompleted) return Future.value(routes('fresh'));
+            started.complete();
+            return pending.future;
+          });
+          final profiles = profilesProvider.overrideWith(
+            () => TestProfiles([_selectedProfile('old')]),
+          );
+          final selectedId = currentProfileIdProvider.overrideWithBuild(
+            (_, _) => 1,
+          );
+          final container = ProviderContainer(
+            overrides: [
+              coreHandlerProvider.overrideWithValue(
+                CoreController.scoped(core),
+              ),
+              profiles,
+              selectedId,
+            ],
+          );
+          addTearDown(container.dispose);
+          final action = actionOf(container);
+          final first = action.updateGroups();
+          await started.future;
+          if (change == 'profile roundtrip' || change == 'core replacement') {
+            if (change == 'core replacement') {
+              container.updateOverrides([
+                coreHandlerProvider.overrideWithValue(
+                  CoreController.scoped(MockCoreHandlerInterface()),
+                ),
+                profiles,
+                selectedId,
+              ]);
+            } else {
+              final selected = container.read(
+                currentProfileIdProvider.notifier,
+              );
+              selected.value = 2;
+              selected.value = 1;
+            }
+            // A switch alone must invalidate the request, even without a new read.
+            container.read(groupsProvider.notifier).value = [
+              _group('Proxy', [const Proxy(name: 'fresh', type: 'ss')]),
+            ];
+          } else {
+            await action.updateGroups();
+          }
+          String node() =>
+              container.read(groupsProvider).single.all.single.name;
+          expect(node(), 'fresh');
+          if (change == 'failed old read') {
+            pending.completeError(StateError('superseded read'));
+          } else {
+            pending.complete(routes('old'));
+          }
+          await first;
+          expect(node(), 'fresh');
+          if (change == 'failed old read') verify(core.getProxies).called(2);
+        },
+      );
+    }
+
+    test('initCore can read groups while connecting', () async {
+      final container = buildContainer();
+      container.read(coreStatusProvider.notifier).value = CoreStatus.connecting;
+      when(() => core.isInit).thenAnswer((_) async => true);
+      when(core.getProxies).thenAnswer((_) async => routes('initial'));
+      when(core.getExternalProviders).thenAnswer((_) async => const []);
+
+      await container.read(coreActionProvider.notifier).initCore();
+
+      expect(container.read(groupsProvider).single.all.single.name, 'initial');
+      verify(core.getProxies).called(1);
+    });
+
+    for (final boundary in [CoreStatus.connecting, CoreStatus.disconnected]) {
+      test('same controller retires old reads on ${boundary.name}', () async {
+        final container = buildContainer(profile: _selectedProfile('initial'));
+        final status = container.read(coreStatusProvider.notifier);
+        status.value = CoreStatus.connected;
+        final action = actionOf(container);
+        when(core.getProxies).thenAnswer((_) async => routes('initial'));
+        await action.updateGroups();
+        final changes = <String>[];
+        container.listen(groupsProvider, (_, next) {
+          changes.add(next.isEmpty ? 'empty' : next.single.all.single.name);
+        });
+
+        final pending = Completer<ProxiesData>();
+        final entered = Completer<void>();
+        var reads = 0;
+        when(core.getProxies).thenAnswer((_) {
+          if (++reads == 1) {
+            entered.complete();
+            return pending.future;
+          }
+          // A restarted worker has no groups until its profile is applied.
+          return Future.value(const ProxiesData(all: [], proxies: {}));
+        });
+        final old = action.updateGroups();
+        await entered.future.timeout(const Duration(seconds: 5));
+        status.value = boundary;
+        if (boundary == CoreStatus.connecting) {
+          pending.completeError(
+            const CoreMethodException(
+              code: 'transport_disconnected',
+              message: 'Core transport disconnected',
+            ),
+          );
+          status.value = CoreStatus.connected;
+        } else {
+          pending.complete(routes('stale'));
+        }
+        await old;
+        expect(reads, 1);
+        expect(changes, isEmpty);
+        expect(
+          container.read(groupsProvider).single.all.single.name,
+          'initial',
+        );
+
+        if (boundary == CoreStatus.disconnected) {
+          status.value = CoreStatus.connecting;
+          status.value = CoreStatus.connected;
+        }
+        when(core.getProxies).thenAnswer((_) async => routes('fresh'));
+        await action.updateGroups();
+        expect(changes, ['fresh']);
+      });
+    }
+
     test('publishes the groups derived from core proxy data', () async {
       when(core.getProxies).thenAnswer(
         (_) async => ProxiesData(

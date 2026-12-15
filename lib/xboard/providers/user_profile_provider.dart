@@ -62,6 +62,16 @@ Future<XbDomainSubscription> userProfile(Ref ref) async {
 /// during a failed refresh; it is never evidence that a connection is allowed.
 typedef NodeProfileRestriction = ({DateTime? deadline, XbSyncOutcome? denial});
 
+extension TrafficResetRestriction on NodeProfileRestriction {
+  // Exhaustion prevents connecting, but is a valid reason to buy a reset.
+  bool get blocksTrafficReset => switch (denial) {
+    XbSyncOutcome.subscriptionExpired ||
+    XbSyncOutcome.noSubscription ||
+    XbSyncOutcome.authExpired => true,
+    _ => false,
+  };
+}
+
 final nodeProfileHoldProvider =
     NotifierProvider<NodeProfileHold, NodeProfileRestriction?>(NodeProfileHold.new);
 
@@ -115,11 +125,18 @@ class NodeProfileHold extends Notifier<NodeProfileRestriction?> {
 /// Both tabs use the same session-scoped restrictions. Neither display cache
 /// nor a successful node sync can clear an account restriction.
 final nodeSubscriptionProvider = Provider.autoDispose<NodeProfileRestriction>((ref) {
+  if (ref.watch(authStateProvider) == AuthState.authenticated) {
+    ref.watch(userProfileProvider);
+  }
+  return ref.watch(knownNodeSubscriptionProvider);
+});
+
+/// Non-UI start checks must respect known denials without fetching a profile.
+final knownNodeSubscriptionProvider = Provider.autoDispose<NodeProfileRestriction>((ref) {
   if (ref.watch(authStateProvider) != AuthState.authenticated) {
     return (deadline: null, denial: null);
   }
   final revision = ref.read(authStateProvider.notifier).sessionRevision;
-  ref.watch(userProfileProvider);
   ref.watch(nodeProfileHoldProvider);
   final local = ref.read(nodeProfileHoldProvider.notifier).forRevision(revision) ??
       (deadline: null, denial: null);

@@ -81,7 +81,10 @@ class _Writes {
     return idle && (since == null || since == _started);
   }
 
-  Future<void> track(Future<void> Function() write) async {
+  Future<void> track(
+    Future<void> Function() write, {
+    void Function()? reread,
+  }) async {
     _pending++;
     _started++;
     try {
@@ -90,7 +93,7 @@ class _Writes {
       _pending--;
       if (idle && _missed) {
         _missed = false;
-        _reread();
+        (reread ?? _reread)();
       }
     }
   }
@@ -164,10 +167,15 @@ class Profiles extends _$Profiles {
     return ref.read(profilesStreamProvider).value ?? [];
   }
 
-  void _reread() {
-    database.profilesDao.query().get().then((rows) {
-      if (ref.mounted && _writes.admit()) {
+  void _reread([Database? source]) {
+    if (!ref.mounted) return;
+    final since = _writes.started;
+    (source ?? database).profilesDao.query().get().then((rows) {
+      if (!ref.mounted) return;
+      if (_writes.admit(since: since)) {
         state = rows;
+      } else if (_writes.idle) {
+        _reread(source);
       }
     }, onError: _reportReread);
   }
@@ -212,6 +220,59 @@ class Profiles extends _$Profiles {
   }
 
   Profile labeled(Profile profile) => state.optimizeLabel(profile);
+
+  /// A file refresh owns the label and timestamp, not the user's selection.
+  /// Publish those fields before a queued full-row write can read stale state.
+  Future<void> commitFileRefresh(
+    Profile incoming, {
+    required Database store,
+    required Future<void> Function(Profile) persist,
+    required void Function() ensureCurrent,
+  }) {
+    // del() removes the row optimistically, even while an earlier operation
+    // still owns the queue. Do not mistake that removal for a cold list.
+    final wasPresent = state.getProfile(incoming.id) != null;
+    return _writes.track(
+      () => _serial(() async {
+        ensureCurrent();
+        final visible = state.getProfile(incoming.id) != null;
+        if (wasPresent && !visible) {
+          throw StateError('Profile removed before refresh');
+        }
+        final refresh = labeled(incoming);
+        await persist(refresh);
+        ensureCurrent();
+        var current = state.getProfile(refresh.id);
+        if (current == null) {
+          if (visible) throw StateError('Profile removed during refresh');
+          // A cold list may not yet know about selections already on disk.
+          final saved = await store.profilesDao.get(refresh.id);
+          ensureCurrent();
+          if (saved == null) throw StateError('Profile not found after refresh');
+          current = state.getProfile(refresh.id);
+          if (current == null) {
+            final next = [...state];
+            final index = lowerBound(next, saved, compare: ProfilesDao.compare);
+            next.insert(index, saved);
+            state = next;
+            return;
+          }
+        }
+        // Use the exact precision Drift stored, without a fallible second
+        // query between commit and the next optimistic selection write.
+        final mapping = store.typeMapping;
+        final merged = current.copyWith(
+          label: refresh.label,
+          lastUpdateDate: mapping.read(
+            store.profiles.lastUpdateDate.type,
+            mapping.mapToSqlVariable(refresh.lastUpdateDate),
+          ),
+        );
+        state = state.copyAndPut(merged, (item) => item.id == refresh.id);
+      }),
+      reread: () => _reread(store),
+    );
+  }
 
   /// A new provider label follows into custom profiles whatever path set it.
   void put(Profile profile) {

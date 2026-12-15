@@ -31,6 +31,7 @@ import '../../adapters/xb_connect_adapter.dart';
 import '../../adapters/xb_nodes_adapter.dart';
 import '../../adapters/xb_takeover_adapter.dart';
 import '../../widgets/xb_content_header.dart';
+import '../../widgets/xb_login_progress.dart';
 import '../../widgets/xb_responsive.dart';
 import 'xb_connect_orb.dart';
 import 'xb_home_quota.dart';
@@ -92,8 +93,31 @@ class _HomeTabState extends ConsumerState<HomeTab> {
     });
   }
 
+  bool _hasConnectRoutes({bool listen = false}) {
+    final resolve = listen ? ref.watch : ref.read;
+    if (XbLoginProgress.of(context) != null &&
+        resolve(loginProfileKindProvider) == LoginProfileKind.unconfirmed) {
+      return false;
+    }
+    return resolve(xbNodesAdapterProvider).hasConnectRoutes(ref, listen: listen);
+  }
+
   /// 连接球只在启动方向调用。点击可能早于到期计时器或账号切换后的重绘。
-  XbConnectBlock? _checkConnectBlock() {
+  Future<XbConnectBlock?> _checkConnectBlock() async {
+    if (!mounted) return XbConnectBlock.preparing;
+    final block = _checkHomeState();
+    if (block != null) return block;
+    final auth = ref.read(authStateProvider.notifier);
+    final revision = auth.sessionRevision;
+    final confirmed = await ref.read(xbNodesAdapterProvider).confirmConnectProfile(ref);
+    if (!mounted || !auth.isSessionCurrent(revision)) return XbConnectBlock.preparing;
+    // The local check can outlive a plan update, route change or expiry.
+    final latest = _checkHomeState();
+    if (latest != null || confirmed) return latest;
+    return _preparingRoutes();
+  }
+
+  XbConnectBlock? _checkHomeState() {
     // Authentication may change before the previous frame is repainted.
     if (ref.read(authStateProvider) != AuthState.authenticated) {
       XbCenterToast.show(
@@ -109,7 +133,7 @@ class _HomeTabState extends ConsumerState<HomeTab> {
       if (!_blockedWithoutNodes) setState(() => _blockedWithoutNodes = true);
       return XbConnectBlock.noNodes;
     }
-    if (ref.read(xbNodesAdapterProvider).hasLoginRoutes(ref)) return null;
+    if (_hasConnectRoutes()) return null;
     // 无线路：区分「正在准备」与「确实无可用」。
     bool syncing = false;
     try {
@@ -117,16 +141,18 @@ class _HomeTabState extends ConsumerState<HomeTab> {
     } catch (_) {
       // provider 未就绪 → 当作非加载中。
     }
-    if (syncing) {
-      XbCenterToast.show(
-        context,
-        '正在准备线路，请稍候…',
-        icon: Icons.hourglass_top_rounded,
-      );
-      return XbConnectBlock.preparing;
-    }
+    if (syncing) return _preparingRoutes();
     if (!_blockedWithoutNodes) setState(() => _blockedWithoutNodes = true);
     return XbConnectBlock.noNodes;
+  }
+
+  XbConnectBlock _preparingRoutes() {
+    XbCenterToast.show(
+      context,
+      '正在准备线路，请稍候…',
+      icon: Icons.hourglass_top_rounded,
+    );
+    return XbConnectBlock.preparing;
   }
 
   @override
@@ -141,22 +167,22 @@ class _HomeTabState extends ConsumerState<HomeTab> {
     final expired = subscription.denial == XbSyncOutcome.subscriptionExpired ||
         ref.watch(subscriptionExpiryProvider(subscription.deadline)).expired;
     final blocked = !isGuest && _blockedWithoutNodes &&
-        (expired || subscription.denial != null ||
-            !ref.watch(xbNodesAdapterProvider).hasLoginRoutes(ref));
+        (expired || subscription.denial != null || !_hasConnectRoutes(listen: true));
     final scheme = Theme.of(context).colorScheme;
     // 首页延迟：读独立的 homeLatencyProvider（仅「连接/切换节点」时由 measureCurrentNodeBest
     // 现测 3 次取最低写入），不读节点列表的全局延迟表。游客 → null（显示「--」）。
     final homeLatency = ref.watch(homeLatencyProvider);
     final active = !isGuest && TickerMode.valuesOf(context).enabled &&
-        ModalRoute.isCurrentOf(context) != false &&
+        XbLineCard.routeVisible(context) &&
         ref.watch(xbConnectAdapterProvider).isConnected(ref) &&
         ref.watch(homeSampleReadyProvider);
     if (!active) {
       _sampleView++;
     } else if (!homeLatency.attempted && !_sampleScheduled) {
       final nodes = ref.watch(xbNodesAdapterProvider);
-      // Observe the selection too: a restored profile may arrive after VPN start.
-      if (nodes.currentSelection(ref).node != null) {
+      // Restored groups can belong to a previous account. Share the node
+      // list's local proof only while a visible, connected home needs a sample.
+      if (nodes.currentSelection(ref).node != null && nodes.canUseNodes(ref, listen: true)) {
         final view = _sampleView;
         _sampleScheduled = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {

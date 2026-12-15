@@ -16,6 +16,18 @@ void main() {
       'false',
       'missing',
       'accepted',
+      'successOnly',
+      'consistent',
+      'failureOnly',
+      'conflict',
+      if (action == 'withdraw' || action == 'transfer') ...[
+        'httpConflict',
+        'httpRejected',
+      ],
+      'reverseConflict',
+      'nullStatus',
+      'invalidSuccess',
+      'unmarked',
       'acceptedObjectMetadata',
       'falseObjectMetadata',
       'missingObjectMetadata',
@@ -26,20 +38,22 @@ void main() {
         SharedPreferences.setMockInitialValues({});
         final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         addTearDown(() => server.close(force: true));
-        var writes = 0;
+        final calls = <String>[];
         server.listen((r) async {
           await r.drain<void>();
+          calls.add('${r.method} ${r.uri.path}');
           r.response.headers.contentType = ContentType.json;
+          final write = r.method == 'POST';
           Object? data;
-          if (r.method == 'POST') {
-            writes++;
+          if (write) {
+            if (baseResponse.startsWith('http')) r.response.statusCode = 400;
             data = switch (baseResponse) {
-              'rejected' =>
-                true, // Explicit failure must win over contradictory data.
+              'rejected' => true,
               'false' => false,
-              'accepted' =>
-                action == 'register' ? {'auth_data': 'fixture-token'} : true,
-              _ => null,
+              'missing' => null,
+              // Supply an otherwise valid receipt even for a rejected or
+              // malformed envelope: the payload must not override its markers.
+              _ => action == 'register' ? {'auth_data': 'fixture-token'} : true,
             };
           } else {
             data = r.uri.path.endsWith('/invite/fetch')
@@ -48,9 +62,18 @@ void main() {
           }
           r.response.write(
             jsonEncode({
-              'status': r.method == 'POST' && baseResponse == 'rejected'
-                  ? 'fail'
-                  : 'success',
+              ...switch (write ? baseResponse : 'read') {
+                'rejected' || 'httpRejected' => {'status': 'fail'},
+                'failureOnly' => {'success': false},
+                'successOnly' => {'success': true},
+                'consistent' => {'status': 'success', 'success': true},
+                'conflict' || 'httpConflict' => {'status': 'success', 'success': false},
+                'reverseConflict' => {'status': 'fail', 'success': true},
+                'nullStatus' => {'status': null},
+                'invalidSuccess' => {'success': 'true'},
+                'unmarked' => <String, Object?>{},
+                _ => {'status': 'success'},
+              },
               'message': response.endsWith('ObjectMetadata')
                   ? {'detail': 'fixture'}
                   : 'fixture response',
@@ -86,17 +109,30 @@ void main() {
             'password-fixture',
           ),
         };
-        if (baseResponse == 'accepted') {
+        final accepted = const ['accepted', 'successOnly', 'consistent'].contains(baseResponse);
+        final rejected = const ['rejected', 'failureOnly', 'httpRejected'].contains(baseResponse);
+        if (accepted) {
           expect((result as XbSuccess<bool>).data, isTrue);
         } else {
           expect(
             (result as XbFailure).error,
-            baseResponse == 'rejected'
-                ? isA<XbBusiness>()
-                : isA<XbUnconfirmed>(),
+            rejected ? isA<XbBusiness>() : isA<XbUnconfirmed>(),
           );
         }
-        expect(writes, 1);
+        expect(calls.where((call) => call.startsWith('POST ')), hasLength(1));
+        if (action == 'withdraw' || action == 'transfer') {
+          final path = action == 'withdraw' ? 'ticket/withdraw' : 'transfer';
+          expect(calls.first, 'POST /api/v1/user/$path');
+          expect(calls.skip(1), unorderedEquals([
+            if (!accepted && !rejected) ...[
+              'GET /api/v1/user/invite/fetch',
+              'GET /api/v1/user/info',
+            ],
+          ]));
+          if (rejected && !response.endsWith('ObjectMetadata')) {
+            expect(result.errorOrNull?.message, 'fixture response');
+          }
+        }
       });
     }
   }
@@ -109,6 +145,8 @@ void main() {
     'usable',
     'saveUnknown',
     'saveMalformed',
+    'saveNullStatus',
+    'saveConflict',
     'concurrent',
   ]) {
     test('invite stage preserves save result: $mode', () async {
@@ -116,11 +154,13 @@ void main() {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
       var saves = 0;
+      var fetches = 0;
       server.listen((r) async {
         await r.drain<void>();
         r.response.headers.contentType = ContentType.json;
         final save = r.uri.path.endsWith('/save');
         if (save) saves++;
+        if (!save) fetches++;
         if (!save && mode == 'rate') r.response.statusCode = 429;
         if (save && mode == 'saveUnknown') r.response.statusCode = 405;
         final code = {
@@ -155,7 +195,12 @@ void main() {
               };
         r.response.write(
           jsonEncode({
-            'status': save && mode == 'rejected' ? 'fail' : 'success',
+            'status': switch (save ? mode : 'read') {
+              'saveNullStatus' => null,
+              'rejected' => 'fail',
+              _ => 'success',
+            },
+            if (save && mode == 'saveConflict') 'success': false,
             'message': 'fixture refusal',
             'data': data,
           }),
@@ -194,6 +239,10 @@ void main() {
         }
       } else {
         expect(first, isA<XbFailure>());
+        if (mode == 'saveNullStatus' || mode == 'saveConflict') {
+          expect(first.errorOrNull, isA<XbUnconfirmed>());
+          expect(fetches, 1, reason: 'only the service recovery read is allowed');
+        }
         await service.generateInviteCode();
         expect(saves, mode == 'rejected' ? 2 : 1);
       }

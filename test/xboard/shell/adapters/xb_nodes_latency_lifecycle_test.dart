@@ -6,23 +6,16 @@ import 'package:mocktail/mocktail.dart';
 import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/core/method.dart';
-import 'package:fl_clash/enum/enum.dart' show CoreStatus;
+import 'package:fl_clash/enum/enum.dart' show CoreStatus, GroupType;
 import 'package:fl_clash/xboard/providers/subscription_sync_status.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/shell/adapters/xb_nodes_adapter.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/home_latency_provider.dart';
+import '../_node_profile_stub.dart';
 
 class _Core extends Mock implements CoreHandlerInterface {}
-
-class _Auth extends AuthStateNotifier {
-  int revision = 1;
-  @override
-  AuthState build() => AuthState.authenticated;
-  @override
-  int get sessionRevision => revision;
-}
 
 class _Actions extends ProxiesAction {
   final writes = <Delay>[];
@@ -64,7 +57,16 @@ void main() {
       'sync-start',
       'pause',
       'account',
+      'unconfirmed',
+      'profile-switch',
       'selection',
+      'explicit-early-rollback',
+      'explicit-late-rollback',
+      'explicit-independent-rollback',
+      'explicit-accepted',
+      'explicit-failed-rollback',
+      'explicit-failed-accepted',
+      'explicit-delayed-commit',
       'reset',
       'dispose_page',
       'dispose_container',
@@ -81,7 +83,6 @@ void main() {
         var suspended = false;
         var selected = <String, String>{'group': 'A'};
         final core = _Core();
-        final auth = _Auth();
         final actions = _Actions();
         final a = Completer<Delay>();
         final b = Completer<Delay>();
@@ -104,12 +105,23 @@ void main() {
             coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
             coreStatusProvider.overrideWithBuild((_, _) => CoreStatus.connected),
             proxiesActionProvider.overrideWith(() => actions),
-            authStateProvider.overrideWith(() => auth),
+            if (scenario != 'unconfirmed') confirmedNodeProfile,
             isStartProvider.overrideWith((ref) => running),
             suspendProvider.overrideWith((ref) => suspended),
+            groupsProvider.overrideWithValue(const [
+              Group(type: GroupType.Selector, name: 'group', now: 'A', all: [
+                Proxy(name: 'A', type: 'ss'),
+                Proxy(name: 'B', type: 'ss'),
+              ]),
+              Group(type: GroupType.Selector, name: 'other', now: 'A', all: [
+                Proxy(name: 'A', type: 'ss'),
+                Proxy(name: 'B', type: 'ss'),
+              ]),
+            ]),
             selectedMapProvider.overrideWith((ref) => selected),
           ],
         );
+        final auth = c.read(authStateProvider.notifier)..markAuthenticated();
         var disposed = false;
         addTearDown(() {
           if (!disposed) {
@@ -138,8 +150,72 @@ void main() {
         final homeSubscription = c.listen(homeLatencyProvider, (_, _) {});
         addTearDown(homeSubscription.close);
         final adapter = _Adapter();
+        if (scenario == 'unconfirmed') {
+          // A scheduled callback may run after the list's proof disappeared.
+          a.complete(const Delay(url: url, name: 'A', value: 54));
+          await adapter.measureVisibleHome(ref, () => true);
+          expect(callsA, 0);
+          expect(c.read(homeLatencyProvider).attempted, isFalse);
+          expect(actions.writes, isEmpty);
+          await tester.pumpWidget(const SizedBox());
+          return;
+        }
+        if (scenario.startsWith('explicit-')) {
+          Future<void> select(String node) async {
+            selected = {'group': node};
+            c.invalidate(selectedMapProvider);
+            await tester.pump();
+          }
+
+          final delayed = scenario == 'explicit-delayed-commit';
+          final early = scenario == 'explicit-early-rollback';
+          final failed = scenario.startsWith('explicit-failed-');
+          if (!delayed) await select('B');
+          final task = adapter.measureCurrentNodeBest(ref, explicitNode: 'B');
+          if (early) await select('A');
+          if (scenario == 'explicit-independent-rollback') {
+            selected = {'group': 'B', 'other': 'B'};
+            c.invalidate(selectedMapProvider);
+            await tester.pump();
+            expect(c.read(homeLatencyProvider).measuring, isTrue);
+            await select('B'); // Only the unrelated group's write rolled back.
+          }
+          b.complete(Delay(url: url, name: 'B', value: failed ? -1 : 82));
+          await task;
+          await tester.pump();
+          verify(() => core.testDelay(any(that: paramsFor('B')))).called(early ? 1 : 3);
+          expect(c.read(homeLatencyProvider).ms, early || failed ? null : 82);
+          expect(actions.writes.map((d) => d.name), early ? isEmpty : ['B']);
+          if (failed) {
+            a.complete(const Delay(url: url, name: 'A', value: 54));
+            await select('B');
+            expect(c.read(homeLatencyProvider).attempted, isTrue);
+            await adapter.measureVisibleHome(ref, () => true);
+            expect(callsA, 0, reason: 'failure alone must not trigger a retry loop');
+            if (scenario == 'explicit-failed-rollback') {
+              await select('A');
+              expect(c.read(homeLatencyProvider).attempted, isFalse);
+              await adapter.measureVisibleHome(ref, () => true);
+              await adapter.measureVisibleHome(ref, () => true);
+              expect(c.read(homeLatencyProvider).ms, 54);
+              expect(actions.writes.map((d) => d.name), ['B', 'A']);
+            }
+          } else if (scenario == 'explicit-late-rollback' || scenario == 'explicit-independent-rollback') {
+            await select('A');
+            expect(c.read(homeLatencyProvider).ms, isNull);
+            expect(c.read(homeLatencyProvider).attempted, isFalse);
+          } else if (!early) {
+            await select('B'); // Delayed commit or an equivalent map publication.
+            expect(c.read(homeLatencyProvider).ms, 82);
+          }
+          expect(c.read(homeLatencyProvider).measuring, isFalse);
+          expect(c.read(xbMeasuringNodesProvider), isEmpty);
+          expect(callsA, scenario == 'explicit-failed-rollback' ? 3 : 0);
+          await tester.pumpWidget(const SizedBox());
+          return;
+        }
         var visible = true;
-        final first = scenario == 'hidden_home'
+        final first = scenario == 'hidden_home' || scenario == 'profile-switch'
             ? adapter.measureVisibleHome(ref, () => visible)
             : adapter.measureCurrentNodeBest(ref, explicitNode: 'A', rounds: 3);
         expect(c.read(xbMeasuringNodesProvider), contains('A'));
@@ -182,7 +258,9 @@ void main() {
           c.invalidate(suspendProvider);
           await tester.pump();
         } else if (scenario == 'account') {
-          auth.revision++; // Same authenticated enum, different session.
+          auth.markAuthenticated(); // Same authenticated enum, different session.
+        } else if (scenario == 'profile-switch') {
+          c.read(currentProfileIdProvider.notifier).value = 2;
         } else if (scenario == 'selection') {
           selected = {'group': 'B'};
           c.invalidate(selectedMapProvider);
@@ -212,7 +290,7 @@ void main() {
         await first;
         expect(tester.takeException(), isNull);
         if (!disposed) {
-          if (['hidden_home', 'core-drop', 'sync-start'].contains(scenario)) {
+          if (['hidden_home', 'core-drop', 'sync-start', 'profile-switch'].contains(scenario)) {
             expect(callsA, 1);
             expect(c.read(homeLatencyProvider).attempted, isFalse);
             expect(actions.writes, isEmpty);

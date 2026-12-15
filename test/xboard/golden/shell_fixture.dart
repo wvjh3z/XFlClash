@@ -19,6 +19,7 @@ import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/notice_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
+import '../shell/_node_profile_stub.dart';
 import 'package:fl_clash/xboard/shell/xboard_app_shell.dart';
 import 'package:fl_clash/xboard/providers/subscription_expiry.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
@@ -116,6 +117,7 @@ Future<void> pumpShell(
       if (expiryNow != null) expiryClockProvider.overrideWithValue(() => expiryNow),
       isMobileViewProvider.overrideWith((ref) => mobile),
       authStateProvider.overrideWith(() => _FakeAuth(auth)),
+      if (auth == AuthState.authenticated && !unselected) confirmedNodeProfile,
       // Ordinary shell snapshots model a successful empty notice response,
       // independently of whichever account/commerce service a case injects.
       noticeStateProvider.overrideWith((_) async => noticeFeed),

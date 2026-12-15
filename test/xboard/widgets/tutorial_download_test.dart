@@ -13,6 +13,46 @@ import 'package:mocktail/mocktail.dart';
 class _Probe extends Mock implements XbUpdateSourceProbe {}
 
 void main() {
+  for (final active in [true, false]) {
+    testWidgets('manifest completion settles the correct dialog, owner active=$active', (t) async {
+      final result = Completer<AppUpdateModel?>();
+      var ownerActive = true;
+      var calls = 0;
+      await t.pumpWidget(ProviderScope(overrides: [
+        tutorialManifestProvider.overrideWithValue((_) {
+          calls++;
+          return result.future;
+        }),
+      ], child: MaterialApp(home: Builder(builder: (context) => TextButton(
+        onPressed: () => showDialog<void>(context: context, builder: (_) =>
+            TutorialDownloadDialog(package: TutorialPackage.android64, ownerActive: () => ownerActive)),
+        child: const Text('教程原文'))))));
+      await t.tap(find.text('教程原文'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(calls, 1);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      ownerActive = active;
+      if (!active) {
+        unawaited(showDialog<void>(
+          context: t.element(find.byType(TutorialDownloadDialog)),
+          builder: (_) => const AlertDialog(title: Text('新弹窗')),
+        ));
+        await t.pump();
+      }
+      result.complete(null);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(find.byType(LinearProgressIndicator, skipOffstage: false), findsNothing);
+      if (active) {
+        expect(find.text('当前安装包暂无下载。'), findsOneWidget);
+      } else {
+        expect(find.text('新弹窗'), findsOneWidget);
+        expect(find.byType(TutorialDownloadDialog, skipOffstage: false), findsNothing);
+      }
+    });
+  }
+
   testWidgets('return fills the footer while probing and dismisses without a late launch', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(360, 720);

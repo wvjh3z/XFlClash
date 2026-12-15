@@ -6,8 +6,10 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import sys
 import subprocess
+import xml.etree.ElementTree as ET
 from apk_archive import ApkArchive
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +27,23 @@ def validate_crisp_contract(contract):
 
 CRISP_CONTRACT = validate_crisp_contract(json.loads((ROOT / 'tool/crisp_resource_contract.json').read_text(encoding='utf-8')))
 CHANNELS = ('service', 'core', 'app', 'battery', 'battery/optimization', 'tile')
+OFFICIAL_ABIS = ('armeabi-v7a', 'arm64-v8a')
+REQUIRED_LIBRARIES = ('libapp.so', 'libflutter.so', 'libclash.so', 'librust_api.so')
+ELF_LAYOUTS = {'armeabi-v7a': (1, 40), 'arm64-v8a': (2, 183), 'x86_64': (2, 62)}
+INSTALLER_CHANNEL = 'com.follow.clash/apk_installer'
+UPDATE_PROVIDER = 'com.follow.clash.xboard.UpdateFileProvider'
+REGISTRANT = 'Lio/flutter/plugins/GeneratedPluginRegistrant;'
+FLUTTER_ENGINE = 'Lio/flutter/embedding/engine/FlutterEngine;'
+PLUGIN_REGISTRY = 'Lio/flutter/embedding/engine/plugins/PluginRegistry;'
+FLUTTER_PLUGIN = 'Lio/flutter/embedding/engine/plugins/FlutterPlugin;'
+METHOD_CHANNEL = 'Lio/flutter/plugin/common/MethodChannel;'
+HANDLER = 'Lio/flutter/plugin/common/MethodChannel$MethodCallHandler;'
+METHOD_CALL = 'Lio/flutter/plugin/common/MethodCall;'
+RESULT = 'Lio/flutter/plugin/common/MethodChannel$Result;'
+ATTACH = '(Lio/flutter/embedding/engine/plugins/FlutterPlugin$FlutterPluginBinding;)V'
+ON_CALL = f'({METHOD_CALL}{RESULT})V'
+INSTALL = 'installApk:(Ljava/lang/String;)V'
+CONFIG_HEADER = re.compile(r'\s*config ([^:]+?)(?: flags=0x[\da-fA-F]+(?: \[[^]]+\])*)?:\s*')
 
 
 def version_code(build):
@@ -125,7 +144,7 @@ def verify_crisp_resources(dump, package, *, min_sdk=24):
     configuration = '(default)'
     pattern = r'^\s*resource (0x[0-9a-fA-F]+) ([\w.]+):([\w]+)/([\w.]+):\s*(.*)$'
     for line in dump.splitlines():
-        header = re.match(r'^\s*config ([^:]+):\s*$', line)
+        header = CONFIG_HEADER.fullmatch(line)
         if header:
             configuration = header[1]
             continue
@@ -217,6 +236,439 @@ def verify_crisp_resources(dump, package, *, min_sdk=24):
     return len(CRISP_CONTRACT['resources'])
 
 
+def named_abi(apk):
+    stem = Path(apk).stem
+    return next((abi for abi in ELF_LAYOUTS if stem == abi or stem.endswith('-' + abi)), None)
+
+
+def verify_native_elf(data, abi):
+    if (abi not in ELF_LAYOUTS or len(data) < 64 or
+            data[:7] != b'\x7fELF' + bytes([ELF_LAYOUTS[abi][0], 1, 1]) or
+            struct.unpack_from('<HH', data, 16) != (3, ELF_LAYOUTS[abi][1])):
+        raise ValueError('APK native ELF does not match ABI: ' + abi)
+
+
+def verify_installer_aot(data, abi, package):
+    """Only count literals in allocated Dart data, not ZIP/ELF metadata or debug strings."""
+    verify_native_elf(data, abi)
+    wide = data[4] == 2
+    header = struct.unpack_from('<HHIQQQIHHHHHH' if wide else '<HHIIIIIHHHHHH', data, 16)
+    start = header[5]
+    stride, count, strings = header[-3:]
+    section = struct.Struct('<IIQQQQIIQQ' if wide else '<10I')
+    if (stride != section.size or
+            start + count * stride > len(data) or not 0 < strings < count):
+        raise ValueError('APK installer invalid Dart ELF section table')
+    sections = [section.unpack_from(data, start + i * stride) for i in range(count)]
+    offset, size = sections[strings][4:6]
+    if sections[strings][1] != 3 or offset + size > len(data):
+        raise ValueError('APK installer invalid Dart ELF names')
+    names = data[offset:offset + size]
+    found = {}
+    for name, kind, flags, _, offset, size, *_ in sections:
+        key = names[name:names.find(b'\0', name)]
+        if key not in (b'.rodata', b'.text'):
+            continue
+        if (key in found or kind != 1 or flags & 6 != (6 if key == b'.text' else 2)
+                or not size or offset + size > len(data)):
+            raise ValueError('APK installer invalid Dart ELF section')
+        found[key] = (offset, offset + size)
+    if len(found) != 2:
+        raise ValueError('APK installer Dart ELF sections missing')
+    start, end = found[b'.rodata']
+    if data.find((package + '/apk_installer').encode(), start, end) >= 0:
+        raise ValueError('APK Dart uses branded native channel: apk_installer')
+    for literal in (INSTALLER_CHANNEL, 'installApk'):
+        # AOT one-byte strings have a non-text header and alignment padding.
+        pattern = re.compile(re.escape(literal.encode()) + rb'(?![A-Za-z0-9_./])')
+        if not any(match.start() == start or data[match.start() - 1] == 0
+                   for match in pattern.finditer(data, start, end)):
+            raise ValueError('APK Dart installer literal missing: ' + literal)
+
+
+def update_aliases(values, op):
+    """Track object moves, and forget a register when it is overwritten."""
+    move = re.fullmatch(r'move-object(?:/\w+)? (v\d+), (v\d+)', op)
+    if move:
+        values[move[1]] = values.get(move[2])
+    elif not op.startswith(('invoke-', 'iput', 'sput', 'aput', 'check-cast', 'if-', 'return', 'throw')):
+        dest = re.match(r'\S+ (v\d+)\b', op)
+        if dest:
+            values.pop(dest[1], None)
+
+
+def registered_plugins(instructions, parameter):
+    """Follow registerWith's normal path to the kept PluginRegistry.add API."""
+    offsets = {pc: index for index, (pc, _) in enumerate(instructions)}
+    if len(offsets) != len(instructions) or offsets.get(0) != 0:
+        return set()
+    values, plugins = {parameter: 'engine'}, set()
+    getter = False
+    visited, index = set(), 0
+    while index is not None and index < len(instructions) and index not in visited:
+        visited.add(index)
+        _, op = instructions[index]
+        index += 1
+        if op == 'return-void':
+            return plugins
+        # D8/R8 may jump over per-plugin catch blocks. Preserve live registers
+        # across the jump, but move-result must immediately follow its invoke.
+        jump = re.fullmatch(r'goto(?:/16|/32)? ([0-9a-f]+)', op)
+        if jump:
+            index = offsets.get(int(jump[1], 16))
+            getter = False
+            continue
+        if op.startswith(('goto', 'if-', 'return', 'throw', 'packed-switch', 'sparse-switch', 'move-exception')):
+            break
+        # R8 can inline FlutterEngine.getPlugins() into a field load.
+        field = re.fullmatch(r'iget-object (v\d+), (v\d+), (L[^;]+;)\.[^:]+:' + PLUGIN_REGISTRY, op)
+        result = re.fullmatch(r'move-result-object (v\d+)', op)
+        from_engine = (field and field[3] == FLUTTER_ENGINE and values.get(field[2]) == 'engine') or (result and getter)
+        call = re.fullmatch(r'invoke-virtual(?:/range)? \{(v\d+)\}, (L[^;]+;)\.getPlugins:\(\)' + PLUGIN_REGISTRY, op)
+        getter = call and call[2] == FLUTTER_ENGINE and values.get(call[1]) == 'engine'
+        if from_engine:
+            values[(field or result)[1]] = 'registry'
+            continue
+        new = re.fullmatch(r'new-instance (v\d+), (L[^;]+;)', op)
+        if new:
+            values[new[1]] = (new[2], False)
+            continue
+        invoke = re.fullmatch(r'invoke-(direct|virtual|interface)(?:/range)? \{([^}]*)\}, (L[^;]+;)\.([^:]+):(\(.*\)V)', op)
+        if invoke:
+            kind, args, owner, method, signature = invoke.groups()
+            registers = re.findall(r'v\d+', args)
+            if not registers:
+                continue
+            if kind == 'direct' and method == '<init>' and values.get(registers[0]) == (owner, False):
+                values[registers[0]] = (owner, True)
+            elif (kind == 'interface' and owner == PLUGIN_REGISTRY and method == 'add'
+                  and signature == f'({FLUTTER_PLUGIN})V' and len(registers) == 2
+                  and values.get(registers[0]) == 'registry'):
+                instance = values.get(registers[1])
+                if isinstance(instance, tuple) and instance[1]:
+                    plugins.add((instance[0], FLUTTER_PLUGIN))
+            continue
+        update_aliases(values, op)
+    # A missing target, loop or unresolved branch cannot prove registration.
+    return set()
+
+
+def binds_installer(ops, owner, this):
+    """Require the named MethodChannel instance to receive this plugin as handler."""
+    values, fields = {this: 'this'}, {}
+    bound = False
+    for _, op in ops:
+        if op == 'return-void':
+            return bound
+        new = re.fullmatch(r'new-instance (v\d+), (L[^;]+;)', op)
+        literal = re.fullmatch(r'const-string(?:/jumbo)? (v\d+), "([^"]+)"', op)
+        field = re.fullmatch(r'i(put|get)-object (v\d+), (v\d+), (L[^;]+;)\.([^:]+):(L[^;]+;)', op)
+        invoke = re.fullmatch(r'invoke-(direct|virtual)(?:/range)? \{([^}]*)\}, (L[^;]+;)\.(.+)', op)
+        if new and new[2] == METHOD_CHANNEL:
+            values[new[1]] = 'new'
+        elif literal and literal[2] == INSTALLER_CHANNEL:
+            values[literal[1]] = 'name'
+        elif field and field[4] == owner and field[6] == METHOD_CHANNEL and values.get(field[3]) == 'this':
+            if field[1] == 'put':
+                fields[field[5]] = values.get(field[2])
+            else:
+                values[field[2]] = fields.get(field[5])
+        elif invoke and invoke[3] == METHOD_CHANNEL:
+            args = re.findall(r'v\d+', invoke[2])
+            if (invoke[1] == 'direct' and invoke[4].startswith('<init>:(Lio/flutter/plugin/common/BinaryMessenger;Ljava/lang/String;')
+                    and len(args) >= 3 and values.get(args[0]) == 'new' and values.get(args[2]) == 'name'):
+                values[args[0]] = 'installer'
+            elif (invoke[1] == 'virtual' and invoke[4] == f'setMethodCallHandler:({HANDLER})V'
+                  and len(args) == 2 and values.get(args[0]) == 'installer'):
+                # Registration is only effective if it survives attachment.
+                bound = values.get(args[1]) == 'this'
+        elif op.startswith('if-'):
+            # Only a null check on the just-constructed channel is known to
+            # fall through. Never scan past a branch that can skip binding.
+            guard = re.fullmatch(r'if-eqz (v\d+), [0-9a-f]+', op)
+            if not guard or values.get(guard[1]) != 'installer':
+                return False
+        elif op.startswith(('return', 'throw', 'goto', 'packed-switch', 'sparse-switch')):
+            return False
+        else:
+            update_aliases(values, op)
+    return False
+
+
+def dispatch_path(ops, offsets, owner, first, *, matches):
+    """Follow one normal path through the kept Kotlin handler, with a non-null path argument.
+
+    Run with both comparison outcomes. Unknown branches, missing targets and loops
+    are not evidence of dispatch. DEX move-result must immediately follow its invoke.
+    """
+    values = {f'v{first}': 'this', f'v{first + 1}': 'call', f'v{first + 2}': 'result'}
+    pending, index = None, 0
+    visited, events = set(), []
+    while index is not None and index < len(ops) and index not in visited:
+        visited.add(index)
+        _, op = ops[index]
+        index += 1
+        previous, pending = pending, None
+        if op == 'return-void':
+            return events == (['install', 'success'] if matches else ['notImplemented'])
+        branch = re.fullmatch(r'if-(eqz|nez) (v\d+), ([0-9a-f]+)', op)
+        jump = re.fullmatch(r'goto(?:/\d+)? ([0-9a-f]+)', op)
+        if branch:
+            condition = values.get(branch[2])
+            if condition not in ('comparison', 'path'):
+                return False
+            nonzero = matches if condition == 'comparison' else True
+            if nonzero == (branch[1] == 'nez'):
+                index = offsets.get(int(branch[3], 16))
+            continue
+        if jump:
+            index = offsets.get(int(jump[1], 16))
+            continue
+        if op.startswith(('if-', 'goto', 'throw', 'return', 'packed-switch', 'sparse-switch')):
+            return False
+
+        field = re.fullmatch(r'iget-object (v\d+), (v\d+), Lio/flutter/plugin/common/MethodCall;\.method:Ljava/lang/String;', op)
+        literal = re.fullmatch(r'const-string(?:/jumbo)? (v\d+), "(installApk|path)"', op)
+        move = re.fullmatch(r'move-result(-object)? (v\d+)', op)
+        invoke = re.fullmatch(r'invoke-(\w+)(?:/range)? \{([^}]*)\}, (.+)', op)
+        if field and values.get(field[2]) == 'call':
+            values[field[1]] = 'method'
+        elif literal:
+            values[literal[1]] = 'literal:' + literal[2]
+        elif move and previous:
+            if bool(move[1]) != (previous == 'path'):
+                return False
+            values[move[2]] = previous
+        elif invoke:
+            kind, registers, target = invoke.groups()
+            args = [values.get(reg) for reg in re.findall(r'v\d+', registers)]
+            if (kind == 'virtual' and target == 'Ljava/lang/String;.equals:(Ljava/lang/Object;)Z'
+                    and len(args) == 2 and set(args) == {'method', 'literal:installApk'}):
+                pending = 'comparison'
+            elif (kind == 'virtual' and target == METHOD_CALL + '.argument:(Ljava/lang/String;)Ljava/lang/Object;'
+                  and args == ['call', 'literal:path']):
+                pending = 'path'
+            elif kind == 'direct' and target == owner + '.' + INSTALL and args == ['this', 'path']:
+                events.append('install')
+            elif target.startswith(RESULT + '.'):
+                if kind != 'interface' or not args or args[0] != 'result':
+                    return False
+                if target == RESULT + '.notImplemented:()V' and len(args) == 1:
+                    events.append('notImplemented')
+                elif target == RESULT + '.success:(Ljava/lang/Object;)V' and len(args) == 2:
+                    events.append('success')
+                else:
+                    return False
+        else:
+            update_aliases(values, op)
+    return False
+
+
+def launches_installer(ops):
+    """No normal exit may bypass startActivity. Invalid context/file paths throw."""
+    offsets = {pc: index for index, (pc, _) in enumerate(ops)}
+    if len(offsets) != len(ops):
+        return False
+    pending, visited, launched = [0], set(), False
+    while pending:
+        index = pending.pop()
+        if index in visited:
+            continue
+        if index >= len(ops):
+            return False
+        visited.add(index)
+        _, op = ops[index]
+        if re.fullmatch(r'invoke-virtual(?:/range)? \{v\d+, v\d+\}, '
+                        r'Landroid/content/Context;\.startActivity:\(Landroid/content/Intent;\)V', op):
+            launched = True
+            continue
+        if op.startswith('throw '):
+            continue
+        if op.startswith(('return', 'packed-switch', 'sparse-switch')):
+            return False
+        if op.startswith(('if-', 'goto')):
+            target = re.search(r' ([0-9a-f]+)$', op)
+            if not target or int(target[1], 16) not in offsets:
+                return False
+            pending.append(offsets[int(target[1], 16)])
+            if op.startswith('goto'):
+                continue
+        pending.append(index + 1)
+    return launched
+
+
+def installer_methods(lines, definitions):
+    """Stream dexdump, retaining only one relevant method at a time."""
+    owner, name, interfaces, header, ops = '', '', set(), {}, []
+    for line in itertools.chain(lines, [b'  Class descriptor']):
+        if line.startswith((b'  Class descriptor', b'      name ')):
+            if ops:
+                yield owner, interfaces, name, header, ops
+            name, header, ops = '', {}, []
+            value = line.partition(b"'")[2].partition(b"'")[0].decode('utf-8', 'replace')
+            if line.startswith(b'  Class descriptor'):
+                owner, interfaces = value, set()
+                if owner in definitions:
+                    definitions[owner] += 1
+            elif (owner == REGISTRANT and value == 'registerWith' or
+                  HANDLER in interfaces and value in ('onAttachedToEngine', 'onMethodCall', 'installApk')):
+                name = value
+        elif line.startswith(b'    #'):
+            interface = re.fullmatch(rb"    #\d+\s+: '(L[^;]+;)'\s*", line)
+            if interface:
+                interfaces.add(interface[1].decode('utf-8', 'replace'))
+        elif name:
+            attr = re.match(rb'      (type|access|registers|ins)\s+: (.+)', line)
+            if attr:
+                header[attr[1].decode()] = attr[2].decode('utf-8', 'replace').strip("'\r")
+            instruction = re.match(rb'^[0-9a-f]+:\s+[0-9a-f ]+\|([0-9a-f]+): (.+)', line)
+            if instruction:
+                op = instruction[2].split(b' // ', 1)[0].decode('utf-8', 'replace').rstrip()
+                ops.append((int(instruction[1], 16), op))
+
+
+def verify_installer_disassembly(lines, package):
+    provider = 'L' + UPDATE_PROVIDER.replace('.', '/') + ';'
+    definitions = {provider: 0, REGISTRANT: 0}
+    registered, bound, handlers, installers = set(), set(), set(), set()
+    for owner, interfaces, name, header, ops in installer_methods(lines, definitions):
+        access, signature = header.get('access', ''), header.get('type', '')
+        if name == 'installApk':
+            if ('PRIVATE' in access and 'STATIC' not in access and name + ':' + signature == INSTALL
+                    and launches_installer(ops)):
+                installers.add(owner)
+            continue
+        if 'PUBLIC' not in access or ('STATIC' in access) != (name == 'registerWith'):
+            continue
+        # DEX places incoming parameters in the last registers. For a virtual
+        # method the first of those is this; registerWith has one engine input.
+        inputs = int(header.get('ins', 0))
+        first = int(header.get('registers', 0)) - inputs
+        if first < 0:
+            continue
+        if name == 'registerWith' and inputs == 1 and signature == f'({FLUTTER_ENGINE})V':
+            registered.update(registered_plugins(ops, f'v{first}'))
+        elif name == 'onAttachedToEngine' and inputs == 2 and signature == ATTACH:
+            if (not any(f'"{package}/apk_installer"' in op for _, op in ops)
+                    and binds_installer(ops, owner, f'v{first}')):
+                bound.update((owner, interface) for interface in interfaces - {HANDLER})
+        elif name == 'onMethodCall' and inputs == 3 and signature == ON_CALL:
+            offsets = {pc: index for index, (pc, _) in enumerate(ops)}
+            if len(offsets) == len(ops) and all(dispatch_path(ops, offsets, owner, first, matches=match)
+                                                for match in (True, False)):
+                handlers.add(owner)
+    if definitions[provider] != 1:
+        raise ValueError('APK update provider DEX class missing or duplicated')
+    if definitions[REGISTRANT] != 1 or not registered:
+        raise ValueError('APK Flutter generated plugin registration missing or ambiguous')
+    if len({owner for owner, _ in registered & bound} & handlers & installers) != 1:
+        raise ValueError('APK registered installer MethodChannel binding or handler implementation missing')
+
+
+def verify_installer_dex(apk, aapt, package):
+    # SDK validates/disassembles the actual multidex APK. Never capture the
+    # complete listing (hundreds of MB, including unrelated private literals).
+    tool = Path(aapt).with_name('dexdump.exe' if os.name == 'nt' else 'dexdump')
+    with subprocess.Popen([str(tool), '-d', '-n', str(apk)], stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as process:
+        try:
+            verify_installer_disassembly(process.stdout, package)
+        except BaseException:
+            process.kill()
+            raise
+        if process.wait():
+            raise ValueError('APK DEX disassembly failed')
+
+
+def apk_xml(aapt, apk, entry):
+    """Build the element hierarchy from compiled binary XML, not source files."""
+    result = subprocess.run([str(aapt), 'dump', 'xmltree', str(apk), entry],
+                            capture_output=True, check=True, timeout=60)
+    document = ET.Element('document')
+    stack = [(-1, document)]
+    for line in result.stdout.decode('utf-8').splitlines():
+        text = line.lstrip()
+        depth = len(line) - len(text)
+        if text.startswith('N: ') or not text:
+            continue
+        while stack[-1][0] >= depth:
+            stack.pop()
+        parent = stack[-1][1]
+        element = re.fullmatch(r'E: (\S+)(?: \(line=\d+\))?', text)
+        if element:
+            stack.append((depth, ET.SubElement(parent, element[1])))
+            continue
+        attr = re.fullmatch(r'A: ([^=(]+)(?:\(0x[\da-fA-F]+\))?=(.*)', text)
+        if not attr or attr[1] in parent.attrib:
+            raise ValueError('APK installer XML structure not recognized')
+        raw = attr[2]
+        string = re.fullmatch(r'"([^"]*)"(?: \(Raw: ".*"\))?', raw)
+        boolean = re.fullmatch(r'\(type 0x12\)0x([0-9a-fA-F]+)', raw)
+        parent.set(attr[1], string[1] if string else
+                   ('true' if int(boolean[1], 16) else 'false') if boolean else raw)
+    if len(document) != 1:
+        raise ValueError('APK installer XML root missing or ambiguous')
+    return document[0]
+
+
+def verify_update_provider(apk, aapt, package, entries):
+    if entries.count('AndroidManifest.xml') != 1 or entries.count('resources.arsc') != 1:
+        raise ValueError('APK manifest or resources missing or duplicated')
+    manifest = apk_xml(aapt, apk, 'AndroidManifest.xml')
+    apps = manifest.findall('application')
+    if (manifest.tag != 'manifest' or manifest.get('package') != package or len(apps) != 1
+            or apps[0].get('android:enabled', 'true') != 'true'):
+        raise ValueError('APK installer application missing, disabled or mismatched')
+    if not any(node.attrib == {'android:name': 'android.permission.REQUEST_INSTALL_PACKAGES'}
+               for node in manifest.findall('uses-permission')):
+        raise ValueError('APK unrestricted REQUEST_INSTALL_PACKAGES missing')
+    authority = package + '.update_provider'
+    providers = [p for p in apps[0].findall('provider') if p.get('android:name') == UPDATE_PROVIDER
+                 or authority in p.get('android:authorities', '').split(';')]
+    required = {'android:name': UPDATE_PROVIDER, 'android:authorities': authority,
+                'android:exported': 'false', 'android:grantUriPermissions': 'true'}
+    if (len(providers) != 1 or any(providers[0].get(k) != v for k, v in required.items())
+            or providers[0].get('android:enabled', 'true') != 'true'
+            or set(providers[0].attrib) - required.keys() - {'android:enabled'}):
+        raise ValueError('APK installer provider identity, authority or access mismatch')
+    provider = providers[0]
+    if (len(provider) != 1 or provider[0].tag != 'meta-data' or
+            provider[0].get('android:name') != 'android.support.FILE_PROVIDER_PATHS' or
+            'android:value' in provider[0].attrib):
+        raise ValueError('APK installer provider paths metadata mismatch')
+    reference = provider[0].get('android:resource', '')
+    if not re.fullmatch(r'@0x[0-9a-fA-F]{8}', reference):
+        raise ValueError('APK installer paths resource reference missing')
+    # AGP can shorten res/xml/... to res/a.xml. Resolve the actual numeric
+    # reference, including every qualified variant, not a guessed ZIP path.
+    dump = subprocess.run([str(aapt), 'dump', '--values', 'resources', str(apk)],
+                          capture_output=True, check=True, timeout=60)
+    config, paths = None, {}
+    lines = iter(dump.stdout.decode('utf-8').splitlines())
+    for line in lines:
+        header = CONFIG_HEADER.fullmatch(line)
+        if header:
+            config = header[1]
+        if not line.lstrip().startswith('resource ' + reference[1:] + ' '):
+            continue
+        item = re.fullmatch(r'\s*\(string(?:8|16)?\) "(res/[\w./-]+\.xml)"\s*', next(lines, ''))
+        if (not item or not config or config in paths or
+                not line.split()[2].startswith(package + ':xml/') or 't=0x03 ' not in line):
+            raise ValueError('APK installer paths resource invalid or ambiguous')
+        paths[config] = item[1]
+    if '(default)' not in paths:
+        raise ValueError('APK installer default paths resource missing')
+    for path in set(paths.values()):
+        if entries.count(path) != 1:
+            raise ValueError('APK installer paths XML missing or duplicated')
+        tree = apk_xml(aapt, apk, path)
+        expected = {'external-cache-path': 'update', 'cache-path': 'internal_update'}
+        if (tree.tag != 'paths' or tree.attrib or len(tree) != 2 or {e.tag for e in tree} != expected.keys()
+                or any(len(e) or e.attrib != {'name': expected[e.tag], 'path': 'update/'} for e in tree)):
+            raise ValueError('APK installer provider must share only cache update/ paths')
+    return authority
+
+
 def _verify(apk, build, package, aapt, *, badging=None, resources_dump=None):
     if badging is None:
         result = subprocess.run([str(aapt), 'dump', 'badging', str(apk)],
@@ -231,15 +683,33 @@ def _verify(apk, build, package, aapt, *, badging=None, resources_dump=None):
             'actual': {key: fields.get(key, '<missing>')[:128] for key in ('name', 'versionCode', 'versionName')},
         }, ensure_ascii=True))
     with ApkArchive(apk) as archive:
-        dex = b'\0'.join(archive.read(n) for n in archive.namelist() if re.fullmatch(r'classes\d*\.dex', n))
-        aot_paths = [n for n in archive.namelist() if re.fullmatch(r'lib/[^/]+/libapp\.so', n)]
+        entries = archive.namelist()
+        dex_paths = [n for n in entries if re.fullmatch(r'classes\d*\.dex', n)]
+        if set(dex_paths) != {'classes' + (str(i) if i > 1 else '') + '.dex' for i in range(1, len(dex_paths) + 1)}:
+            raise ValueError('APK non-contiguous or duplicate DEX entries')
+        dex = b'\0'.join(archive.read(n) for n in dex_paths)
+        aot_paths = [n for n in entries if re.fullmatch(r'lib/[^/]+/libapp\.so', n)]
         if not aot_paths:
             raise ValueError('APK Dart AOT library missing')
-        for name in aot_paths:
-            aot = archive.read(name)
-            for suffix in CHANNELS:
-                if (package + '/' + suffix).encode() in aot:
-                    raise ValueError('APK Dart uses branded native channel: ' + suffix)
+        if len(aot_paths) != 1:
+            raise ValueError('APK requires exactly one Dart AOT library')
+        abi = aot_paths[0].split('/')[1]
+        if named_abi(apk) not in (None, abi):
+            raise ValueError('APK filename ABI does not match Dart AOT directory')
+        native = [n for n in entries if n.startswith('lib/') and n.endswith('.so')]
+        if len(set(native)) != len(native) or any(not n.startswith(f'lib/{abi}/') for n in native):
+            raise ValueError('APK contains duplicate libraries or mixed native ABIs')
+        for library in REQUIRED_LIBRARIES:
+            if f'lib/{abi}/{library}' not in native:
+                raise ValueError('APK missing mandatory native library: ' + library)
+        for name in native:
+            if name != aot_paths[0]:
+                verify_native_elf(archive.read(name), abi)
+        aot = archive.read(aot_paths[0])
+        for suffix in CHANNELS:
+            if (package + '/' + suffix).encode() in aot:
+                raise ValueError('APK Dart uses branded native channel: ' + suffix)
+        verify_installer_aot(aot, abi, package)
     for suffix in CHANNELS:
         if ('com.follow.clash/' + suffix).encode() + b'\0' not in dex:
             raise ValueError('APK native channel missing: ' + suffix)
@@ -248,12 +718,17 @@ def _verify(apk, build, package, aapt, *, badging=None, resources_dump=None):
         resources_dump = result.stdout.decode('utf-8')
     minimum = re.search(r"^sdkVersion:'([0-9]+)'", badging, re.M)
     resource_count = verify_crisp_resources(resources_dump, package, min_sdk=int(minimum[1]) if minimum else 24)
-    return {'file': Path(apk).name, 'versionCode': version_code(build), 'package': package,
+    verify_installer_dex(apk, aapt, package)
+    authority = verify_update_provider(apk, aapt, package, entries)
+    return {'file': Path(apk).name, 'versionCode': version_code(build), 'package': package, 'abi': abi,
+            'installerChannel': INSTALLER_CHANNEL, 'installerRegistrationVerified': True,
+            'installerProviderAuthority': authority, 'installerCachePathsVerified': True,
             'crispResourcesVerified': True, 'crispResourceCount': resource_count}
 
 
 
-def verify(apk, build, package, aapt, *, badging=None, resources_dump=None, diagnostic_path=None):
+def verify(apk, build, package, aapt, *, badging=None, resources_dump=None, diagnostic_path=None,
+           allowed_abis=None):
     """Persist only safe metadata, including failure evidence for either entrypoint."""
     report = {'schema_version': 1, 'scope': 'android-contract', 'file': Path(apk).name, 'passed': False,
               'expected': {'package': package, 'productBuild': build}, 'actual': None}
@@ -267,6 +742,8 @@ def verify(apk, build, package, aapt, *, badging=None, resources_dump=None, diag
         fields = dict(re.findall(r"([A-Za-z]+)='([^']*)'", line))
         report['actual'] = {key: fields.get(key, '<missing>')[:128]
                             for key in ('name', 'versionCode', 'versionName')}
+        if allowed_abis is not None and named_abi(apk) not in allowed_abis:
+            raise ValueError('APK requires a unique official ARM32 or ARM64 filename suffix')
         result = _verify(apk, build, package, aapt, badging=badging, resources_dump=resources_dump)
         report.update(passed=True, result=result)
         return result
@@ -308,10 +785,14 @@ def main():
     apks = list((ROOT / 'dist').glob('*.apk'))
     if len(apks) != 2:
         raise ValueError('Expected both official ARM32 and ARM64 APKs')
+    # Normalize has already assigned the release names. Check each label against
+    # its own payload, even when swapping the two files leaves the union intact.
+    labels = [named_abi(p) for p in apks]
+    allowed_abis = {abi for abi in OFFICIAL_ABIS if labels.count(abi) == 1}
     reports, failures = [], []
     for p in sorted(apks):
         try:
-            reports.append(verify(p, context['build_number'], package, find_aapt(),
+            reports.append(verify(p, context['build_number'], package, find_aapt(), allowed_abis=allowed_abis,
                                   diagnostic_path=ROOT / 'build/android-release-contract' / (p.name + '.json')))
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             failures.append(error)

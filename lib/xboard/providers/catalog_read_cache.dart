@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/plan_item.dart';
 import '../models/xb_result.dart';
+import '../services/endpoint_race_controller.dart';
 import 'auth_state_provider.dart';
 import 'xboard_providers.dart';
 
@@ -17,14 +18,34 @@ final catalogReadCacheProvider = Provider<CatalogReadCache>((ref) {
   return CatalogReadCache(() => clock.elapsed);
 });
 
+/// The SDK retains the previous base as a preference until a request or probe
+/// succeeds. A withdrawn base is no longer an owner for any display caches.
+void refreshPanelCandidates(ProviderContainer container, EndpointRaceController race) {
+  final selected = container.read(apiEndpointProvider);
+  if (selected.isNotEmpty && !race.isApiCandidate(selected)) {
+    container.read(apiEndpointProvider.notifier).set('');
+  }
+  container.invalidate(shopPanelScopeProvider);
+}
+
+const _unavailablePanel = '[""]';
+
 /// Only routes in the same configured API pool can share shop display prices.
-/// Without a recognized pool, keep the stricter single-endpoint boundary.
+/// A retired SDK base must not be reinterpreted as a standalone panel.
 final shopPanelScopeProvider = Provider<String>((ref) {
   final endpoint = ref.watch(apiEndpointProvider);
   final race = ref.watch(injectedRaceControllerProvider);
-  final urls = race?.apiCandidates.map((e) => e.url).toSet();
-  return jsonEncode(urls != null && urls.contains(endpoint)
-      ? (urls.toList()..sort()) : [endpoint]);
+  if (race == null) return jsonEncode([endpoint]);
+  if (!race.isApiCandidate(endpoint)) return _unavailablePanel;
+  return jsonEncode(race.apiCandidates.map((e) => e.url).toSet().toList()..sort());
+});
+
+/// During bootstrap the seeded local base may be used before its first probe.
+/// Once withdrawn it cannot serve as a fallback while awaiting a new winner.
+final guestCatalogPendingProvider = Provider<bool>((ref) {
+  final scope = ref.watch(shopPanelScopeProvider);
+  final race = ref.watch(injectedRaceControllerProvider);
+  return race != null && race.currentApiEndpoint == null && scope == _unavailablePanel;
 });
 
 final shopReadCacheProvider = Provider<CatalogReadCache>((ref) {

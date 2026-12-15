@@ -115,6 +115,11 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
   bool get _accountBusy =>
       _refreshing || _retrying || _skeletonLoading(ref.read(userProfileProvider));
 
+  // xbRefreshSuccess/Failure check the tab route. A root dialog covers its
+  // enclosing shell while the nested navigator still considers the tab current.
+  bool get _canShowRefreshFeedback =>
+      widget.active && ModalRoute.of(Navigator.of(context).context)?.isCurrent != false;
+
   Future<void> _retryAccount() => _reload(retry: true);
 
   Future<void> _onRefresh() => _reload(retry: false);
@@ -143,10 +148,10 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
           ref.invalidate(_rebateRateProvider);
           startThrottle();
         }
-        if (widget.active) xbRefreshSuccess(context, '个人信息已安全更新');
+        if (_canShowRefreshFeedback) xbRefreshSuccess(context, '个人信息已安全更新');
       }
     } catch (_) {
-      if (mounted && widget.active &&
+      if (mounted && _canShowRefreshFeedback &&
           ref.read(authStateProvider.notifier).sessionRevision == revision &&
           ref.read(authStateProvider) == AuthState.authenticated && ref.read(userProfileProvider).hasError) {
         xbRefreshFailure(context, '个人信息刷新失败，请稍后重试');

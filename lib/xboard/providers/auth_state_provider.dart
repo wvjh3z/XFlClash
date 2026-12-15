@@ -42,11 +42,36 @@ class AuthStateNotifier extends _$AuthStateNotifier {
   int _revision = 0;
   int _authAttempt = 0;
   int? _sdkRevision;
+  int? _failedGuestSdkRevision;
   String? _ownerHash;
   Future<void>? _ending;
 
   /// 客户端业务世代；建立/结束会话都会变化，不等同于 SDK revision。
   int get sessionRevision => _revision;
+
+  /// Compare the captured client session with the live SDK snapshot. A save
+  /// (even with the same token) precedes completeAuthentication and need not
+  /// change the client's AuthState. Never wait for the SDK event to arrive.
+  bool isSessionCurrent(int revision) {
+    if (!ref.mounted || revision != _revision || state != AuthState.authenticated) {
+      return false;
+    }
+    try {
+      final injected = ref.read(xboardSdkProvider);
+      if (_sdk != null && injected != null && !identical(_sdk, injected)) {
+        return false;
+      }
+      final instance = _sdk ?? injected;
+      // SDK-free component fixtures have neither a binding nor an SDK.
+      if (instance == null) return _sdkRevision == null;
+      final snapshot = instance.authSession;
+      return snapshot.state == sdk.AuthState.authenticated &&
+          snapshot.revision == _sdkRevision;
+    } catch (_) {
+      return false;
+    }
+  }
+
   int? get interactiveSessionRevision => _interactiveSessionRevision;
   int? _interactiveSessionRevision;
   String? get displayCacheOwner => _displayCacheOwner;
@@ -99,10 +124,19 @@ class AuthStateNotifier extends _$AuthStateNotifier {
 
   int startAuthenticating() {
     final superseding = state == AuthState.authenticating;
+    final failedRevision = _failedGuestSdkRevision;
+    _failedGuestSdkRevision = null;
     _authAttempt++;
-    // A newly opened sheet must not inherit a service bound before an older
-    // attempt's credential commit. Older request scopes observe the new attempt.
-    if (superseding) ref.invalidate(xboardServiceProvider);
+    // A watched service can rebuild immediately on timeout, before the old
+    // save and conditional clear advance the SDK revision. Rebind on explicit
+    // login/registration, never from a late callback belonging to an old attempt.
+    if (superseding ||
+        (state == AuthState.unauthenticated &&
+            failedRevision != null &&
+            (_sdk ?? ref.read(xboardSdkProvider))?.authSession.revision !=
+                failedRevision)) {
+      ref.invalidate(xboardServiceProvider);
+    }
     _set(AuthState.authenticating);
     return _authAttempt;
   }
@@ -121,10 +155,9 @@ class AuthStateNotifier extends _$AuthStateNotifier {
       _set(AuthState.authenticated);
     } else {
       markUnauthenticated();
-      // A superseded save/conditional cleanup can advance the SDK revision
-      // while this attempt is in flight. A subsequent explicit retry must bind
-      // the current revision rather than reusing that stale service forever.
-      if ((_sdk ?? ref.read(xboardSdkProvider)) != null) {
+      final instance = _sdk ?? ref.read(xboardSdkProvider);
+      if (instance != null) {
+        _failedGuestSdkRevision = instance.authSession.revision;
         ref.invalidate(xboardServiceProvider);
       }
     }

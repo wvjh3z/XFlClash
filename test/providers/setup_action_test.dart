@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/core/controller.dart';
+import 'package:fl_clash/core/desktop/model.dart';
 import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/core/method.dart';
 import 'package:fl_clash/core/spill.dart';
@@ -30,6 +31,23 @@ import '../helpers/preferences.dart';
 import '../helpers/test_profiles.dart';
 
 class _MockCoreHandlerInterface extends Mock implements CoreHandlerInterface {}
+
+class _TunBootSetup extends SetupAction {
+  _TunBootSetup(this.authorization);
+  final AuthorizeCode authorization;
+
+  @override
+  Future<DateTime?> serviceStartTime() async => null;
+
+  @override
+  Future<AuthorizeCode> authorizeCore() async => authorization;
+}
+
+class _RestartCore extends CoreAction {
+  // Keep the real restart worker and its choice between start and apply.
+  @override
+  Future<void> initCore() async {}
+}
 
 // checkAndUpdateAndCopy checks the file system before it refreshes, so its
 // failure tests need appPath to resolve to a real, writable directory.
@@ -76,6 +94,7 @@ class TestCommonAction extends CommonAction {
 }
 
 class TestSetupAction extends SetupAction {
+  final startEntered = Completer<void>();
   final List<bool> coreRunningCalls = [];
   final List<Completer<void>> pendingCoreCalls = [];
   int trafficResets = 0;
@@ -111,6 +130,7 @@ class TestSetupAction extends SetupAction {
     if (blockCoreCalls) {
       final gate = Completer<void>();
       pendingCoreCalls.add(gate);
+      if (running && !startEntered.isCompleted) startEntered.complete();
       await gate.future;
     }
     final error = coreRunningError;
@@ -210,6 +230,408 @@ void main() {
   }
 
   group('setRunning gating', () {
+    ProviderContainer guarded(
+      TestSetupAction setup,
+      Future<bool> Function() check, {
+      bool excludeOffice = false,
+      bool initialized = true,
+      List<(int, bool)>? checks,
+    }) {
+      final scoped = ProviderContainer(overrides: [
+        if (excludeOffice) excludeSSIDsProvider.overrideWithValue(const ['Office']),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(_MockCoreHandlerInterface())),
+        commonActionProvider.overrideWith(TestCommonAction.new),
+        profilesProvider.overrideWith(TestProfiles.new),
+        currentProfileIdProvider.overrideWithBuild((_, _) => 7),
+        setupActionProvider.overrideWith(() => setup),
+        profileStartGuardProvider.overrideWithValue((id, {required initializing}) {
+          checks?.add((id, initializing));
+          return check();
+        }),
+      ]);
+      addTearDown(scoped.dispose);
+      scoped.listen(currentProfileIdProvider, (_, _) {});
+      scoped.read(initProvider.notifier).value = initialized;
+      scoped.read(setupActionProvider.notifier);
+      return scoped;
+    }
+
+    for (final allow in [true, false]) {
+      test('guarded start publishes no proxy intent before approval: $allow', () async {
+        final gate = Completer<bool>();
+        final entered = Completer<void>();
+        final setup = TestSetupAction();
+        final c = guarded(setup, () {
+          entered.complete();
+          return gate.future;
+        });
+        final states = <bool>[];
+        c.listen(proxyStateProvider, (_, next) => states.add(next.isStart));
+        final start = setup.setRunning(true);
+        await entered.future;
+        final premature = c.read(isStartProvider) || states.contains(true);
+        gate.complete(allow);
+        expect(await start, allow);
+        expect(premature, isFalse);
+        await c.pump();
+        expect(c.read(proxyStateProvider).isStart, allow);
+        expect(states.contains(true), allow);
+        expect(setup.coreRunningCalls, allow ? [true] : isEmpty);
+        await setup.setRunning(false);
+      });
+    }
+
+    for (final scenario in ['sequential', 'overlap', 'unanswered']) {
+      test('guarded restart denial stops the prior listener: $scenario', () async {
+        final overlap = scenario != 'sequential';
+        final setup = TestSetupAction()..blockCoreCalls = true;
+        if (scenario == 'unanswered') setup.unansweredCoreCalls.add(true);
+        var allowed = true;
+        final c = guarded(setup, () async => allowed);
+        final first = setup.setRunning(true);
+        await setup.startEntered.future.timeout(const Duration(seconds: 3));
+        setup.blockCoreCalls = false;
+        final stop = setup.setRunning(false);
+        allowed = false;
+        if (!overlap) {
+          setup.pendingCoreCalls.single.complete();
+          await first;
+          await stop;
+        }
+        final rejected = setup.setRunning(true);
+        if (overlap) {
+          setup.pendingCoreCalls.single.complete();
+          await first;
+          await stop;
+        }
+        expect(await rejected, isFalse);
+        expect(setup.coreRunningCalls, [true, false]);
+        expect(c.read(runningVpnOptionsProvider), isNull);
+        expect(c.read(isStartProvider), isFalse);
+        expect(setup.profileRunSettled, isTrue);
+      });
+    }
+
+    test('guarded listener error preserves a queued subscription apply', () async {
+      final setup = TestSetupAction();
+      guarded(setup, () async => true);
+      await setup.setRunning(true);
+      setup.applyProfileDebounce(force: true, silence: true);
+      await setup.setRunning(false);
+      setup.coreRunningError = StateError('unavailable');
+      await expectLater(setup.setRunning(true), throwsStateError);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(setup.appliedForce, [true]);
+    });
+
+    test('guarded disconnect preserves a queued subscription apply', () async {
+      final setup = TestSetupAction();
+      var first = true;
+      guarded(setup, () async => first || setup.applyProfileCalls > 0);
+      await setup.setRunning(true);
+      first = false;
+      setup.applyProfileDebounce(silence: true);
+      await setup.setRunning(false);
+      expect(await setup.setRunning(true), isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(setup.applyProfileCalls, 1);
+      expect(await setup.setRunning(true), isTrue);
+      await setup.setRunning(false);
+    });
+    test('a denied start preserves the queued profile application', () async {
+      final setup = TestSetupAction();
+      guarded(setup, () async => false);
+      setup.applyProfileDebounce(force: true, silence: true);
+      expect(await setup.setRunning(true), isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(setup.appliedForce, [true]);
+      expect(setup.coreRunningCalls, isEmpty);
+    });
+
+    for (final scenario in ['ordered', 'overlap', 'unanswered']) {
+      test('tray restart on an excluded SSID parks the old listener: $scenario', () async {
+        final setup = TestSetupAction()..blockCoreCalls = true;
+        if (scenario == 'unanswered') setup.unansweredCoreCalls.add(true);
+        final c = guarded(setup, () async => true, excludeOffice: true);
+        c.listen(suspendProvider, (_, _) => setup.syncSuspend());
+        c.listen(coreStatusProvider, (_, _) {});
+        c.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+        final tray = c.read(commonActionProvider.notifier);
+        tray.toggleRunning();
+        await setup.startEntered.future.timeout(const Duration(seconds: 3));
+        setup.blockCoreCalls = false;
+        final start = setup.pendingCoreCalls.single;
+        if (scenario == 'ordered') {
+          start.complete();
+          await pumpEventQueue();
+        }
+        c.read(currentSSIDProvider.notifier).value = 'Office';
+        await c.pump();
+        expect(c.read(suspendProvider), isTrue);
+        tray.toggleRunning();
+        await pumpEventQueue();
+        expect(c.read(isStartProvider), isFalse);
+        tray.toggleRunning();
+        debouncer.flush(FunctionTag.suspend);
+        await pumpEventQueue();
+        if (!start.isCompleted) {
+          expect(setup.coreRunningCalls, [true]);
+          start.complete();
+          await pumpEventQueue();
+        }
+        expect(setup.coreRunningCalls, [true, false]);
+        expect(c.read(runningVpnOptionsProvider), isNull);
+        expect(c.read(isStartProvider), isTrue);
+        expect(c.read(proxyStateProvider).isStart, isFalse);
+        await setup.setRunning(false);
+        expect(setup.profileRunSettled, isTrue);
+      });
+    }
+
+    for (final lateApproval in [true, false]) {
+      test('stop interrupts a pending SSID guard, ignoring its late $lateApproval', () async {
+        final setup = TestSetupAction();
+        final entered = Completer<void>();
+        final gate = Completer<bool>();
+        var checks = 0;
+        final c = guarded(setup, () async {
+          if (++checks != 2) return true;
+          entered.complete();
+          return gate.future;
+        }, excludeOffice: true);
+        c.listen(suspendProvider, (_, _) => setup.syncSuspend());
+        final ssid = c.read(currentSSIDProvider.notifier);
+        await setup.setRunning(true);
+        ssid.value = 'Office';
+        await c.pump();
+        ssid.value = 'Home';
+        await c.pump();
+        debouncer.flush(FunctionTag.suspend);
+        await entered.future.timeout(const Duration(seconds: 3));
+        expect(setup.coreRunningCalls, [true]);
+        try {
+          await setup.setRunning(false).timeout(const Duration(seconds: 1));
+          expect(setup.coreRunningCalls, [true, false]);
+          expect(setup.profileRunSettled, isTrue);
+          expect(c.read(runningVpnOptionsProvider), isNull);
+          expect(c.read(proxyStateProvider).isStart, isFalse);
+          // A stale denial must not stop a subsequent run either.
+          if (!lateApproval) expect(await setup.setRunning(true), isTrue);
+        } finally {
+          gate.complete(lateApproval);
+        }
+        await pumpEventQueue();
+        expect(setup.coreRunningCalls, [true, false, if (!lateApproval) true]);
+        expect(c.read(isStartProvider), !lateApproval);
+        expect(c.read(proxyStateProvider).isStart, !lateApproval);
+        expect(c.read(runningVpnOptionsProvider) != null, !lateApproval);
+        if (!lateApproval) await setup.setRunning(false);
+      });
+    }
+
+    test('a stop waits for an already dispatched guarded start', () async {
+      final setup = TestSetupAction()..blockCoreCalls = true;
+      final c = guarded(setup, () async => true);
+      final start = setup.setRunning(true);
+      await setup.startEntered.future.timeout(const Duration(seconds: 3));
+      final stop = setup.setRunning(false);
+      await pumpEventQueue();
+      expect(setup.coreRunningCalls, [true]);
+      expect(setup.profileRunSettled, isFalse);
+      setup.blockCoreCalls = false;
+      setup.pendingCoreCalls.single.complete();
+      await Future.wait([start, stop]);
+      expect(setup.coreRunningCalls, [true, false]);
+      expect(c.read(runningVpnOptionsProvider), isNull);
+      expect(c.read(isStartProvider), isFalse);
+      expect(setup.profileRunSettled, isTrue);
+    });
+
+    test('SSID changes during a user start do not strand the proxy permit', () async {
+      final setup = TestSetupAction();
+      final gate = Completer<bool>();
+      final entered = Completer<void>();
+      var checks = 0;
+      final c = guarded(setup, () {
+        checks++;
+        if (!entered.isCompleted) entered.complete();
+        return gate.future;
+      }, excludeOffice: true);
+      c.listen(proxyStateProvider, (_, _) {});
+      final start = setup.setRunning(true);
+      await entered.future;
+      final ssid = c.read(currentSSIDProvider.notifier);
+      ssid.value = 'Office';
+      setup.syncSuspend();
+      ssid.value = 'Home';
+      setup.syncSuspend();
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      expect(c.read(proxyStateProvider).isStart, isFalse);
+      gate.complete(true);
+      expect(await start, isTrue);
+      await pumpEventQueue();
+      expect(checks, 1);
+      expect(c.read(proxyStateProvider).isStart, isTrue);
+      expect(setup.coreRunningCalls, [true]);
+      await setup.setRunning(false);
+    });
+
+    test('a late SSID listener acknowledgement cannot release a newer hold', () async {
+      final setup = TestSetupAction();
+      final gate = Completer<bool>();
+      final entered = Completer<void>();
+      var checks = 0;
+      final c = guarded(setup, () async {
+        if (++checks < 3) return true;
+        entered.complete();
+        return gate.future;
+      }, excludeOffice: true);
+      final published = <bool>[];
+      c.listen(proxyStateProvider, (_, next) => published.add(next.isStart));
+      final ssid = c.read(currentSSIDProvider.notifier);
+      ssid.value = 'Office';
+      expect(await setup.setRunning(true), isTrue);
+      setup.blockCoreCalls = true;
+      ssid.value = 'Home';
+      setup.syncSuspend();
+      debouncer.flush(FunctionTag.suspend);
+      await setup.startEntered.future.timeout(const Duration(seconds: 3));
+      ssid.value = 'Office';
+      setup.syncSuspend();
+      ssid.value = 'Home';
+      setup.syncSuspend();
+      debouncer.flush(FunctionTag.suspend);
+      setup.blockCoreCalls = false;
+      setup.pendingCoreCalls.single.complete();
+      await entered.future.timeout(const Duration(seconds: 3));
+      expect(c.read(proxyStateProvider).isStart, isFalse);
+      gate.complete(false);
+      await pumpEventQueue();
+      expect(published, isNot(contains(true)));
+      expect(setup.coreRunningCalls, [true, false]);
+      expect(c.read(isStartProvider), isFalse);
+    });
+
+    for (final scenario in ['allow', 'deny', 'parked-start', 'reenter', 'stale-denial']) {
+      test('SSID proxy waits for the current guard: $scenario', () async {
+        final setup = TestSetupAction();
+        final checks = [Completer<bool>(), Completer<bool>()];
+        final entered = [Completer<void>(), Completer<void>()];
+        var calls = 0;
+        final c = guarded(setup, () async {
+          final index = calls++ - 1;
+          if (index < 0) return true;
+          entered[index].complete();
+          return checks[index].future;
+        }, excludeOffice: true);
+        final ssid = c.read(currentSSIDProvider.notifier);
+        final published = <bool>[];
+        c.listen(proxyStateProvider, (_, next) => published.add(next.isStart && next.systemProxy));
+        if (scenario == 'parked-start') ssid.value = 'Office';
+        expect(await setup.setRunning(true), isTrue);
+        if (scenario != 'parked-start') {
+          expect(c.read(proxyStateProvider).isStart, isTrue);
+          ssid.value = 'Office';
+          setup.syncSuspend();
+          await Future<void>.delayed(const Duration(milliseconds: 700));
+          expect(setup.coreRunningCalls, [true, false]);
+        }
+        expect(c.read(isStartProvider), isTrue);
+        expect(c.read(proxyStateProvider).isStart, isFalse);
+        published.clear();
+        ssid.value = 'Home';
+        setup.syncSuspend();
+        await entered[0].future.timeout(const Duration(seconds: 3));
+        final reenter = scenario == 'reenter' || scenario == 'stale-denial';
+        if (reenter) {
+          ssid.value = 'Office';
+          setup.syncSuspend();
+          ssid.value = 'Home';
+          setup.syncSuspend();
+          checks[0].complete(scenario == 'reenter');
+          await entered[1].future.timeout(const Duration(seconds: 3));
+        }
+        final premature = c.read(proxyStateProvider).isStart || published.contains(true);
+        final allow = scenario != 'deny';
+        checks[reenter ? 1 : 0].complete(allow);
+        await pumpEventQueue();
+        await c.pump();
+        expect(premature, isFalse);
+        expect(c.read(proxyStateProvider).isStart, allow);
+        expect(c.read(isStartProvider), allow);
+        expect(setup.coreRunningCalls, [
+          if (scenario != 'parked-start') ...[true, false],
+          if (allow) true,
+        ]);
+        await setup.setRunning(false);
+      });
+    }
+
+    test('rejected SSID resume stops a listener still running after debounce', () async {
+      final setup = TestSetupAction();
+      var allowed = true;
+      final scoped = guarded(setup, () async => allowed, excludeOffice: true);
+      expect(await setup.setRunning(true), isTrue);
+      scoped.read(currentSSIDProvider.notifier).value = 'Office';
+      setup.syncSuspend();
+      allowed = false;
+      scoped.read(currentSSIDProvider.notifier).value = 'home';
+      setup.syncSuspend();
+      await Future<void>.delayed(const Duration(milliseconds: 750));
+      expect(setup.coreRunningCalls, [true, false]);
+      expect(scoped.read(runningVpnOptionsProvider), isNull);
+      expect(scoped.read(isStartProvider), isFalse);
+    });
+
+    for (final initial in [false, true]) {
+      for (final allowed in [false, true]) {
+        test('profile guard runs before the listener initial=$initial allowed=$allowed', () async {
+          final setup = TestSetupAction();
+          final checks = <(int, bool)>[];
+          final scoped = guarded(setup, () async => allowed, initialized: !initial, checks: checks);
+          globalState.container = scoped;
+          if (initial) {
+            scoped.read(appSettingProvider.notifier).value = const AppSettingProps(autoRun: true);
+            await setup.initStatus();
+          } else {
+            expect(await setup.setRunning(true), allowed);
+          }
+          expect(checks, [(7, initial)]);
+          expect(setup.coreRunningCalls.where((value) => value), allowed ? [true] : isEmpty);
+          expect(scoped.read(isStartProvider), allowed);
+          await setup.setRunning(false);
+          expect(setup.coreRunningCalls.last, isFalse);
+          expect(checks, hasLength(1));
+        });
+      }
+    }
+
+    for (final change in ['stop', 'selection', 'failure']) {
+      test('profile guard cannot authorize a stale start: $change', () async {
+        final gate = Completer<bool>();
+        final entered = Completer<void>();
+        final setup = TestSetupAction();
+        final scoped = guarded(setup, () {
+          entered.complete();
+          return gate.future;
+        });
+        globalState.container = scoped;
+        final start = setup.setRunning(true);
+        await entered.future;
+        final stop = change == 'stop' ? setup.setRunning(false) : null;
+        if (change == 'selection') scoped.read(currentProfileIdProvider.notifier).value = 8;
+        if (change == 'failure') {
+          gate.completeError(StateError('unknown owner'));
+        } else {
+          gate.complete(true);
+        }
+        expect(await start, isFalse);
+        await stop;
+        expect(setup.coreRunningCalls, change == 'stop' ? [false] : isEmpty);
+        expect(scoped.read(isStartProvider), isFalse);
+      });
+    }
+
     test('ignores a start request before initialization completes', () async {
       await container.read(setupActionProvider.notifier).setRunning(true);
 
@@ -331,6 +753,10 @@ void main() {
       expect(container.read(runTimeProvider), isNull);
       expect(container.read(runningVpnOptionsProvider), isNull);
       expect(action.trafficResets, 1);
+      expect(setup.profileRunSettled, isFalse);
+      action.unansweredCoreCalls.clear();
+      await setup.setRunning(false);
+      expect(setup.profileRunSettled, isTrue);
     });
 
     test('a stop whose answer the transport drops stays stopped, and the '
@@ -591,6 +1017,7 @@ void main() {
 
       container.read(currentSSIDProvider.notifier).value = 'Home';
       setup.syncSuspend();
+      expect(container.read(proxyStateProvider).isStart, isTrue);
       await Future<void>.delayed(const Duration(milliseconds: 700));
 
       expect(action.coreRunningCalls, [false, true]);
@@ -1309,6 +1736,103 @@ void main() {
       overrides: ProfileOverrides(),
     );
 
+    for (final scenario in ['allow', 'deny', 'stop', 'disabled', 'ready', 'unbranded']) {
+      test('TUN authorization on cold start: $scenario', () async {
+        final autoRun = scenario != 'disabled';
+        final guarded = scenario != 'unbranded';
+        final restart = scenario != 'ready';
+        final stop = scenario == 'stop';
+        final allow = scenario != 'deny';
+        final expectedRun = autoRun && !stop && allow;
+        final setup = _TunBootSetup(restart ? AuthorizeCode.success : AuthorizeCode.none);
+        final core = _MockCoreHandlerInterface();
+        final profile = Profile.normal(label: 'p');
+        final guards = <(int, bool, bool)>[];
+        final running = <bool>[];
+        final listeners = <bool>[];
+        late final ProviderContainer scoped;
+        bool? wantedAtRestart;
+        bool? runningAtRestart;
+        when(core.start).thenAnswer(
+          (_) async => const CoreLifecycleResult(revision: 1, outcome: CoreLifecycleOutcome.applied),
+        );
+        when(core.restart).thenAnswer((_) async {
+          wantedAtRestart = setup.wantsRunning;
+          runningAtRestart = scoped.read(isStartProvider);
+          if (stop) await setup.setRunning(false);
+          return const CoreLifecycleResult(revision: 2, outcome: CoreLifecycleOutcome.applied);
+        });
+        when(() => core.getProfileBase(any())).thenAnswer(
+          (_) async => const ProfileBase(config: {}, digest: 'd', proxies: 1, proxyGroups: 1),
+        );
+        when(() => core.setupConfig(any())).thenAnswer((_) async {});
+        when(core.getProxies).thenAnswer((_) async => const ProxiesData(
+          all: ['Proxy'],
+          proxies: {
+            'Proxy': <String, dynamic>{
+              'name': 'Proxy', 'type': 'Selector', 'now': 'node', 'all': ['node'],
+            },
+            'node': <String, dynamic>{'name': 'node', 'type': 'ss'},
+          },
+        ));
+        when(core.getExternalProviders).thenAnswer((_) async => <ExternalProvider>[]);
+        when(core.startListener).thenAnswer((_) async => listeners.add(true));
+        when(core.stopListener).thenAnswer((_) async => listeners.add(false));
+        when(core.resetTraffic).thenAnswer((_) async {});
+        scoped = ProviderContainer(overrides: [
+          profilesProvider.overrideWith(() => TestProfiles([profile])),
+          currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
+          setupStateProvider.overrideWith((_, _) => nullProfileSetupState.copyWith(profileId: profile.id)),
+          coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
+          coreActionProvider.overrideWith(_RestartCore.new),
+          setupActionProvider.overrideWith(() => setup),
+          appVisibleProvider.overrideWithBuild((_, _) => false),
+          appSettingProvider.overrideWithBuild((_, _) => AppSettingProps(autoRun: autoRun)),
+          patchClashConfigProvider.overrideWithBuild(
+            (_, _) => const PatchClashConfig(tun: Tun(enable: true)),
+          ),
+          safeModeProvider.overrideWithValue(false),
+          if (guarded)
+            profileStartGuardProvider.overrideWithValue((id, {required initializing}) async {
+              guards.add((id, initializing, scoped.read(isStartProvider)));
+              return allow;
+            }),
+        ]);
+        addTearDown(scoped.dispose);
+        final previousCounts = globalState.lastConfigCounts;
+        addTearDown(() => globalState.lastConfigCounts = previousCounts);
+        globalState.container = scoped;
+        scoped.listen(currentProfileIdProvider, (_, _) {});
+        scoped.listen(patchClashConfigProvider, (_, _) {});
+        scoped.listen(coreStatusProvider, (_, _) {});
+        scoped.listen(isStartProvider, (_, value) => running.add(value));
+        scoped.read(setupActionProvider.notifier);
+        await scoped.read(coreActionProvider.notifier).startCore();
+        expect(scoped.read(coreStatusProvider), CoreStatus.connected);
+        expect(scoped.read(initProvider), isFalse);
+        await setup.initStatus();
+        scoped.read(initProvider.notifier).value = true;
+        await scoped.pump();
+        if (restart) {
+          verify(core.restart).called(1);
+          expect(wantedAtRestart, autoRun);
+          expect(runningAtRestart, !guarded && autoRun);
+          expect(scoped.read(coreStatusProvider), CoreStatus.connected);
+        } else {
+          verifyNever(core.restart);
+        }
+        verify(() => core.setupConfig(any())).called(1);
+        expect(await setup.profileApplied(profile.id), isTrue);
+        expect(scoped.read(groupsProvider).single.all.single.name, 'node');
+        expect(guards, [if (guarded && autoRun && !stop) (profile.id, true, false)]);
+        expect(listeners, [if (stop) false, if (expectedRun) true]);
+        expect(running.contains(true), expectedRun);
+        expect(scoped.read(isStartProvider), expectedRun);
+        expect(setup.wantsRunning, expectedRun);
+        expect(setup.profileRunSettled, !expectedRun);
+      });
+    }
+
     test(
       'a refresh failure still runs core.setupConfig and preloadInvoke',
       () async {
@@ -1493,6 +2017,50 @@ void main() {
         expect(pushedConfig, isNot(contains('9090')));
       },
     );
+
+    test('login readiness survives a hot mode update but not a changed profile', () async {
+      final profile = Profile.normal(label: 'p');
+      final core = _MockCoreHandlerInterface();
+      when(() => core.getProfileBase(any())).thenAnswer(
+        (_) async => const ProfileBase(config: {}, digest: 'd'),
+      );
+      when(() => core.setupConfig(any())).thenAnswer((_) async {});
+      when(() => core.updateConfig(any())).thenAnswer((_) async {});
+      var state = nullProfileSetupState.copyWith(profileId: profile.id);
+      final scoped = ProviderContainer(
+        overrides: [
+          profilesProvider.overrideWith(() => TestProfiles([profile])),
+          currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
+          setupStateProvider.overrideWith((_, _) => state),
+          coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
+          setupActionProvider.overrideWith(SetupAction.new),
+        ],
+      );
+      addTearDown(scoped.dispose);
+      final action = scoped.read(setupActionProvider.notifier);
+      expect(await action.applyProfile(force: true), isTrue);
+      expect(await action.inputsApplied(), isTrue);
+      final reused = <int>[];
+      final events = action.reusedProfiles.listen(reused.add);
+      addTearDown(events.cancel);
+      state = state.copyWith(profileLastUpdateDate: 123);
+      scoped.invalidate(setupStateProvider);
+      expect(await action.profileApplied(profile.id), isFalse);
+      expect(await action.applyProfile(), isTrue);
+      await pumpEventQueue();
+      expect(reused, [profile.id]);
+      action.changeMode(Mode.direct);
+      await action.updateConfig();
+      verify(() => core.updateConfig(any())).called(1);
+      expect(await action.inputsApplied(), isFalse, reason: 'full settings differ');
+      expect(await action.profileApplied(profile.id), isTrue, reason: 'same applied profile');
+      expect(await action.profileApplied(profile.id + 1), isFalse);
+      state = state.copyWith(exitTargets: {'MATCH': 'DIRECT'});
+      scoped.invalidate(setupStateProvider);
+      expect(await action.profileApplied(profile.id), isFalse);
+      expect(await action.inputsApplied(), isFalse);
+      verify(() => core.setupConfig(any())).called(1);
+    });
 
     test('leaving an editor rebuilds the profile only once its inputs '
         'differ from the applied config', () async {

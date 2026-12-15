@@ -14,7 +14,7 @@ import json
 import os
 from pathlib import Path
 import shutil
-import struct
+import signal
 import subprocess
 import sys
 import tempfile
@@ -26,6 +26,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crisp_resource_fixture import resource_dump
 from apk_archive_fixture import corrupt_zip_entry
+from android_installer_fixture import (DISASSEMBLY, installer_aot, installer_outputs,
+                                       isolate_installer_tools, minimal_aot)
 from apk_archive import ApkArchiveError
 import build_android_local as android
 import postbuild_sentry_symbols as postbuild
@@ -412,18 +414,6 @@ class PostbuildTests(unittest.TestCase):
         self.assertTrue(run.call_args.args[0][1].endswith("upload_sentry_symbols.py"))
 
 
-def minimal_aot(machine=183, text=b"code", rodata=b"data"):
-    names = b"\0.shstrtab\0.text\0.rodata\0"
-    sections = [(0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
-                (1, 3, 0, 0, 64, len(names), 0, 0, 1, 0),
-                (11, 1, 6, 0, 64 + len(names), len(text), 0, 0, 1, 0),
-                (17, 1, 2, 0, 64 + len(names) + len(text), len(rodata), 0, 0, 1, 0)]
-    offset = 64 + len(names) + len(text) + len(rodata)
-    identity = b"\x7fELF\x02\x01\x01" + b"\0" * 9
-    header = identity + struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 0, 0, offset, 0, 64, 0, 0, 64, 4, 1)
-    return header + names + text + rodata + b"".join(struct.pack("<IIQQQQIIQQ", *section) for section in sections)
-
-
 class AndroidLocalTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -463,7 +453,8 @@ class AndroidLocalTests(unittest.TestCase):
         self.calls = []
         self.arguments = ["release", "arm64", "brand_a", "--project-root", str(self.root), "--batch-dir", str(self.batch), "--build-tag", "202610152300"]
 
-    def run_fake(self, failure=None, arguments=None, change_source_at=None, change_head_at=None, invalid_evidence=False, change_pubspec_at=None):
+    def run_fake(self, failure=None, arguments=None, change_source_at=None, change_head_at=None,
+                 invalid_evidence=False, change_pubspec_at=None, *, stdout=None, stderr=None):
         owner = self
         head = "a" * 40
         def run(builder, command, name, cwd=None):
@@ -511,7 +502,7 @@ class AndroidLocalTests(unittest.TestCase):
             repository = Path(cwd)
             names = ("pubspec.yaml\0pubspec.lock\0lib/source.dart\0assets/images/icon.png\0" if repository == owner.root else "pubspec.lock\0lib/source.dart\0" if repository == owner.sdk else "core.go\0")
             return names.encode()
-        with mock.patch.dict(os.environ, {"ANDROID_HOME": str(self.base / "android-sdk"), "ANDROID_NDK": "fake-ndk", "GRADLE_USER_HOME": str(self.gradle_home)}, clear=True), mock.patch.object(android.shutil, "which", return_value="fake-tool"), mock.patch.object(android, "android_tools", return_value=self.base), mock.patch.object(android.subprocess, "check_output", side_effect=git_output), mock.patch.object(android.LocalBuild, "run", run), mock.patch.object(android, "verify_apk", return_value={"signatureVerified": True}), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        with mock.patch.dict(os.environ, {"ANDROID_HOME": str(self.base / "android-sdk"), "ANDROID_NDK": "fake-ndk", "GRADLE_USER_HOME": str(self.gradle_home)}, clear=True), mock.patch.object(android.shutil, "which", return_value="fake-tool"), mock.patch.object(android, "android_tools", return_value=self.base), mock.patch.object(android.subprocess, "check_output", side_effect=git_output), mock.patch.object(android.LocalBuild, "run", run), mock.patch.object(android, "verify_apk", return_value={"signatureVerified": True}), contextlib.redirect_stdout(stdout or io.StringIO()), contextlib.redirect_stderr(stderr or io.StringIO()):
             return android.main(arguments or self.arguments)
 
     def assert_restored(self, ci_number="17"):
@@ -536,6 +527,265 @@ class AndroidLocalTests(unittest.TestCase):
         build = next(command for name, command, _ in self.calls if name == "flutter-apk")
         self.assertIn("--dart-define=XB_ANDROID_ABI=arm64-v8a", build)
         self.assertIn("--split-debug-info=build/debug-info", build)
+
+    def test_completion_paths_respect_terminal_encoding_and_keep_committed_number(self):
+        for number, encoding in enumerate(("utf-8", "ascii"), start=18):
+            with self.subTest(encoding=encoding), io.TextIOWrapper(io.BytesIO(), encoding=encoding) as output:
+                self.batch = self.base / f"批次-{number}"
+                self.arguments[self.arguments.index("--batch-dir") + 1] = str(self.batch)
+                errors = io.StringIO()
+                self.assertEqual(self.run_fake(stdout=output, stderr=errors), 0, errors.getvalue())
+                verification = self.batch / "verification.json"
+                report = json.loads(verification.read_bytes())
+                self.assertEqual((report["status"], report["buildNumber"]), ("completed", number))
+                self.assertEqual(Path(report["artifact"]).read_bytes(), b"fake-apk")
+                final = json.loads((self.batch / "diagnostics/finalization.json").read_bytes())
+                self.assertEqual(final["main_exit_code"], 0)
+                self.assertEqual(errors.getvalue(), "")
+                self.assertIn(f"Verification: {verification}".encode(encoding, "backslashreplace"),
+                              output.buffer.getvalue())
+                self.assertEqual(self.run_fake(stderr=errors), 1)
+                self.assertIn("must exceed the current successful local counter", errors.getvalue())
+                self.assertEqual(self.counter.read_bytes(), f"{number}\n".encode())
+                self.assert_restored()
+
+    def test_broken_completion_pipe_preserves_process_exit_at_shutdown(self):
+        # A buffered stdout may retry a failed flush at interpreter shutdown (exit 120).
+        script = r"""
+import sys
+from local_release_automation_test import AndroidLocalTests
+case = AndroidLocalTests()
+case.setUp()
+try:
+    result = case.run_fake(stdout=sys.stdout)
+    case.assertEqual(case.counter.read_bytes(), b'18\n')
+    raise SystemExit(result)
+finally:
+    case.doCleanups()
+"""
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        with os.fdopen(write_fd, "wb") as broken:
+            result = subprocess.run([sys.executable, "-B", "-c", script], cwd=Path(__file__).parent,
+                                    stdout=broken, stderr=subprocess.PIPE, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_closed_streams_do_not_override_failure_or_completion(self):
+        closed = io.StringIO()
+        closed.close()
+        self.assertEqual(self.run_fake(failure="sentry-symbols", stderr=closed), 1)
+        final = self.batch / "diagnostics/finalization.json"
+        self.assertEqual(json.loads(final.read_bytes())["main_exit_code"], 1)
+        self.assertEqual(self.counter.read_bytes(), b"17\n")
+        self.assertFalse((self.batch / "verification.json").exists())
+        self.assertEqual(self.run_fake(stdout=closed, stderr=closed), 0)
+        self.assertEqual(json.loads(final.read_bytes())["main_exit_code"], 0)
+        self.assertEqual(self.counter.read_bytes(), b"18\n")
+        self.assert_restored()
+
+    def test_failed_release_counter_write_keeps_previous_apk_and_retries_same_batch(self):
+        destination = self.root / "dist/test-0.0.1-android-arm64-v8a.apk"
+        destination.parent.mkdir()
+        destination.write_bytes(b"previous-apk")
+        android.write_local_build_number(self.root, "brand_a", 18)
+        verification = self.batch / "verification.json"
+        with mock.patch.object(android, "write_local_build_number", side_effect=OSError("counter full")) as write:
+            self.assertEqual(self.run_fake(), 1)
+        write.assert_called_once_with(self.root, "brand_a", 19, install=mock.ANY)
+        status = json.loads(verification.read_bytes())["status"] if verification.exists() else None
+        self.assertEqual((status, destination.read_bytes(), self.counter.read_bytes()),
+                         (None, b"previous-apk", b"18\n"))
+        self.assertEqual((self.batch / "verified-apk.apk").read_bytes(), b"fake-apk")
+        self.assert_restored()
+
+        self.assertEqual(self.run_fake(), 0)
+        report = json.loads(verification.read_bytes())
+        self.assertEqual((report["status"], report["buildNumber"], report["artifact"]),
+                         ("completed", 19, str(destination)))
+        self.assertEqual(destination.read_bytes(), b"fake-apk")
+        self.assertEqual(report["sha256"], hashlib.sha256(destination.read_bytes()).hexdigest())
+        self.assertEqual(self.counter.read_bytes(), b"19\n")
+        self.assert_restored()
+
+    def test_release_write_failures_preserve_previous_outputs_and_unrelated_files(self):
+        destination = self.root / "dist/test-0.0.1-android-arm64-v8a.apk"
+        destination.parent.mkdir()
+        self.batch.mkdir()
+        android.write_local_build_number(self.root, "brand_a", 18)
+        verification = self.batch / "verification.json"
+        unrelated = destination.with_suffix(".apk.new")
+        retained_temp = self.batch / "verified-apk.apk.new"
+        retained_temp.write_bytes(b"other batch")
+        copy, write, replace = shutil.copy2, android.write_json, Path.replace
+
+        def partial_copy(source, target, *args, **kwargs):
+            if Path(source) == self.batch / "verified-apk.apk":
+                Path(target).write_bytes(b"partial")
+                raise OSError("copy failed")
+            return copy(source, target, *args, **kwargs)
+
+        def fail_report(path, data):
+            write(path, data)
+            if path.name == "verification.json":
+                raise OSError("report chmod failed")
+
+        def fail_replace(path, target):
+            if target == failed_target:
+                raise OSError("replace failed")
+            return replace(path, target)
+
+        for failed_target in ("copy", "report", self.counter, destination, verification):
+            with self.subTest(failure=failed_target), contextlib.ExitStack() as stack:
+                destination.write_bytes(b"previous-apk")
+                verification.write_bytes(b"previous report")
+                unrelated.write_bytes(b"not ours")
+                if failed_target == "copy":
+                    stack.enter_context(mock.patch.object(shutil, "copy2", partial_copy))
+                elif failed_target == "report":
+                    stack.enter_context(mock.patch.object(android, "write_json", fail_report))
+                else:
+                    stack.enter_context(mock.patch.object(Path, "replace", fail_replace))
+                self.assertEqual(self.run_fake(), 1)
+                self.assertEqual(destination.read_bytes(), b"previous-apk")
+                self.assertEqual(verification.read_bytes(), b"previous report")
+                self.assertEqual(self.counter.read_bytes(), b"18\n")
+                self.assertEqual(unrelated.read_bytes(), b"not ours")
+                self.assertEqual(retained_temp.read_bytes(), b"other batch")
+                self.assertEqual(set(destination.parent.iterdir()), {destination, unrelated})
+                self.assertEqual(list(self.counter.parent.iterdir()), [self.counter])
+                self.assertFalse([p for p in self.batch.iterdir() if p != retained_temp and
+                                  (p.name.startswith(".") or p.name.endswith(".new"))])
+                self.assert_restored()
+
+    def test_first_release_report_replace_failure_removes_only_new_apk(self):
+        destination = self.root / "dist/test-0.0.1-android-arm64-v8a.apk"
+        verification = self.batch / "verification.json"
+        replace = Path.replace
+
+        def fail_report(path, target):
+            if target == verification:
+                raise OSError("report unavailable")
+            return replace(path, target)
+
+        with mock.patch.object(Path, "replace", fail_report):
+            self.assertEqual(self.run_fake(), 1)
+        self.assertFalse(verification.exists())
+        self.assertFalse(destination.exists())
+        self.assertEqual(self.counter.read_bytes(), b"17\n")
+        self.assert_restored()
+
+    def test_promotion_refuses_changed_files_and_preserves_a_replaced_lock(self):
+        destination = self.root / "dist/test-0.0.1-android-arm64-v8a.apk"
+        destination.parent.mkdir()
+        verification = self.batch / "verification.json"
+        lock = self.root / "android/.xfl-local-build.lock"
+        write = android.write_json
+
+        def concurrent_edit(path, data):
+            write(path, data)
+            trigger = "build-inputs.json" if changed == self.counter else "verification.json"
+            if path.name == trigger:
+                other = self.base / "other"
+                other.write_bytes(b"another writer")
+                other.replace(changed)
+
+        # Windows does not permit replacing the open lock descriptor.
+        targets = [self.counter, destination, verification]
+        if os.name != "nt":
+            targets.append(lock)
+        for changed in targets:
+            with self.subTest(changed=changed):
+                android.write_local_build_number(self.root, "brand_a", 18)
+                destination.write_bytes(b"old")
+                verification.unlink(missing_ok=True)
+                with mock.patch.object(android, "write_json", concurrent_edit):
+                    self.assertEqual(self.run_fake(), 1)
+                self.assertEqual(changed.read_bytes(), b"another writer")
+                if changed != self.counter:
+                    self.assertEqual(self.counter.read_bytes(), b"18\n")
+                if changed != destination:
+                    self.assertEqual(destination.read_bytes(), b"old")
+                if changed != verification:
+                    self.assertFalse(verification.exists())
+                if changed != lock:
+                    self.assert_restored()
+
+    def test_rollback_does_not_replace_another_writers_apk(self):
+        destination = self.root / "dist/test-0.0.1-android-arm64-v8a.apk"
+        destination.parent.mkdir()
+        destination.write_bytes(b"previous")
+        verification = self.batch / "verification.json"
+        replace = Path.replace
+
+        def conflict(path, target):
+            if target == verification:
+                destination.write_bytes(b"another writer")
+                raise OSError("report unavailable")
+            return replace(path, target)
+
+        with mock.patch.object(Path, "replace", conflict):
+            self.assertEqual(self.run_fake(), 1)
+        self.assertEqual(destination.read_bytes(), b"another writer")
+        self.assertEqual(self.counter.read_bytes(), b"17\n")
+        self.assertFalse(verification.exists())
+        self.assertEqual([p.read_bytes() for p in destination.parent.glob(".rollback-*/*.apk")], [b"previous"])
+        self.assert_restored()
+
+    @unittest.skipUnless(os.name == "posix", "POSIX SIGTERM delivery")
+    def test_sigterm_immediately_after_each_replace_restores_previous_release(self):
+        destination = self.root / "dist/test-0.0.1-android-arm64-v8a.apk"
+        destination.parent.mkdir()
+        self.batch.mkdir()
+        verification = self.batch / "verification.json"
+        replace = Path.replace
+        previous_handler = signal.getsignal(signal.SIGTERM)
+
+        def interrupt_after_replace(path, target):
+            result = replace(path, target)
+            if target == interrupt_at and not delivered:
+                delivered.append(target)
+                self.assertTrue(callable(signal.getsignal(signal.SIGTERM)))
+                signal.raise_signal(signal.SIGTERM)
+            return result
+
+        for interrupt_at in (self.counter, destination, verification):
+            with self.subTest(target=interrupt_at):
+                android.write_local_build_number(self.root, "brand_a", 18)
+                destination.write_bytes(b"previous")
+                verification.write_bytes(b"old report")
+                delivered = []
+                with mock.patch.object(Path, "replace", interrupt_after_replace):
+                    self.assertEqual(self.run_fake(), 1)
+                self.assertEqual(delivered, [interrupt_at])
+                self.assertEqual(signal.getsignal(signal.SIGTERM), previous_handler)
+                self.assertEqual((self.counter.read_bytes(), destination.read_bytes(), verification.read_bytes()),
+                                 (b"18\n", b"previous", b"old report"))
+                for directory in (self.counter.parent, destination.parent, self.batch):
+                    self.assertFalse([p for p in directory.iterdir() if p.name.startswith(".")])
+                self.assert_restored()
+
+    def test_counter_changed_during_fsync_is_not_overwritten(self):
+        destination = self.root / "dist/test-0.0.1-android-arm64-v8a.apk"
+        destination.parent.mkdir()
+        destination.write_bytes(b"previous")
+        android.write_local_build_number(self.root, "brand_a", 18)
+        fsync = os.fsync
+        edits = []
+
+        def concurrent_write(descriptor):
+            fsync(descriptor)
+            if any(os.path.samestat(p.stat(), os.fstat(descriptor)) for p in self.counter.parent.glob(".counter-*")):
+                self.counter.write_bytes(b"105\n")
+                edits.append(True)
+
+        with mock.patch.object(os, "fsync", concurrent_write):
+            self.assertEqual(self.run_fake(), 1)
+        self.assertEqual(edits, [True])
+        self.assertEqual(self.counter.read_bytes(), b"105\n")
+        self.assertEqual(destination.read_bytes(), b"previous")
+        self.assertFalse((self.batch / "verification.json").exists())
+        self.assertEqual(list(self.counter.parent.iterdir()), [self.counter])
+        self.assert_restored()
 
     def test_diagnostics_survive_clean_and_keep_original_outcomes(self):
         self.assertEqual(self.run_fake(failure="flutter-apk"),1)
@@ -778,15 +1028,16 @@ class AndroidLocalTests(unittest.TestCase):
             with self.subTest(length=len(data)), self.assertRaises(android.ReleaseError):
                 android.elf_code(data, 183)
 
+    @isolate_installer_tools()
     def test_final_apk_checks_original_certificate_aot_and_fallback(self):
         apk = self.root / "test.apk"
         fresh = self.root / "build/app/intermediates/flutter/brand_aRelease/arm64-v8a/app.so"
         fresh.parent.mkdir(parents=True)
-        fresh.write_bytes(minimal_aot())
+        fresh.write_bytes(installer_aot())
         self.properties.write_text("storePassword=fake\nkeyAlias=fake\n", encoding="utf-8")
         with zipfile.ZipFile(apk, "w") as archive:
             for library in ("libapp.so", "libflutter.so", "libclash.so", "librust_api.so"):
-                archive.writestr("lib/arm64-v8a/" + library, minimal_aot())
+                archive.writestr("lib/arm64-v8a/" + library, installer_aot())
             archive.writestr("assets/flutter_assets/flavors/brand_a/assets/fallback.bin", b"fake-fallback")
             archive.writestr('assets/flutter_assets/assets/images/icon.png', b'brand_a')
             archive.writestr("classes.dex", "\0".join("com.follow.clash/" + x for x in ["service", "core", "app", "battery", "battery/optimization", "tile"]).encode()+b"\0")
@@ -798,6 +1049,10 @@ class AndroidLocalTests(unittest.TestCase):
             report = android.verify_apk(self.root, apk, inputs, self.base, {})
         self.assertTrue(report["signatureVerified"])
         self.assertTrue(report["aotCodeMatchesFlutterOutput"])
+        self.assertEqual(report["installerChannel"], "com.follow.clash/apk_installer")
+        self.assertEqual(report["installerProviderAuthority"], "com.example.test.update_provider")
+        self.assertTrue(report["installerRegistrationVerified"])
+        self.assertTrue(report["installerCachePathsVerified"])
         self.assertTrue(report["crispResourcesVerified"])
         self.assertEqual(report["crispResourceCount"], 1295)
         evidence_path = self.root / "build/android-release-contract/test.apk.json"
@@ -830,20 +1085,21 @@ class AndroidLocalTests(unittest.TestCase):
         with mock.patch.object(android, "captured", side_effect=outputs), self.assertRaises(android.ReleaseError):
             android.verify_apk(self.root, apk, inputs, self.base, {})
 
+    @isolate_installer_tools()
     def test_both_brands_vds_diagnostic_lifecycle(self):
         for flavor, package in [('brand_a', 'com.cloud.app.omofly'), ('brand_b', 'com.cloud.app.daishu')]:
             with self.subTest(flavor=flavor):
                 apk = self.root / (flavor + '.apk')
                 fresh = self.root / f'build/app/intermediates/flutter/{flavor}Release/arm64-v8a/app.so'
                 fresh.parent.mkdir(parents=True, exist_ok=True)
-                fresh.write_bytes(minimal_aot())
+                fresh.write_bytes(installer_aot())
                 fallback = self.root / f'flavors/{flavor}/assets/fallback.bin'
                 fallback.parent.mkdir(parents=True, exist_ok=True)
                 fallback.write_bytes(b'fake-fallback')
                 self.properties.write_text('storePassword=fake\nkeyAlias=fake\n', encoding="utf-8")
                 with zipfile.ZipFile(apk, 'w') as archive:
                     for lib in ('libapp.so', 'libflutter.so', 'libclash.so', 'librust_api.so'):
-                        archive.writestr('lib/arm64-v8a/' + lib, minimal_aot())
+                        archive.writestr('lib/arm64-v8a/' + lib, installer_aot())
                     archive.writestr(f'assets/flutter_assets/flavors/{flavor}/assets/fallback.bin', b'fake-fallback')
                     archive.writestr('assets/flutter_assets/assets/images/icon.png', flavor.encode())
                     archive.writestr('classes.dex', '\0'.join('com.follow.clash/' + s for s in ['service', 'core', 'app', 'battery', 'battery/optimization', 'tile']) + '\0')
@@ -910,6 +1166,9 @@ class AndroidLocalTests(unittest.TestCase):
 
     def run_stub_processes(self, fail_symbols=False):
         (self.root / "fixture-crisp-resources.txt").write_text(resource_dump("com.example.test"), encoding="utf-8")
+        (self.root / "fixture-installer.json").write_text(
+            json.dumps(installer_outputs("com.example.test")), encoding="utf-8")
+        (self.root / "fixture-dexdump.txt").write_text(DISASSEMBLY, encoding="utf-8")
         native = self.root / "tool/prepare_native_build.py"
         native.parent.mkdir(parents=True, exist_ok=True)
         native.write_text("# Fixture: no network or toolchain installation\n", encoding="utf-8")
@@ -949,6 +1208,8 @@ elif name == 'flutter' and args[:2] == ['build', 'apk']:
     apk = root / 'build/app/outputs/flutter-apk/app-brand_a-release.apk'
     apk.parent.mkdir(parents=True)
     with zipfile.ZipFile(apk, 'w') as archive:
+        for entry in json.loads((root / 'fixture-installer.json').read_text(encoding='utf-8')):
+            archive.writestr(entry, b'stub')
         for library in ['libapp.so', 'libflutter.so', 'libclash.so', 'librust_api.so']:
             archive.writestr('lib/arm64-v8a/' + library, data)
         archive.writestr('assets/flutter_assets/flavors/brand_a/assets/fallback.bin', b'fake-fallback')
@@ -956,6 +1217,11 @@ elif name == 'flutter' and args[:2] == ['build', 'apk']:
         archive.writestr('classes.dex', '\\0'.join('com.follow.clash/' + x for x in ['service', 'core', 'app', 'battery', 'battery/optimization', 'tile']).encode()+b'\\0')
 elif name == 'keytool':
     sys.stdout.buffer.write(b'original-der-certificate')
+elif name == 'dexdump':
+    print((root / 'fixture-dexdump.txt').read_text(encoding='utf-8'))
+elif name == 'aapt' and args[1] in ('xmltree', '--values'):
+    outputs = json.loads((root / 'fixture-installer.json').read_text(encoding='utf-8'))
+    print(outputs[args[-1] if args[1] == 'xmltree' else 'resources.arsc'])
 elif name == 'aapt' and args[1] == 'resources':
     print((root / 'fixture-crisp-resources.txt').read_text(encoding='utf-8'))
 elif name == 'aapt':
@@ -973,7 +1239,7 @@ elif name == 'apksigner':
         implementation.chmod(0o700)
         for name in ("flutter", "dart", "git", "bash", "keytool"):
             (binary_dir / name).symlink_to(implementation)
-        for name in ("aapt", "apksigner", "zipalign"):
+        for name in ("aapt", "apksigner", "zipalign", "dexdump"):
             (sdk_tools / name).symlink_to(implementation)
         (self.root / "tool").mkdir(exist_ok=True)
         (self.root / "tool/postbuild_sentry_symbols.py").write_text('''
@@ -990,7 +1256,7 @@ if '--preflight' not in args:
         environment = {"PATH": str(binary_dir) + os.pathsep + os.defpath, "HOME": str(self.base),
                        "ANDROID_HOME": str(self.base / "android-sdk"), "ANDROID_NDK": "fake-ndk",
                        "GRADLE_USER_HOME": str(self.gradle_home), "FAKE_RELEASE_ROOT": str(self.root),
-                       "FAKE_AOT_HEX": minimal_aot().hex()}
+                       "FAKE_AOT_HEX": installer_aot().hex()}
         if fail_symbols:
             environment["FAKE_FAIL_SYMBOLS"] = "1"
         return subprocess.run([sys.executable, str(Path(android.__file__).resolve()), *self.arguments],

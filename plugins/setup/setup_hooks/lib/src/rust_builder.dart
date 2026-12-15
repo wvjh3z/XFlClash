@@ -158,15 +158,39 @@ class RustBuilder {
     }
     builder.addValue('rustc_version', (rustVersion.stdout as String).trim());
 
-    final inputs =
-        collectFiles(
-            _helperPath,
-            excludedDirectories: const {'target', '.git', '.idea'},
-          )
-          ..addAll(harnessInputs)
-          ..add(p.join(rootDir, 'tool', 'native_toolchain.json'));
-    builder.addFiles(inputs);
-    return builder.finishWithInputs();
+    // Collect files and shallow directory watches in one pass. An empty
+    // src/bin subtree must still catch the first binary added beneath it.
+    const excluded = {'target', '.git', '.idea'};
+    // Cargo may write inside the helper under a custom CARGO_TARGET_DIR.
+    // Its private outputs are already checked separately by the build cache.
+    final targetDir = p.absolute(_targetDir);
+    final directories = <String>[];
+    final files = <String>[];
+    final pending = [Directory(_helperPath).absolute];
+    while (pending.isNotEmpty) {
+      final dir = pending.removeLast();
+      directories.add('${dir.path}${p.separator}');
+      for (final entry in dir.listSync(followLinks: false)) {
+        if (entry is Directory) {
+          if (excluded.contains(p.basename(entry.path)) ||
+              p.equals(entry.path, targetDir)) {
+            continue;
+          }
+          pending.add(entry);
+        } else if (entry is File) {
+          files.add(entry.path);
+        }
+      }
+    }
+    builder.addFiles([
+      ...files,
+      ...harnessInputs,
+      p.join(rootDir, 'tool', 'native_toolchain.json'),
+    ]);
+    return Fingerprint(
+      builder.finish(),
+      inputs: [...builder.inputs, ...directories],
+    );
   }
 
   Map<String, String> _rustEnvironment() {

@@ -26,9 +26,10 @@ void main() {
       await root.delete(recursive: true);
     });
     final lock = Directory(await appPath.lockFilePath);
-    await lock.create(recursive: true);
     final data = File(await appPath.databasePath);
+    expect(lock.path, startsWith('${root.path}/'));
     expect(data.path, startsWith('${root.path}/'));
+    await lock.create(recursive: true);
     await data.writeAsString('protected');
     await expectLater(
       xbDataDirectoryLock.acquire(),
@@ -49,5 +50,5 @@ void main() {
     expect(await data.exists(), isFalse);
     expect(await lock.parent.exists(), isTrue);
     expect(await File(lock.path).exists(), isTrue);
-  });
+  }, skip: const String.fromEnvironment('XB_NATIVE_ID') != '');
 }

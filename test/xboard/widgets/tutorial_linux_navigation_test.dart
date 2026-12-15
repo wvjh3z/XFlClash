@@ -1,6 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:fl_clash/xboard/models/tutorial_package.dart';
+import 'package:fl_clash/xboard/widgets/tutorial_download_dialog.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' show AppUpdateModel;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_html/flutter_html.dart';
 // Existing url_launcher platform boundary; test-only, no new production dependency.
@@ -68,6 +72,75 @@ void main() {
       formA: true,
     ),
   );
+
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  test('inline images are bounded before decoding and must use raster base64 data', () {
+    expect(decodeTutorialImageData('data:image/png;base64,$png'), base64Decode(png));
+    expect(decodeTutorialImageData('data:image/svg+xml;base64,$png'), isNull);
+    expect(decodeTutorialImageData('data:image/png,$png'), isNull);
+    final oversized = '${png.substring(0, 16)}${'AAAA' * (4 * 1024 * 1024 ~/ 3 + 1)}';
+    expect(decodeTutorialImageData('data:image/png;base64,$oversized'), isNull);
+  });
+
+  testWidgets('Linux renders inline PNG bytes and rejects invalid or unsupported data images', (tester) async {
+    bind('brand_a');
+    await reader(tester, '''
+      <img src="data:image/png;base64,$png">
+      <img src="data:image/png;base64,%%%">
+      <img src="data:image/png;base64,AAAA">
+      <img src="data:image/svg+xml;base64,$png">
+      <img src="data:image/jpeg;base64,$png">
+      <img src="data:text/html;base64,$png">
+    ''', (_) async {});
+    final image = tester.widget<Image>(find.byType(Image)).image as ResizeImage;
+    expect(image.policy, ResizeImagePolicy.fit);
+    expect((image.width, image.height), (2048, 2048));
+    expect((image.imageProvider as MemoryImage).bytes, base64Decode(png));
+    expect(find.text('图片加载失败 · 重试'), findsNothing);
+    expect(launcher.urls, isEmpty);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  testWidgets('replacing the reader retires its root download dialog before the manifest arrives', (tester) async {
+    bind('brand_a');
+    final pending = Completer<AppUpdateModel?>();
+    var calls = 0;
+    final document = ValueNotifier('original');
+    addTearDown(document.dispose);
+    await tester.pumpWidget(ProviderScope(overrides: [
+      tutorialManifestProvider.overrideWithValue((_) {
+        calls++;
+        return pending.future;
+      }),
+    ], child: MaterialApp(home: Scaffold(
+      body: ValueListenableBuilder<String>(
+        valueListenable: document,
+        builder: (_, body, _) => TutorialWebView(
+          html: buildTutorialHtml(body, resourceBase: base, isDark: false),
+          resourceBase: base,
+          articleUrl: base.replace(fragment: '/docs/21'),
+          onOpenTutorial: (_) async {},
+        ),
+      ),
+    ))));
+    final reader = tester.widget<TutorialHtmlFallback>(find.byType(TutorialHtmlFallback));
+    final opening = reader.onOpenLink('${TutorialPackage.linkPrefix}${TutorialPackage.android64.slot}');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(calls, 1);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    document.value = 'replacement';
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(TutorialDownloadDialog), findsNothing);
+    pending.complete(null);
+    await tester.pump();
+    expect(await opening, isFalse);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(launcher.urls, isEmpty);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
   for (final brand in ['brand_a', 'brand_b']) {
     testWidgets('$brand Linux jump buttons and links use the reader dispatcher', (
       tester,

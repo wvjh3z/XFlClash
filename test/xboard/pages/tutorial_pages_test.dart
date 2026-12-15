@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/models/xb_domain_error.dart';
@@ -14,6 +15,7 @@ import 'package:fl_clash/xboard/pages/tutorial_list_page.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/tutorial_provider.dart';
 import 'package:fl_clash/xboard/providers/catalog_read_cache.dart';
+import 'package:fl_clash/xboard/providers/display_snapshot.dart';
 import 'package:fl_clash/xboard/providers/network_recovery_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
@@ -25,6 +27,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
 import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../_fixtures/fake_xboard_sdk.dart';
 
@@ -208,6 +211,58 @@ XbTutorialDetail _detail(String body, {int id = 21}) => XbTutorialDetail(
 );
 
 void main() {
+  test('a wrong article is never cached; cold reads discard mismatched snapshots', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final service = _Service();
+    var calls = 0;
+    when(() => service.getTutorialDetail(7)).thenAnswer((_) async {
+      calls++;
+      return XbSuccess(_detail('body $calls', id: calls == 1 ? 8 : 7));
+    });
+    final provider = tutorialDetailProvider(7);
+    ProviderContainer open() {
+      final c = ProviderContainer(overrides: [
+        authStateProvider.overrideWith(() => _Auth(AuthState.authenticated)),
+        xboardServiceProvider.overrideWithValue(service),
+        displaySnapshotKeyProvider.overrideWithValue('fixture'),
+      ]);
+      addTearDown(c.dispose);
+      return c;
+    }
+
+    Future<XbTutorialDetail> read(ProviderContainer c) async {
+      final sub = c.listen(provider, (_, _) {});
+      try {
+        return await c.read(provider.future);
+      } finally {
+        sub.close();
+        await c.pump();
+      }
+    }
+
+    final first = open();
+    await expectLater(read(first), throwsA(isA<XbDomainError>()));
+    expect(prefs.getKeys(), isEmpty);
+    expect((await read(first)).body, 'body 2');
+    expect((await read(open())).body, 'body 2');
+    expect(calls, 2);
+
+    final key = prefs.getKeys().single;
+    for (final age in [Duration.zero, const Duration(hours: 25)]) {
+      final stored = jsonDecode(prefs.getString(key)!) as List;
+      stored[0] = DateTime.now().subtract(age).millisecondsSinceEpoch;
+      stored[1] = articleSnapshots.encode(_detail('wrong article', id: 8));
+      await prefs.setString(key, jsonEncode(stored));
+      final before = calls;
+      final article = await read(open());
+      expect(article.id, 7);
+      expect(calls, before + 1);
+      expect((await read(open())).body, article.body);
+      expect(calls, before + 1);
+    }
+  });
+
   test('directory and articles reuse successful reads until 24 hours; refresh bypasses cache', () async {
     var now = Duration.zero, lists = 0, articles = 0;
     final service = _Service();

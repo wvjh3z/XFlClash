@@ -6,6 +6,8 @@ import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/subscription_expiry.dart';
+import 'package:fl_clash/xboard/providers/subscription_sync_status.dart';
+import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_home_quota.dart';
 import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbBrandTheme;
 
@@ -180,6 +182,47 @@ void main() {
       expect(find.text('暂无套餐'), findsOneWidget);
       expect(find.text('长期有效'), findsNothing);
       expect(find.text('重置'), findsNothing);
+    });
+  }
+
+  for (final denial in [
+    XbSyncOutcome.subscriptionExpired,
+    XbSyncOutcome.noSubscription,
+    XbSyncOutcome.authExpired,
+  ]) {
+    testWidgets('$denial 撤销重置并拦截旧回调，保留续费和正常用尽入口', (t) async {
+      var renewals = 0;
+      final now = DateTime.now();
+      await _pump(
+        t,
+        profile: _plan.copyWith(expiredAt: now.add(const Duration(days: 2))),
+        clock: () => now,
+        onTapRenew: () => renewals++,
+      );
+      final c = ProviderScope.containerOf(
+        t.element(find.byType(XbHomeQuota)),
+        listen: false,
+      );
+      void publish(XbSyncOutcome outcome) => c
+          .read(subscriptionSyncStatusProvider.notifier)
+          .publish(outcome, c.read(authStateProvider.notifier).sessionRevision);
+      expect(find.text('重置'), findsOneWidget);
+      final reset = t.widget<InkWell>(_volume).onTap!;
+      publish(denial);
+      reset(); // Before the next frame, the old chip still receives taps.
+      await t.pump();
+      expect(find.text('重置'), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      await t.pump(const Duration(seconds: 3));
+      await t.pumpAndSettle();
+      await t.tap(find.text('续费'));
+      expect(renewals, 1);
+      publish(XbSyncOutcome.failed);
+      await t.pump();
+      expect(find.text('重置'), findsNothing);
+      publish(XbSyncOutcome.trafficExhausted);
+      await t.pump();
+      expect(find.text('重置'), findsOneWidget);
     });
   }
 

@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 enum UpdatePackage { apk, windowsSetup, appImageX64, appImageArm64 }
 
+const _squashFsSuperblockSize = 96;
+
 /// Reject wrong containers before handoff. This is not a signature check.
 /// Read bounded regions only; never extract or run downloaded content.
 Future<bool> matchesUpdatePackage(File file, UpdatePackage target) async {
@@ -57,15 +59,41 @@ Future<bool> matchesUpdatePackage(File file, UpdatePackage target) async {
         }
         final offset = header.getUint64(40, Endian.little);
         final count = header.getUint16(60, Endian.little);
-        if (count == 0 || offset < 64 || offset > size - count * 64 - 96) {
+        if (count == 0 ||
+            offset < 64 ||
+            offset > size - count * 64 - _squashFsSuperblockSize) {
           return false;
         }
-        await input.setPosition(offset + count * 64);
-        return String.fromCharCodes(await input.read(4)) == 'hsqs';
+        final payload = offset + count * 64;
+        await input.setPosition(payload);
+        final block = await input.read(_squashFsSuperblockSize);
+        return _hasSquashFsBounds(ByteData.sublistView(block), size - payload);
     }
   } finally {
     await input.close();
   }
+}
+
+bool _hasSquashFsBounds(ByteData block, int available) {
+  if (block.lengthInBytes != _squashFsSuperblockSize ||
+      block.getUint32(0, Endian.little) != 0x73717368 || // hsqs
+      block.getUint16(28, Endian.little) != 4 ||
+      block.getUint16(30, Endian.little) != 0) {
+    return false;
+  }
+  // SquashFS 4.0 offsets and bytes_used are relative to the superblock.
+  // Alignment padding after bytes_used is optional. Compare by subtraction
+  // so a corrupt 64-bit length cannot wrap when added to the ELF size.
+  final used = block.getUint64(40, Endian.little);
+  if (used <= _squashFsSuperblockSize || used > available) return false;
+  final inodeTable = block.getUint64(64, Endian.little);
+  final directoryTable = block.getUint64(72, Endian.little);
+  final idTable = block.getUint64(48, Endian.little);
+  // The mandatory ID table index contains at least one 64-bit pointer.
+  return inodeTable >= _squashFsSuperblockSize &&
+      inodeTable < directoryTable &&
+      directoryTable < idTable &&
+      idTable <= used - 8;
 }
 
 // APKs use a single-disk ZIP central directory. The signing block may precede

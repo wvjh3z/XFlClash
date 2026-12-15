@@ -45,6 +45,50 @@ final SnapshotCodec<XbTutorialDetail> articleSnapshots = (
 );
 
 const _prefix = 'xb_display_v1_';
+// Shop and tutorial providers share the same disk quota. Serialize only the
+// preference mutations; network reads and encoding remain independent.
+Future<void>? _writeTail;
+String? _pendingRemoval;
+
+Future<bool> _removeSnapshot(SharedPreferences prefs, String key) async {
+  // remove() edits the in-memory map before the platform acknowledges it.
+  // Retry that exact deletion on failure; a concurrent credentials reload
+  // may supersede our own reload, so it cannot prove the slot was freed.
+  _pendingRemoval = key;
+  if (!await prefs.remove(key)) return false;
+  _pendingRemoval = null;
+  return true;
+}
+
+Future<void> _commitSnapshot(
+  Ref ref, SharedPreferences prefs, String key, String? encoded,
+) {
+  final write = (_writeTail ?? Future<void>.value()).then((_) async {
+    if (!ref.mounted) return;
+    try {
+      if (_pendingRemoval case final pending?) {
+        if (!await _removeSnapshot(prefs, pending) || !ref.mounted) return;
+      }
+      if (encoded == null) {
+        await _removeSnapshot(prefs, key);
+        return;
+      }
+      final others = prefs.getKeys().where((k) => k != key && k.startsWith(_prefix)).toList();
+      // Also repair an overfull cache left by earlier versions.
+      for (final victim in others.take(others.length > 31 ? others.length - 31 : 0)) {
+        if (!await _removeSnapshot(prefs, victim) || !ref.mounted) return;
+      }
+      await prefs.setString(key, encoded);
+    } catch (_) {
+      // A failed optional write must not poison later commits.
+    }
+  });
+  _writeTail = write;
+  return write.whenComplete(() {
+    if (identical(_writeTail, write)) _writeTail = null;
+  });
+}
+
 final displaySnapshotKeyProvider = Provider<String?>((ref) {
   final auth = ref.watch(authStateProvider);
   final owner = switch (auth) {
@@ -96,20 +140,14 @@ Future<T> readDisplaySnapshot<T extends Object>(Ref ref, CatalogReadCache cache,
     value = await fetch();
   } catch (error) {
     if (ref.mounted && prefs != null && !xbIsRecoverableReadError(error)) {
-      try { await prefs.remove(key); } catch (_) {}
+      await _commitSnapshot(ref, prefs, key, null);
     }
     rethrow;
   }
   if (ref.mounted && prefs != null) {
     try {
       final encoded = jsonEncode([DateTime.now().millisecondsSinceEpoch, codec.encode(value)]);
-      if (utf8.encode(encoded).length <= 512 * 1024) {
-        final keys = prefs.getKeys().where((k) => k.startsWith(_prefix)).toList();
-        if (!keys.contains(key) && keys.length >= 32) await prefs.remove(keys.first);
-        if (ref.mounted) await prefs.setString(key, encoded);
-      } else {
-        await prefs.remove(key);
-      }
+      await _commitSnapshot(ref, prefs, key, utf8.encode(encoded).length <= 512 * 1024 ? encoded : null);
     } catch (_) { /* Storage is optional; return the successful network read. */ }
   }
   return cache.remember(ref, memoryKey, value);

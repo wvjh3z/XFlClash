@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read final Linux packages without installing/executing them; bind ELF bytes to bundle."""
+"""Read final Linux packages without installing/executing them; bind native and fallback bytes to bundle."""
 from __future__ import annotations
 import argparse
 import configparser
@@ -15,6 +15,12 @@ import tarfile
 import tempfile
 
 
+HELPER = 'FlClashHelperService'
+RUNNERS = {'FlClash', 'FlClashCore', HELPER}
+MANIFEST = 'manifest.json'
+ASSETS = 'data/flutter_assets/'
+
+
 class PackageError(RuntimeError):
     pass
 
@@ -24,10 +30,10 @@ def safe_name(raw):
     p = PurePosixPath(name)
     if p.is_absolute() or '..' in p.parts or '\\' in name or '\x00' in name:
         raise PackageError('unsafe_package_path')
-    return name
+    return p.as_posix()
 
 
-def cpio_members(stream):
+def cpio_members(stream, *, manifest=None, fallback=None):
     """Read newc records; never materialize archive links or execute scriptlets."""
     def exact(size):
         if not 0 <= size <= 512 * 1024 * 1024:
@@ -56,6 +62,11 @@ def cpio_members(stream):
         exact(-size % 4)
         if name == 'TRAILER!!!':
             return
+        # A newc hard link can carry the full contents on the last record.
+        if name == manifest and values[4] != 1:
+            raise PackageError('invalid_packaged_manifest')
+        if name == fallback and values[4] != 1:
+            raise PackageError('invalid_packaged_fallback')
         yield name, values[1], data
 
 
@@ -70,6 +81,7 @@ def run(command, **kwargs):
 
 
 def expected_modules(bundle):
+    """Include the validated manifest in the byte inventory, not the ELF count."""
     result = {}
     for path in sorted(bundle.rglob('*')):
         if not path.is_file() or path.is_symlink():
@@ -78,16 +90,101 @@ def expected_modules(bundle):
             if stream.read(4) != b'\x7fELF':
                 continue
         result[path.relative_to(bundle).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
-    if not {'FlClash', 'FlClashCore', 'FlClashHelperService'} <= result.keys():
+    if not RUNNERS <= result.keys():
         raise PackageError('missing_bundle_runners')
+    manifest = bundle / MANIFEST
+    if manifest.is_symlink() or not manifest.is_file() or manifest.stat().st_nlink != 1:
+        raise PackageError('invalid_bundle_manifest')
+    data = manifest.read_bytes()
+    try:
+        # The setup hook writes one field. Keep pairs so duplicate keys cannot
+        # hide a second digest; decode UTF-8 just like the desktop reader.
+        fields = json.loads(data.decode('utf-8'), object_pairs_hook=tuple)
+    except (ValueError, RecursionError) as error:
+        raise PackageError('invalid_bundle_manifest') from error
+    if fields != (('coreSha256', result['FlClashCore']),):
+        raise PackageError('invalid_bundle_manifest')
+    result[MANIFEST] = hashlib.sha256(data).hexdigest()
     return result
 
 
-def verify_members(members, prefix, expected, launcher=None):
-    seen = set()
-    launcher_seen = False
+def rpm_helper_modes(package, prefix):
+    # RPM installs the owner named in its header, not the numeric uid in
+    # rpm2cpio's newc stream. Bind those header records to the payload modes.
+    paths = {prefix.rstrip('/'), prefix + HELPER}
+    query = r'[%{FILENAMES}\t%{FILEMODES}\t%{FILEUSERNAME}\n]'
+    output = run(['rpm', '-qp', '--qf', query, package], stdout=subprocess.PIPE).stdout
+    modes = {}
+    for row in output.rstrip(b'\n').split(b'\n'):
+        fields = row.split(b'\t')
+        if len(fields) != 3 or not fields[0].startswith(b'/') or not fields[1].isdigit():
+            raise PackageError('invalid_rpm_helper_metadata')
+        name = safe_name(fields[0][1:].decode('utf-8'))
+        if name not in paths:
+            continue
+        if name in modes:
+            raise PackageError('invalid_rpm_helper_metadata')
+        if fields[2] != b'root':
+            raise PackageError('invalid_helper_owner')
+        modes[name] = int(fields[1])
+    if modes.keys() != paths:
+        raise PackageError('invalid_rpm_helper_metadata')
+    return modes
+
+
+def bundle_fallback(bundle, context):
+    flavors = bundle / ASSETS / 'flavors'
+    paths = list(flavors.rglob('fallback.bin'))
+    # Native-only probes use partial contexts and may have no Flutter assets.
+    # A release context always requires the explicitly selected brand.
+    if not paths and 'schema_version' not in context:
+        return None
+    if len(paths) != 1:
+        raise PackageError('invalid_bundle_fallback')
+    path = paths[0]
+    flavor = context.get('flavor')
+    if 'schema_version' not in context and 'flavor' not in context:
+        flavor = path.relative_to(flavors).parts[0]
+    relative = f'{ASSETS}flavors/{flavor}/assets/fallback.bin'
+    if (flavor not in ('brand_a', 'brand_b') or path != bundle / relative
+            or not path.is_file() or path.is_symlink()
+            or not path.resolve().is_relative_to(bundle.resolve()) or not path.stat().st_size):
+        raise PackageError('invalid_bundle_fallback')
+    return relative, path.read_bytes()
+
+
+def checked_fallback_members(members, prefix, fallback):
+    relative, expected = fallback
+    found = False
     for name, mode, data in members:
         name = safe_name(name)
+        if PurePosixPath(name).name == 'fallback.bin':
+            if (found or name != prefix + relative or not stat.S_ISREG(mode)
+                    or mode & 0o444 != 0o444 or mode & 0o002 or data != expected):
+                raise PackageError('invalid_packaged_fallback')
+            found = True
+        yield name, mode, data
+    if not found:
+        raise PackageError('invalid_packaged_fallback')
+
+
+def verify_members(members, prefix, expected, launcher=None, *, rpm_modes=None, fallback=None):
+    if fallback is not None:
+        members = checked_fallback_members(members, prefix, fallback)
+    seen = set()
+    launcher_seen = False
+    directory_seen = False
+    manifest_digest = None
+    for name, mode, data in members:
+        name = safe_name(name)
+        if rpm_modes is not None and name in rpm_modes and mode != rpm_modes[name]:
+            raise PackageError('invalid_rpm_helper_metadata')
+        # Linux ensure_root_owned checks the executable and its immediate parent.
+        if name == prefix.rstrip('/'):
+            if directory_seen or not stat.S_ISDIR(mode) or mode & 0o022 or mode & 0o111 != 0o111:
+                raise PackageError('unsafe_helper_directory')
+            directory_seen = True
+            continue
         if launcher is not None and name == launcher[0]:
             if launcher_seen or not stat.S_ISLNK(mode) or data.decode('utf-8') != launcher[1]:
                 raise PackageError('invalid_packaged_launcher')
@@ -95,6 +192,12 @@ def verify_members(members, prefix, expected, launcher=None):
         if not name.startswith(prefix):
             continue
         relative = name[len(prefix):]
+        if relative == MANIFEST:
+            if (manifest_digest is not None or not stat.S_ISREG(mode)
+                    or mode & 0o444 != 0o444 or mode & 0o002):
+                raise PackageError('invalid_packaged_manifest')
+            manifest_digest = hashlib.sha256(data).hexdigest()
+            continue
         if relative not in expected:
             if stat.S_ISREG(mode) and data.startswith(b'\x7fELF'):
                 raise PackageError('unexpected_packaged_native_module')
@@ -104,12 +207,18 @@ def verify_members(members, prefix, expected, launcher=None):
         seen.add(relative)
         if hashlib.sha256(data).hexdigest() != expected[relative]:
             raise PackageError('packaged_native_bytes_changed:' + relative)
-        if '/' not in relative and not mode & 0o111:
+        executable = mode & 0o111
+        forbidden_write = 0o022 if relative == HELPER else 0o002
+        if (relative in RUNNERS and (executable != 0o111 or mode & forbidden_write)) or ('/' not in relative and not executable):
             raise PackageError('packaged_runner_not_executable')
+    if HELPER in expected and not directory_seen:
+        raise PackageError('unsafe_helper_directory')
     if launcher is not None and not launcher_seen:
         raise PackageError('missing_packaged_launcher')
-    if seen != expected.keys():
+    if seen != expected.keys() - {MANIFEST}:
         raise PackageError('missing_packaged_native_module')
+    if manifest_digest is None or manifest_digest != expected.get(MANIFEST):
+        raise PackageError('invalid_packaged_manifest')
 
 
 def appimage_payload_offset(package, architecture):
@@ -174,24 +283,60 @@ def verify_appimage_desktop(data, app_name):
             raise PackageError('invalid_appimage_desktop')
 
 
-def verify_appimage(package, expected, architecture, app_name):
+def verify_appimage_fallback(package, offset, fallback):
+    relative, expected = fallback
+    reader = ['unsquashfs', '-offset', str(offset), '-no-wildcards']
+    # Listing just the selected file would hide a second brand. A symlink's
+    # displayed name includes its target; never treat it as a regular asset.
+    listing = run([*reader, '-lln', package], stdout=subprocess.PIPE).stdout
+    found = False
+    for line in listing.splitlines():
+        mode, _, rest = line.partition(b' ')
+        name = rest.partition(b' squashfs-root/')[2]
+        if mode.startswith(b'l'):
+            name = name.partition(b' -> ')[0]
+        if name.rsplit(b'/', 1)[-1] != b'fallback.bin':
+            continue
+        if (found or name != relative.encode() or not mode.startswith(b'-')
+                or mode[1::3] != b'rrr' or mode[8:9] == b'w'):
+            raise PackageError('invalid_packaged_fallback')
+        found = True
+    if not found or run([*reader, '-cat', package, relative], stdout=subprocess.PIPE).stdout != expected:
+        raise PackageError('invalid_packaged_fallback')
+
+
+def verify_appimage(package, expected, architecture, app_name, *, fallback=None):
     offset = appimage_payload_offset(package, architecture)
-    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', app_name) or 'FlClash' not in expected:
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', app_name) or not RUNNERS <= expected.keys():
         raise PackageError('invalid_appimage_launcher')
+    if MANIFEST not in expected:
+        raise PackageError('invalid_bundle_manifest')
     desktop = app_name + '.desktop'
     reader = ['unsquashfs', '-offset', str(offset), '-no-wildcards']
     # -cat alone cannot establish file type or execute permission. Numeric
     # listings avoid user/group names and do not materialize any archive links.
-    required = {'AppRun', 'FlClash', desktop}
+    executables = RUNNERS | {'AppRun'}
+    required = executables | {desktop, MANIFEST}
+    seen = set()
     listing = run([*reader, '-lln', package, *sorted(required)], stdout=subprocess.PIPE).stdout
     for line in listing.splitlines():
         mode, _, rest = line.partition(b' ')
         name = rest.partition(b' squashfs-root/')[2].decode('utf-8')
         if name in required:
-            if not mode.startswith(b'-') or (name != desktop and mode[3::3] != b'xxx'):
+            if name in seen or not mode.startswith(b'-'):
+                if name == MANIFEST:
+                    raise PackageError('invalid_packaged_manifest')
                 raise PackageError('invalid_appimage_launcher')
-            required.remove(name)
-    if required:
+            if name == MANIFEST and (mode[1::3] != b'rrr' or mode[8:9] == b'w'):
+                raise PackageError('invalid_packaged_manifest')
+            if name in executables and (mode[3::3] != b'xxx' or mode[8:9] == b'w'):
+                if name in ('FlClashCore', 'FlClashHelperService'):
+                    raise PackageError('packaged_runner_not_executable')
+                raise PackageError('invalid_appimage_launcher')
+            seen.add(name)
+    if MANIFEST not in seen:
+        raise PackageError('invalid_packaged_manifest')
+    if seen != required:
         raise PackageError('invalid_appimage_launcher')
 
     def read(name):
@@ -203,8 +348,63 @@ def verify_appimage(package, expected, architecture, app_name):
     for name, digest in expected.items():
         data = read(name)
         if hashlib.sha256(data).hexdigest() != digest:
+            if name == MANIFEST:
+                raise PackageError('invalid_packaged_manifest')
             raise PackageError('packaged_native_bytes_changed:' + name)
+    if fallback is not None:
+        verify_appimage_fallback(package, offset, fallback)
     return offset
+
+
+def verify_archive_architecture(package, kind, arch):
+    if kind == 'rpm':
+        machine = run(['rpm','-qp','--qf','%{ARCH}',package], stdout=subprocess.PIPE).stdout.strip()
+        if machine != {'amd64': b'x86_64', 'arm64': b'aarch64'}[arch]:
+            raise PackageError('rpm_architecture_mismatch')
+    else:
+        machine = run(['dpkg-deb','-f',package,'Architecture'], stdout=subprocess.PIPE).stdout.strip()
+        if machine != arch.encode('ascii'):
+            raise PackageError('deb_architecture_mismatch')
+
+
+def archive_members(package, kind, prefix, fallback, *, native):
+    with tempfile.TemporaryFile() as payload:
+        if kind == 'rpm':
+            run(['rpm2cpio', package], stdout=payload)
+            payload.seek(0)
+            yield from cpio_members(payload, manifest=prefix + MANIFEST if native else None,
+                                    fallback=prefix + fallback[0] if fallback else None)
+            return
+        run(['dpkg-deb','--fsys-tarfile',package], stdout=payload)
+        payload.seek(0)
+        with tarfile.open(fileobj=payload, mode='r|') as archive:
+            for member in archive:
+                if native and member.uid != 0 and safe_name(member.name) in (prefix.rstrip('/'), prefix + HELPER):
+                    raise PackageError('invalid_helper_owner')
+                if member.isfile():
+                    if member.size > 512 * 1024 * 1024:
+                        raise PackageError('unsafe_tar_size')
+                    yield member.name, stat.S_IFREG | stat.S_IMODE(member.mode), archive.extractfile(member).read()
+                elif member.isdir():
+                    yield member.name, stat.S_IFDIR | stat.S_IMODE(member.mode), b''
+                else:
+                    yield member.name, 0, b''
+
+
+def verify_package_fallback(package, context, expected):
+    """Independent asset audit: compare to the selected source, without requiring native inputs."""
+    fallback = (f"{ASSETS}flavors/{context['flavor']}/assets/fallback.bin", expected)
+    if package.suffix == '.AppImage':
+        verify_appimage_fallback(package, appimage_payload_offset(package, context['arch']), fallback)
+        return
+    if package.suffix not in ('.deb', '.rpm'):
+        raise PackageError('invalid_packaged_fallback')
+    kind = package.suffix[1:]
+    verify_archive_architecture(package, kind, context['arch'])
+    prefix = 'usr/share/' + context['package_app_name'] + '/'
+    members = archive_members(package, kind, prefix, fallback, native=False)
+    for _ in checked_fallback_members(members, prefix, fallback):
+        pass
 
 
 def verify(context, dist=Path('dist'), build=Path('build'), *, report_path=None):
@@ -223,7 +423,11 @@ def verify(context, dist=Path('dist'), build=Path('build'), *, report_path=None)
             'missing_bundle_runners', 'invalid_packaged_launcher', 'unexpected_packaged_native_module',
             'duplicate_or_linked_native_module', 'packaged_native_bytes_changed',
             'packaged_runner_not_executable', 'missing_packaged_launcher', 'missing_packaged_native_module',
+            'unsafe_helper_directory', 'invalid_helper_owner', 'invalid_rpm_helper_metadata',
             'ambiguous_linux_package', 'rpm_version_mismatch', 'deb_version_mismatch', 'unsafe_tar_size',
+            'invalid_bundle_manifest', 'invalid_packaged_manifest',
+            'invalid_bundle_fallback', 'invalid_packaged_fallback',
+            'rpm_architecture_mismatch', 'deb_architecture_mismatch',
             'invalid_appimage_container', 'appimage_architecture_mismatch',
             'invalid_appimage_boundary', 'invalid_appimage_squashfs',
             'invalid_appimage_launcher', 'invalid_appimage_desktop',
@@ -252,6 +456,7 @@ def _verify(context, dist, build, audit):
     arch = 'x64' if context['arch'] == 'amd64' else 'arm64'
     bundle = build/'linux'/arch/'release/bundle'
     expected = expected_modules(bundle)
+    fallback = bundle_fallback(bundle, context)
     product = context['product_version'].split('+')[0].replace('-', '~', 1)
     number = str(context['build_number'])
     records = audit['packages']
@@ -264,37 +469,25 @@ def _verify(context, dist, build, audit):
         package = files[0]
         audit['stage'] = 'metadata'
         if kind in ('deb', 'rpm'):
-            with tempfile.TemporaryFile() as payload:
-                if kind == 'rpm':
-                    meta = run(['rpm','-qp','--qf','%{EPOCH}:%{VERSION}-%{RELEASE}',package], stdout=subprocess.PIPE).stdout.decode()
-                    if not re.fullmatch(re.escape('1:' + product + '-' + number) + r'(?:\.[A-Za-z0-9._]+)?', meta):
-                        raise PackageError('rpm_version_mismatch')
-                    audit['stage'] = 'payload'
-                    run(['rpm2cpio', package], stdout=payload)
-                    payload.seek(0)
-                    verify_members(cpio_members(payload), 'usr/share/'+context['package_app_name']+'/', expected,
-                        ('usr/bin/'+context['package_app_name'], '/usr/share/'+context['package_app_name']+'/FlClash'))
-                else:
-                    meta = run(['dpkg-deb','-f',package,'Version'], stdout=subprocess.PIPE).stdout.decode().strip()
-                    if meta != '1:' + product + '+' + number:
-                        raise PackageError('deb_version_mismatch')
-                    audit['stage'] = 'payload'
-                    run(['dpkg-deb','--fsys-tarfile',package], stdout=payload)
-                    payload.seek(0)
-                    with tarfile.open(fileobj=payload, mode='r|') as archive:
-                        def members():
-                            for member in archive:
-                                if member.isfile():
-                                    if member.size > 512 * 1024 * 1024:
-                                        raise PackageError('unsafe_tar_size')
-                                    yield member.name, stat.S_IFREG | member.mode, archive.extractfile(member).read()
-                                elif member.issym() or member.islnk():
-                                    yield member.name, stat.S_IFLNK | member.mode, b''
-                        verify_members(members(), 'usr/share/'+context['package_app_name']+'/', expected)
+            prefix = 'usr/share/' + context['package_app_name'] + '/'
+            if kind == 'rpm':
+                meta = run(['rpm','-qp','--qf','%{EPOCH}:%{VERSION}-%{RELEASE}',package], stdout=subprocess.PIPE).stdout.decode()
+                if not re.fullmatch(re.escape('1:' + product + '-' + number) + r'(?:\.[A-Za-z0-9._]+)?', meta):
+                    raise PackageError('rpm_version_mismatch')
+            else:
+                meta = run(['dpkg-deb','-f',package,'Version'], stdout=subprocess.PIPE).stdout.decode().strip()
+                if meta != '1:' + product + '+' + number:
+                    raise PackageError('deb_version_mismatch')
+            verify_archive_architecture(package, kind, context['arch'])
+            rpm_modes = rpm_helper_modes(package, prefix) if kind == 'rpm' else None
+            launcher = ('usr/bin/'+context['package_app_name'], '/'+prefix+'FlClash') if kind == 'rpm' else None
+            audit['stage'] = 'payload'
+            members = archive_members(package, kind, prefix, fallback, native=True)
+            verify_members(members, prefix, expected, launcher, rpm_modes=rpm_modes, fallback=fallback)
         else:
             audit['stage'] = 'appimage_readback'
-            verify_appimage(package, expected, context['arch'], context['package_app_name'])
-        records.append({'format':kind, 'modules':len(expected)})
+            verify_appimage(package, expected, context['arch'], context['package_app_name'], fallback=fallback)
+        records.append({'format':kind, 'modules':len(expected.keys() - {MANIFEST})})
     return records
 
 

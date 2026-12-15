@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart'
-    show Group, Proxy, PatchClashConfig, ProxiesTabState;
+    show Delay, Group, Proxy, PatchClashConfig, ProxiesTabState;
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
@@ -16,19 +16,61 @@ import 'package:fl_clash/xboard/providers/xboard_connectivity_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
+import 'package:fl_clash/xboard/shell/adapters/xb_nodes_adapter.dart';
 import 'package:fl_clash/xboard/shell/sheets/login_sheet.dart';
+import 'package:fl_clash/xboard/shell/tabs/home/xb_connect_orb.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_line_card.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/nodes_tab.dart';
+import 'package:fl_clash/xboard/shell/tabs/nodes/xb_node_group.dart';
 import 'package:fl_clash/xboard/shell/xboard_app_shell.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
 import 'package:material_ui/material_ui.dart';
 import 'package:mocktail/mocktail.dart';
+import '../../_fixtures/fake_token_storage.dart';
 import '_net_detection_stub.dart';
 
 class _Service extends Mock implements XboardService {}
 
 class _Sync extends Mock implements XboardSubscriptionService {}
+
+class _NodeActions extends ProxiesAction {
+  final selections = <String>[];
+  final tests = <String>[];
+
+  @override
+  void build() {}
+
+  @override
+  void changeProxyDebounce(String groupName, String proxyName) {
+    selections.add(proxyName);
+  }
+
+  @override
+  Future<Delay?> proxyDelayTest(Proxy proxy, [String? testUrl]) async {
+    tests.add(proxy.name);
+    return Delay(name: proxy.name, url: testUrl ?? '', value: 80);
+  }
+}
+
+class _Setup extends SetupAction {
+  bool applied = true;
+  final starts = <bool>[];
+  _Setup(this.reusedProfiles);
+
+  @override
+  final Stream<int> reusedProfiles;
+
+  @override
+  Future<bool> setRunning(bool running, {bool initialize = false}) async {
+    starts.add(running);
+    return true;
+  }
+
+  @override
+  Future<bool> profileApplied(int profileId) async => applied;
+}
 
 const group = Group(
   type: GroupType.Selector,
@@ -56,12 +98,41 @@ void main() {
         'fold',
         'retry',
         'restore',
+        'cold-previous',
+        'cold-current',
+        'cold-manual',
+        'cold-nodes-previous',
+        'cold-nodes-current',
+        'cold-nodes-manual',
+        'cold-nodes-switch',
+        'cold-nodes-error',
+        'cold-nodes-pending-selection',
+        'cold-unapplied',
+        'cold-covered',
+        'cold-covered-root',
+        'cold-hidden',
+        'cold-read-error',
+        'cold-pending-selection',
+        'cold-pending-session',
+        'cold-sdk-stale',
+        'cold-pending-sdk',
+        'cold-pending-denial',
+        'cold-pending-stop',
+        'cold-stop',
+        'interactive-pending-sdk',
         'cached',
+        'previous-account',
+        'previous-reuse',
+        'previous-folded',
+        'manual',
         'fast',
         'logout',
         'denied',
         'offline',
         'waiting',
+        'core-unavailable',
+        'failed-then-disconnected',
+        'idle-then-disconnected',
         'back',
         'nested-back',
         'nested-cancel',
@@ -111,6 +182,38 @@ void main() {
             ),
           );
           final sync = _Sync();
+          final reused = StreamController<int>.broadcast();
+          addTearDown(() => reused.close());
+          final setup = _Setup(reused.stream);
+          final actions = _NodeActions();
+          final coldNodes = scenario.startsWith('cold-nodes-');
+          final switching = scenario.startsWith('previous-');
+          final cold = scenario.startsWith('cold-');
+          final pending = scenario.contains('-pending-')
+              ? Completer<LoginProfileKind>() : null;
+          final selected = switch (scenario) {
+            'cold-previous' || 'cold-stop' || 'cold-nodes-previous' => 1,
+            'cold-manual' || 'manual' || 'cold-nodes-manual' => 3,
+            _ => switching ? 1 : 2,
+          };
+          var started = scenario == 'cold-stop';
+          setup.applied = scenario != 'cold-unapplied' && scenario != 'cold-hidden' &&
+              !scenario.startsWith('cold-covered');
+          var reads = 0;
+          when(() => sync.loginProfileKind(any(), any(), any())).thenAnswer((call) async {
+            reads++;
+            if (scenario == 'cold-read-error' || scenario == 'cold-nodes-error') {
+              throw StateError('index unavailable');
+            }
+            if (pending != null && call.positionalArguments[1] == selected) {
+              return pending.future;
+            }
+            return switch (call.positionalArguments[1]) {
+              2 => LoginProfileKind.subscription,
+              3 => LoginProfileKind.manual,
+              _ => LoginProfileKind.unconfirmed,
+            };
+          });
           final profile = Completer<XbDomainSubscription>();
           final retry = Completer<XbSyncOutcome>();
           var requests = 0;
@@ -145,10 +248,14 @@ void main() {
                       )
                     : XbNoticeState.empty,
               ),
-              isStartProvider.overrideWith((_) => false),
-              suspendProvider.overrideWith((_) => false),
+              isStartProvider.overrideWith((_) => started),
+              suspendProvider.overrideWith((_) => scenario.endsWith('-stop')),
+              setupActionProvider.overrideWith(() => setup),
+              if (coldNodes) proxiesActionProvider.overrideWith(() => actions),
+              currentProfileIdProvider.overrideWithBuild((_, _) => selected),
               groupsProvider.overrideWithBuild(
-                (_, _) => scenario == 'cached' ? [group] : <Group>[],
+                (_, _) => cold || switching || scenario == 'cached' || scenario == 'manual'
+                    ? [group] : <Group>[],
               ),
               proxiesTabStateProvider.overrideWith(
                 (ref) => ProxiesTabState(
@@ -168,13 +275,78 @@ void main() {
             ],
           );
           final auth = c.read(authStateProvider.notifier);
+          if (switching || cold) c.listen(currentProfileIdProvider, (_, _) {});
           c.read(bootstrapReadyProvider.notifier).set(true);
           c.read(coreStatusProvider.notifier).value = CoreStatus.connected;
           void outcome(XbSyncOutcome result) => c
               .read(subscriptionSyncStatusProvider.notifier)
               .publish(result, auth.sessionRevision);
           void routes() => c.read(groupsProvider.notifier).value = [group];
+          Future<void> settleRoutes() async {
+            // Resolve the ownership check, render the route and then publish
+            // the post-frame ready badge without advancing its expiry timer.
+            await t.pump();
+            await t.pump();
+            await t.pump();
+          }
+
+          Future<void> unmountShell() async {
+            // Keep the container's Flutter scheduler mounted until the last
+            // consumer is gone. Disposing both together cancels its pending
+            // autoDispose microtask, even when no consumer remains.
+            await t.pumpWidget(UncontrolledProviderScope(container: c, child: const SizedBox()));
+            await t.pump(Duration.zero);
+            expect(c.exists(loginProfileKindProvider), isFalse);
+            expect(reused.hasListener, isFalse);
+            final before = reads;
+            reused.add(selected);
+            routes();
+            await t.pump();
+            expect(reads, before);
+          }
+
+          Future<void> checkNodes({required bool showList}) async {
+            await t.tap(find.text('节点').last);
+            await t.pump();
+            await t.pump(const Duration(milliseconds: 450));
+            await t.pump(const Duration(milliseconds: 800));
+            expect(find.byType(XbNodeGroup), showList ? findsWidgets : findsNothing);
+            expect(find.byKey(const ValueKey('login-nodes-progress')),
+                showList || cold ? findsNothing : findsOneWidget);
+            expect(requests, 0);
+          }
+
           try {
+            final useSdk = coldNodes || scenario.endsWith('-sdk') ||
+                ['cold-sdk-stale', 'cold-current', 'cold-manual', 'cold-stop'].contains(scenario);
+            final instance = useSdk ? sdk.XBoardSDK.instance : null;
+            if (instance != null) {
+              addTearDown(instance.dispose);
+              // Keep storage readiness in this widget test's own clock.
+              await instance.initialize('https://fixture.invalid', customStorage: FakeTokenStorage());
+              await instance.saveToken('fixture');
+              c.read(xboardSdkProvider.notifier).set(instance);
+              auth.bindSdkSessions(instance);
+            }
+            Future<void> resave() async {
+              final revision = auth.sessionRevision;
+              final owner = auth.displayCacheOwner;
+              final previous = instance!.authSession.revision;
+              await instance.saveToken('fixture');
+              expect(instance.authSession.revision, greaterThan(previous));
+              expect(c.read(authStateProvider), AuthState.authenticated);
+              expect(auth.sessionRevision, revision);
+              expect(auth.displayCacheOwner, owner);
+            }
+
+            // Production restores before the shell (and its login listener) mounts.
+            if (cold) {
+              expect(await auth.completeAuthentication(token: 'fixture'), isTrue);
+              expect(auth.interactiveSessionRevision, isNull);
+              c.read(nodeReadPhaseProvider.notifier).set(NodeReadPhase.loading);
+            }
+            final visible = ValueNotifier(true);
+            addTearDown(visible.dispose);
             await t.pumpWidget(
               UncontrolledProviderScope(
                 container: c,
@@ -184,11 +356,186 @@ void main() {
                         ? Brightness.light
                         : Brightness.dark,
                   ),
-                  home: const XboardAppShell(),
+                  home: scenario == 'cold-hidden'
+                      ? ValueListenableBuilder<bool>(
+                          valueListenable: visible,
+                          builder: (_, enabled, child) => TickerMode(enabled: enabled, child: child!),
+                          child: const XboardAppShell(),
+                        )
+                      : const XboardAppShell(),
                 ),
               ),
             );
             await t.pump();
+            if (cold) {
+              await t.pump(const Duration(seconds: 1));
+              expect(find.text('收起，后台继续'), findsNothing);
+              // Restored groups alone cannot authorize either layout to show
+              // the previous account's name, group or connection claim.
+              final allowed = setup.applied && selected != 1 && pending == null &&
+                  scenario != 'cold-read-error' && scenario != 'cold-nodes-error';
+              Finder cardText(String text) => find.descendant(
+                of: find.byType(XbLineCard),
+                matching: find.text(text, findRichText: true),
+              );
+              expect(find.byType(XbLineCard), findsOneWidget);
+              expect(cardText('测试线路'), allowed ? findsOneWidget : findsNothing);
+              expect(cardText('正在后台更新，当前线路可连接'), allowed ? findsOneWidget : findsNothing);
+              outcome(XbSyncOutcome.failed);
+              await t.pump();
+              expect(cardText('测试线路'), allowed ? findsOneWidget : findsNothing);
+              expect(cardText('当前分组：线路'), allowed ? findsOneWidget : findsNothing);
+              expect(cardText('正在后台更新，当前线路可连接'), findsNothing);
+              expect(reads, setup.applied ? 1 : 0);
+              expect(reused.hasListener, !setup.applied,
+                  reason: 'only an unapplied profile is waiting for Core reuse');
+              expect(setup.starts, isEmpty);
+              final revision = auth.sessionRevision;
+              final owner = auth.displayCacheOwner!;
+              if (scenario.startsWith('cold-covered') || scenario == 'cold-hidden') {
+                final covered = scenario.startsWith('cold-covered');
+                final nav = Navigator.of(t.element(find.byType(XbLineCard)),
+                    rootNavigator: scenario == 'cold-covered-root');
+                if (covered) {
+                  unawaited(nav.push<void>(PageRouteBuilder<void>(
+                    opaque: false,
+                    transitionDuration: Duration.zero,
+                    reverseTransitionDuration: Duration.zero,
+                    pageBuilder: (_, _, _) => const SizedBox(),
+                  )));
+                } else {
+                  visible.value = false;
+                }
+                await settleRoutes();
+                expect(reused.hasListener, isFalse);
+                if (covered) expect(c.exists(loginProfileKindProvider), isFalse);
+                setup.applied = true;
+                reused.add(selected);
+                routes();
+                outcome(XbSyncOutcome.ok);
+                await t.pump(const Duration(seconds: 5));
+                expect(reads, 0, reason: 'no background ownership reads');
+                expect(reused.hasListener, isFalse);
+                if (covered) {
+                  nav.pop();
+                } else {
+                  visible.value = true;
+                }
+                await settleRoutes();
+                expect(cardText('测试线路'), findsOneWidget);
+                expect(reads, 1);
+                expect(reused.hasListener, isFalse);
+                await unmountShell();
+                return;
+              }
+              if (allowed) {
+                reused.add(selected);
+                routes();
+                await settleRoutes();
+                expect(reads, 1, reason: 'the ready route needs no further ownership reads');
+                expect(reused.hasListener, isFalse);
+              }
+              if (coldNodes) {
+                await checkNodes(showList: allowed);
+                final row = find.descendant(
+                  of: find.byType(NodesTab),
+                  matching: find.text('测试线路', findRichText: true),
+                );
+                final single = find.bySemanticsLabel('测试线路 · 测延迟');
+                final batch = find.byKey(const ValueKey('node-delay-press-surface'));
+                expect(row, allowed ? findsOneWidget : findsNothing);
+                expect(single, allowed ? findsOneWidget : findsNothing);
+                expect(batch, allowed ? findsOneWidget : findsNothing);
+                verify(() => sync.loginProfileKind(revision, selected, owner)).called(1);
+                if (!allowed) {
+                  if (pending != null) {
+                    c.read(currentProfileIdProvider.notifier).value = 1;
+                    pending.complete(LoginProfileKind.subscription);
+                  }
+                  routes();
+                  await settleRoutes();
+                  expect(find.byType(XbNodeGroup), findsNothing);
+                  expect(reads, pending == null ? 1 : 2);
+                  expect(actions.selections, isEmpty);
+                  expect(actions.tests, isEmpty);
+                  return;
+                }
+                final changing = scenario == 'cold-nodes-switch';
+                if (changing) {
+                  // Tap the previous frame before Flutter can remove its controls.
+                  c.read(currentProfileIdProvider.notifier).value = 1;
+                }
+                await t.tap(row);
+                await t.tap(single);
+                if (changing) await t.tap(batch);
+                await settleRoutes();
+                expect(actions.selections, changing ? isEmpty : ['测试线路']);
+                expect(actions.tests, changing ? isEmpty : ['测试线路']);
+                expect(reads, 1, reason: 'row actions reuse the ownership check');
+                if (changing) {
+                  expect(find.byType(XbNodeGroup), findsNothing);
+                  routes();
+                  await settleRoutes();
+                  expect(find.byType(XbNodeGroup), findsNothing);
+                  verify(() => sync.loginProfileKind(revision, 1, owner)).called(1);
+                  c.read(currentProfileIdProvider.notifier).value = 3;
+                  reused.add(3);
+                  await settleRoutes();
+                  expect(find.byType(XbNodeGroup), findsWidgets);
+                  verify(() => sync.loginProfileKind(revision, 3, owner)).called(1);
+                }
+                expect(requests, 0);
+                expect(setup.starts, isEmpty);
+                return;
+              }
+              if (scenario == 'cold-sdk-stale' || scenario == 'cold-stop') {
+                await resave();
+              }
+              final displayReads = reads;
+              await t.tap(find.byType(XbConnectOrb));
+              await t.pump();
+              final stopOrStale = scenario == 'cold-stop' || scenario == 'cold-sdk-stale';
+              expect(reads, displayReads + (stopOrStale ? 0 : 1),
+                  reason: 'start requires fresh proof; stopping never does');
+              verify(() => sync.loginProfileKind(revision, selected, owner)).called(reads);
+              if (pending != null) {
+                expect(setup.starts, isEmpty);
+                switch (scenario) {
+                  case 'cold-pending-selection':
+                    c.read(currentProfileIdProvider.notifier).value = 1;
+                  case 'cold-pending-session':
+                    auth.markUnauthenticated();
+                    await auth.completeAuthentication(token: 'other');
+                  case 'cold-pending-sdk':
+                    await resave();
+                  case 'cold-pending-denial':
+                    outcome(XbSyncOutcome.trafficExhausted);
+                  case 'cold-pending-stop':
+                    started = true;
+                    c.invalidate(isStartProvider);
+                    await t.tap(find.byType(XbConnectOrb));
+                    expect(setup.starts, [false]);
+                    started = false;
+                    c.invalidate(isStartProvider);
+                }
+                pending.complete(LoginProfileKind.subscription);
+                await t.pump();
+              }
+              expect(setup.starts, switch (scenario) {
+                'cold-current' || 'cold-manual' => [true],
+                'cold-stop' || 'cold-pending-stop' => [false],
+                _ => <bool>[],
+              });
+              expect(requests, 0);
+              await unmountShell();
+              return;
+            }
+            if (switching) {
+              await auth.completeAuthentication(token: 'old');
+              await t.pump();
+              auth.markUnauthenticated();
+              await t.pump();
+            }
             if (scenario == 'login') {
               unawaited(showLoginSheet(t.element(find.byType(XboardAppShell))));
               await t.pumpAndSettle();
@@ -287,6 +634,107 @@ void main() {
               inDialog(scenario == 'plan-first' ? '正在同步套餐' : '正在获取线路'),
               findsOneWidget,
             );
+            if (scenario == 'interactive-pending-sdk') {
+              routes();
+              await t.pump();
+              expect(reads, 1);
+              await resave();
+              pending!.complete(LoginProfileKind.subscription);
+              await settleRoutes();
+              expect(c.read(loginProfileKindProvider), LoginProfileKind.unconfirmed);
+              expect(find.text('已就绪'), findsNothing);
+              return;
+            }
+            if (switching) {
+              expect(find.text('正在后台更新，当前线路可连接'), findsNothing);
+              if (scenario == 'previous-folded') {
+                await t.tap(find.text('收起，后台继续'));
+                await t.pump();
+                await t.tap(find.byType(XbConnectOrb));
+                await t.pump();
+                expect(setup.starts, isEmpty);
+                expect(find.text('已就绪'), findsNothing);
+                await checkNodes(showList: false);
+                return;
+              }
+              outcome(XbSyncOutcome.ok);
+              await t.pump();
+              await t.pump();
+              expect(inDialog('正在应用线路'), findsOneWidget);
+              c.read(currentProfileIdProvider.notifier).value = 2;
+              await t.pump();
+              await t.pump();
+              expect(inDialog('正在应用线路'), findsOneWidget);
+              setup.applied = false;
+              routes();
+              await t.pump();
+              await t.pump();
+              expect(inDialog('正在应用线路'), findsOneWidget);
+              expect(find.text('已就绪'), findsNothing);
+              final before = reads;
+              await t.pump(const Duration(seconds: 1));
+              expect(reads, before);
+              setup.applied = true;
+              if (scenario == 'previous-reuse') {
+                reused.add(1);
+                await t.pump();
+                expect(reads, before);
+                reused.add(2);
+              } else {
+                routes();
+              }
+              await settleRoutes();
+              expect(find.text('收起，后台继续'), findsNothing);
+              expect(find.text('已就绪'), findsOneWidget);
+              await t.pump();
+              expect(reused.hasListener, isFalse);
+              final completedReads = reads;
+              if (scenario == 'previous-account') {
+                c.read(currentProfileIdProvider.notifier).value = 1;
+                // Dispatch the previous frame's enabled callback before rebuilding.
+                await t.tap(find.byType(XbConnectOrb));
+                await settleRoutes();
+                expect(setup.starts, isEmpty);
+                expect(reads, completedReads + 1);
+                await t.pump(const Duration(seconds: 3));
+                await t.tap(find.byType(XbConnectOrb));
+                await t.pump();
+                expect(setup.starts, isEmpty);
+                expect(reads, completedReads + 2);
+                expect(find.text('测试线路', findRichText: true), findsNothing);
+                await unmountShell();
+                return;
+              }
+              c.read(currentProfileIdProvider.notifier).value = 3;
+              routes();
+              await settleRoutes();
+              expect(reads, completedReads + 1);
+              expect(c.read(currentProfileIdProvider), 3);
+              expect(find.text('已就绪'), findsNothing);
+              expect(find.text('测试线路', findRichText: true), findsOneWidget);
+              expect(c.read(loginProfileKindProvider), LoginProfileKind.manual);
+              expect(reused.hasListener, isFalse);
+              await t.tap(find.byType(XbConnectOrb));
+              await t.pump();
+              expect(setup.starts, [true]);
+              expect(reads, completedReads + 2);
+              await t.pump(const Duration(seconds: 3));
+              await t.pump();
+              expect(c.exists(loginSelectionProvider), isFalse);
+              return;
+            }
+            if (scenario == 'manual') {
+              await t.tap(find.text('收起，后台继续'));
+              await t.pump();
+              final before = reads;
+              await t.tap(find.byType(XbConnectOrb));
+              await t.pump();
+              expect(setup.starts, [true]);
+              expect(reads, before + 1);
+              expect(find.text('已就绪'), findsNothing);
+              await checkNodes(showList: true);
+              return;
+            }
             if (scenario == 'plan-first') {
               expect(inDialog('等待中'), findsOneWidget);
               c.read(nodeReadPhaseProvider.notifier).set(NodeReadPhase.loading);
@@ -314,6 +762,92 @@ void main() {
             }
             expect(find.text('已同步'), findsOneWidget);
             expect(inDialog('套餐已同步，线路就绪后可连接。'), findsOneWidget);
+            if (scenario.endsWith('-then-disconnected')) {
+              c.read(initProvider.notifier).value = true;
+              c.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+              if (scenario.startsWith('failed')) {
+                outcome(XbSyncOutcome.failed);
+              } else {
+                outcome(XbSyncOutcome.ok);
+              }
+              await t.pump(const Duration(seconds: 21));
+              final retryButton = inDialog('重新获取线路');
+              expect(retryButton, findsOneWidget);
+              c.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+              // The old button can still dispatch before the next build.
+              await t.tap(retryButton);
+              await t.pump();
+              expect(requests, 0);
+              expect(inDialog('代理内核未连接'), findsOneWidget);
+              expect(retryButton, findsNothing);
+              c.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+              await t.pump();
+              await t.tap(retryButton);
+              await t.pump();
+              expect(requests, 1);
+              retry.complete(XbSyncOutcome.ok);
+              return;
+            }
+            if (scenario == 'core-unavailable') {
+              await t.pump(const Duration(seconds: 25));
+              outcome(XbSyncOutcome.coreUnavailable);
+              await t.pump();
+              expect(inDialog('等待内核'), findsOneWidget);
+              expect(find.text('重新获取线路'), findsNothing);
+
+              // A long-running background validation owns the request. Its
+              // result starts a fresh window for automatic recovery.
+              c.read(nodeReadPhaseProvider.notifier).set(NodeReadPhase.loading);
+              await t.pump(const Duration(seconds: 25));
+              expect(find.text('重新获取线路'), findsNothing);
+              outcome(XbSyncOutcome.coreUnavailable);
+              await t.pump(const Duration(seconds: 19));
+              expect(find.text('重新获取线路'), findsNothing);
+              await t.pump(const Duration(seconds: 1));
+              expect(inDialog('重新获取线路'), findsOneWidget);
+              expect(inDialog('请检查网络连接后重试。'), findsNothing);
+              c.read(initProvider.notifier).value = true;
+              c.read(coreStatusProvider.notifier).value =
+                  CoreStatus.disconnected;
+              await t.pump();
+              expect(inDialog('代理内核未连接'), findsOneWidget);
+              expect(find.text('重新获取线路'), findsNothing);
+              c.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+              c.read(interfaceUnavailableProvider.notifier).set(true);
+              await t.pump();
+              expect(inDialog('网络已断开'), findsOneWidget);
+              expect(find.text('重新获取线路'), findsNothing);
+              c.read(interfaceUnavailableProvider.notifier).set(false);
+              await t.pump();
+              await t.tap(inDialog('先逛逛'));
+              await t.pump();
+              expect(find.text('重试'), findsOneWidget);
+              await t.tap(find.text('节点').last);
+              await t.pump();
+              await t.pump(const Duration(milliseconds: 450));
+              await t.pump(const Duration(minutes: 3));
+              expect(requests, 0);
+              final button = find.text('重新获取线路');
+              expect(button.hitTestable(), findsOneWidget);
+              when(() => sync.isSyncing).thenReturn(true);
+              await t.tap(button);
+              expect(requests, 0);
+              when(() => sync.isSyncing).thenReturn(false);
+              await t.tap(button);
+              await t.tap(button);
+              await t.pump();
+              expect(requests, 1);
+              expect(button, findsNothing);
+              retry.complete(XbSyncOutcome.ok);
+              outcome(XbSyncOutcome.ok);
+              routes();
+              await settleRoutes();
+              expect(
+                find.byKey(const ValueKey('login-nodes-progress')),
+                findsNothing,
+              );
+              return;
+            }
             if (scenario == 'tabs') {
               Future<void> switchTo(String label) async {
                 await t.tap(find.text(label).last);
@@ -360,8 +894,7 @@ void main() {
               retry.complete(XbSyncOutcome.ok);
               outcome(XbSyncOutcome.ok);
               routes();
-              await t.pump();
-              await t.pump();
+              await settleRoutes();
               expect(
                 find.byKey(const ValueKey('login-nodes-progress')),
                 findsNothing,
@@ -408,8 +941,9 @@ void main() {
                   all: [Proxy(name: 'DIRECT', type: 'Direct')],
                 ),
               ];
-              await t.pump();
+              await t.pump(const Duration(minutes: 3));
               expect(find.text('等待内核'), findsOneWidget);
+              expect(find.text('重新获取线路'), findsNothing);
               expect(find.text('已就绪'), findsNothing);
             }
             if (scenario == 'logout') {
@@ -515,8 +1049,7 @@ void main() {
             } else {
               routes();
             }
-            await t.pump();
-            await t.pump();
+            await settleRoutes();
             expect(find.text('收起，后台继续'), findsNothing);
             expect(find.text('线路已就绪，可以连接'), findsNothing);
             expect(

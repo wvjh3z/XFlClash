@@ -26,9 +26,17 @@ final tutorialLaunchProvider = Provider<Future<bool> Function(Uri)>((_) =>
 enum _Phase { fetching, checking, unavailable, failed, manual, opened }
 
 class TutorialDownloadDialog extends ConsumerStatefulWidget {
-  const TutorialDownloadDialog({super.key, required this.package, required this.ownerActive});
+  const TutorialDownloadDialog({
+    super.key,
+    required this.package,
+    required this.ownerActive,
+    this.waitForReader,
+  });
   final TutorialPackage? package;
   final bool Function() ownerActive;
+  /// Null means ready now. Recheck after each handoff, including a stale
+  /// snapshot immediately invalidated for its background refresh.
+  final Future<void>? Function()? waitForReader;
   @override
   ConsumerState<TutorialDownloadDialog> createState() => _DownloadState();
 }
@@ -39,41 +47,80 @@ class _DownloadState extends ConsumerState<TutorialDownloadDialog> {
   Map<String,String> mirrors = {};
   String? opened;
   bool launching = false;
-  bool get active => mounted && widget.ownerActive() && ModalRoute.of(context)?.isCurrent == true;
+  bool _checkOwner() {
+    if (!mounted) return false;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive) return false;
+    if (widget.ownerActive()) return true;
+    if (route is PopupRoute) route.navigator?.removeRoute(route);
+    return false;
+  }
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) { if (active) unawaited(load()); });
+    WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) unawaited(load()); });
   }
   @override
   void dispose() { probe?.cancel(); super.dispose(); }
 
+  Future<AppUpdateModel?> _manifest(TutorialPackage package) async {
+    final route = ModalRoute.of(context)!;
+    final sdk = ref.read(xboardSdkProvider);
+    final fetch = ref.read(tutorialManifestProvider);
+    var pending = true;
+    bool current() => pending && mounted && route.isActive && widget.ownerActive();
+    try {
+      final request = sdk == null
+          ? fetch(package)
+          : sdk.httpService.withRequestValidity(current, () => fetch(package));
+      return await request.timeout(const Duration(seconds: 15));
+    } finally {
+      // Each retry owns its own validity; it cannot revive a timed-out round.
+      pending = false;
+    }
+  }
+
   Future<void> load() async {
+    if (!_checkOwner()) return;
     setState(() { phase = _Phase.fetching; mirrors = {}; });
     final package = widget.package;
     if (package == null) { setState(() => phase = _Phase.unavailable); return; }
     try {
-      final info = await ref.read(tutorialManifestProvider)(package).timeout(const Duration(seconds: 15));
-      if (!active) return;
+      final info = await _manifest(package);
+      if (!_checkOwner()) return;
       final urls = info == null ? <String>[] : xbSortedUpdateUrls(info).where(package.accepts).toSet().toList();
       if (info == null || urls.isEmpty) { setState(() => phase = _Phase.unavailable); return; }
       mirrors = {for (final m in info.downloads) if (urls.contains(m.url.trim())) m.url.trim(): m.region};
       setState(() => phase = _Phase.checking);
       final round = probe = ref.read(xbUpdateSourceProbeFactoryProvider)();
       final ordered = await round.run(urls);
-      if (!active) return;
-      if (round.hasConfirmedSource && ordered.isNotEmpty) { await open(ordered.first); }
-      else { setState(() => phase = _Phase.manual); }
-    } catch (_) { if (active) setState(() => phase = _Phase.failed); }
+      if (!mounted || !_checkOwner()) return;
+      if (round.hasConfirmedSource && ordered.isNotEmpty &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        await open(ordered.first);
+      } else {
+        setState(() => phase = _Phase.manual);
+      }
+    } catch (_) { if (_checkOwner()) setState(() => phase = _Phase.failed); }
   }
 
   Future<void> open(String url) async {
-    if (!active || launching || !mirrors.containsKey(url)) return;
+    if (!_checkOwner() || ModalRoute.of(context)?.isCurrent != true || launching || !mirrors.containsKey(url)) return;
     setState(() => launching = true);
+    while (true) {
+      final pending = widget.waitForReader?.call();
+      if (pending == null) break;
+      await pending;
+      if (!mounted || !_checkOwner()) return;
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        setState(() { launching = false; phase = _Phase.manual; });
+        return;
+      }
+    }
     var ok = false;
     try { ok = await ref.read(tutorialLaunchProvider)(Uri.parse(url)); } catch (_) { /* show manual choices */ }
-    if (active) setState(() { launching = false; opened = ok ? url : null; phase = ok ? _Phase.opened : _Phase.manual; });
+    if (_checkOwner()) setState(() { launching = false; opened = ok ? url : null; phase = ok ? _Phase.opened : _Phase.manual; });
   }
 
   @override

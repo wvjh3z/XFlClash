@@ -6,15 +6,19 @@ import '../../widgets/xb_components.dart' show XbSpinner;
 import '../../widgets/xb_theme.dart';
 
 /// Scope mail, password recovery and configuration probes to their form.
-bool Function() authFormCurrent(BuildContext context, WidgetRef ref) {
+bool Function() authFormCurrent(
+  BuildContext context,
+  WidgetRef ref, {
+  PopupRoute<dynamic>? Function()? suffixMenu,
+}) {
   final route = ModalRoute.of(context);
   final auth = ref.read(authStateProvider.notifier);
   final revision = auth.sessionRevision;
   final service = ref.read(xboardServiceProvider);
   return () =>
       context.mounted &&
-      route?.isCurrent == true &&
       route?.isActive == true &&
+      (route?.isCurrent == true || suffixMenu?.call()?.isCurrent == true) &&
       identical(ref.read(authStateProvider.notifier), auth) &&
       auth.sessionRevision == revision &&
       identical(ref.read(xboardServiceProvider), service);
@@ -109,7 +113,10 @@ class AuthProbeFeedback extends StatelessWidget {
 
 /// This action probes guest config only; it never repeats the form submission.
 class AuthNetworkHint extends ConsumerStatefulWidget {
-  const AuthNetworkHint({super.key});
+  const AuthNetworkHint({super.key, this.suffixMenu, this.currentEmail});
+  final PopupRoute<dynamic>? Function()? suffixMenu;
+  final String? Function()? currentEmail;
+
   @override
   ConsumerState<AuthNetworkHint> createState() => _AuthNetworkHintState();
 }
@@ -127,15 +134,25 @@ class _AuthNetworkHintState extends ConsumerState<AuthNetworkHint> {
     if (_state == AuthProbeState.checking || !ref.read(bootstrapReadyProvider)) {
       return;
     }
+    final route = ModalRoute.of(context);
+    if (route?.isCurrent != true) return;
     final race = ref.read(injectedRaceControllerProvider);
-    final formCurrent = authFormCurrent(context, ref);
+    final network = race?.networkGeneration;
+    final email = widget.currentEmail?.call();
+    final formCurrent = authFormCurrent(
+      context,
+      ref,
+      suffixMenu: widget.suffixMenu,
+    );
     final generation = ++_generation;
     bool current() =>
         mounted &&
         generation == _generation &&
         formCurrent() &&
+        widget.currentEmail?.call() == email &&
         ref.read(bootstrapReadyProvider) &&
-        identical(ref.read(injectedRaceControllerProvider), race);
+        identical(ref.read(injectedRaceControllerProvider), race) &&
+        race?.networkGeneration == network;
     if (!current()) return;
     setState(() => _state = AuthProbeState.checking);
     bool? found;
@@ -145,8 +162,15 @@ class _AuthNetworkHintState extends ConsumerState<AuthNetworkHint> {
       found = false;
     }
     if (!mounted || generation != _generation) return;
+    // The controller validates the winner synchronously under our own menu.
+    // Publish feedback only after the selection has reached the original form.
+    final menu = widget.suffixMenu?.call();
+    if (menu != null && menu.isCurrent) {
+      await menu.popped;
+      if (!mounted || generation != _generation) return;
+    }
     setState(
-      () => _state = !current() || found == null
+      () => _state = route?.isCurrent != true || !current() || found == null
           ? AuthProbeState.error
           : found == true
           ? AuthProbeState.ready

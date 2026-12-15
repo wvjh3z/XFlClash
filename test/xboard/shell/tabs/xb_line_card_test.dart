@@ -33,6 +33,7 @@ import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_line_card.dart';
 import 'package:fl_clash/xboard/shell/widgets/xb_login_progress.dart';
 import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart';
+import '../_node_profile_stub.dart';
 
 class _Sync extends Mock implements XboardSubscriptionService {}
 
@@ -49,6 +50,7 @@ Future<void> pumpCard(
 }) async {
   final container = ProviderContainer(
     overrides: [
+      if (sync == null) confirmedNodeProfile,
       isStartProvider.overrideWith((ref) => isStart),
       if (sync != null) ...[
         subscriptionServiceProvider.overrideWithValue(sync),
@@ -73,6 +75,7 @@ Future<void> pumpCard(
     ],
   );
   addTearDown(container.dispose);
+  if (sync == null) container.read(authStateProvider.notifier).markAuthenticated();
   container.read(bootstrapReadyProvider.notifier).set(true);
   container.read(coreStatusProvider.notifier).value = isStart
       ? CoreStatus.connected
@@ -276,6 +279,7 @@ void main() {
     String? gotNode;
     final container = ProviderContainer(
       overrides: [
+        confirmedNodeProfile,
         isStartProvider.overrideWith((ref) => true),
         groupsProvider.overrideWithValue(const [
           Group(
@@ -295,6 +299,7 @@ void main() {
       ],
     );
     addTearDown(container.dispose);
+    container.read(authStateProvider.notifier).markAuthenticated();
     container.read(bootstrapReadyProvider.notifier).set(true);
     container.read(coreStatusProvider.notifier).value = CoreStatus.connected;
     await tester.pumpWidget(
@@ -316,5 +321,9 @@ void main() {
     await tester.tap(find.byType(XbLineCard));
     expect(gotGroup, '香港');
     expect(gotNode, '🇭🇰 香港 BGP 02');
+    container.read(authStateProvider.notifier).markUnauthenticated();
+    await tester.tap(find.byType(XbLineCard));
+    expect(gotGroup, isNull);
+    expect(gotNode, isNull);
   });
 }

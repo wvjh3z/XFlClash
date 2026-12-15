@@ -34,6 +34,29 @@ ResponseBody binary([int status = 206]) => ResponseBody.fromBytes(
     headers: {Headers.contentTypeHeader: ['application/octet-stream']});
 
 void main() {
+  for (final status in [200, 206]) {
+    test('UTF-8 BOM does not confirm an HTML mirror ($status)', () async {
+      const url = 'https://fixture.invalid/package';
+      for (final (payload, confirmed) in [
+        ('\ufeff<html>error</html>', false),
+        ('\ufeff \r\n<!DOCTYPE HTML><html>', false),
+        ('<!-- gateway -->\n<html>error</html>', false),
+        ('\ufeff<!-- gateway -->\r\n<!-- proxy --><HEAD lang="en">', false),
+        ('<head><title>unavailable</title></head>', false),
+        ('<body>challenge</body>', false),
+        ('MZ\u0000<!-- gateway -->\n<html>embedded text', true),
+        ('MZ\u0000\u0001', true),
+      ]) {
+        final adapter = _Adapter((_) async => ResponseBody.fromString(
+          payload, status, headers: {Headers.contentTypeHeader: ['application/octet-stream']},
+        ));
+        final probe = XbUpdateSourceProbe(dio: Dio()..httpClientAdapter = adapter);
+        expect(await probe.run([url]), [url]);
+        expect(probe.hasConfirmedSource, confirmed);
+      }
+    });
+  }
+
   for (final size in [102399, 102400, 102401]) {
     test('transport exposes at most102400 bytes before consumer truncation: body=$size', () async {
       final seen = <int>[];

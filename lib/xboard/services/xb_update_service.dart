@@ -47,13 +47,14 @@ class UpdateCheckFailed extends UpdateCheckResult {
 
 class _UpdateFlight {
   late final Future<UpdateCheckResult> result;
-  String? requestedBase;
+  ApiReadOrigin? origin;
+  bool published = false;
 }
 
 class _StartupSuccess {
-  _StartupSuccess(this.result, this.base);
+  _StartupSuccess(this.result, this.origin);
   final UpdateCheckResult result;
-  final String base;
+  final ApiReadOrigin origin;
 }
 
 class _AutomaticUpdateState {
@@ -87,17 +88,18 @@ class XbUpdateService {
     final generation = _generation;
     final flight = _flight(sdk, endpoints);
     return flight.result.then((result) {
-      if (generation == _generation &&
-          result is! UpdateCheckFailed &&
-          endpoints.isApiReadyFor(sdk.baseUrl) &&
-          flight.requestedBase == sdk.baseUrl) {
-        // A fresh manual success also resolves an old pending automatic failure,
-        // without creating or advancing the automatic throttle window.
-        final state = _automatic[endpoints];
-        if (state != null) {
-          state.pendingRecovery = false;
-          state.throttledRecovery = false;
-        }
+      if (result is UpdateCheckFailed) return result;
+      if (generation != _generation ||
+          flight.origin?.current != true ||
+          !endpoints.isApiReadyFor(sdk.baseUrl)) {
+        return UpdateCheckFailed(StateError('API changed during update check'), endpointNotReady: true);
+      }
+      // A fresh manual success also resolves an old pending automatic failure,
+      // without creating or advancing the automatic throttle window.
+      final state = _automatic[endpoints];
+      if (state != null) {
+        state.pendingRecovery = false;
+        state.throttledRecovery = false;
       }
       return result;
     });
@@ -142,14 +144,20 @@ class XbUpdateService {
         return UpdateCheckFailed(StateError('API is not ready'), endpointNotReady: true);
       }
       final attemptedBase = sdk.baseUrl;
+      Future<AppUpdateModel?> read() {
+        final origin = endpoints.captureApiRead();
+        flight.origin = origin;
+        return origin.track(
+          () => sdk.appUpdate.checkUpdate(
+            platform: _platform,
+            abi: abi,
+            currentVersionCode: currentCode,
+          ),
+        );
+      }
       AppUpdateModel? info;
       try {
-        flight.requestedBase = sdk.baseUrl;
-        info = await sdk.appUpdate.checkUpdate(
-          platform: _platform,
-          abi: abi,
-          currentVersionCode: currentCode,
-        );
+        info = await read();
       } catch (e) {
         if (sdk.httpService.endpointRecoveryEnabled) {
           return UpdateCheckFailed(e);
@@ -164,12 +172,7 @@ class XbUpdateService {
               sdk.baseUrl == attemptedBase) {
             return UpdateCheckFailed(e);
           }
-          flight.requestedBase = sdk.baseUrl;
-          info = await sdk.appUpdate.checkUpdate(
-            platform: _platform,
-            abi: abi,
-            currentVersionCode: currentCode,
-          );
+          info = await read();
         } else {
           rethrow;
         }
@@ -249,38 +252,45 @@ class XbUpdateService {
     try {
       final cached = state.startupSuccess;
       UpdateCheckResult result;
-      String? requestedBase;
+      ApiReadOrigin? origin;
+      _UpdateFlight? flight;
       if (race.apiInitializationPending &&
           cached != null &&
           race.isApiReadyFor(sdk.baseUrl) &&
-          cached.base == sdk.baseUrl) {
+          cached.origin.current) {
         result = cached.result;
-        requestedBase = cached.base;
+        origin = cached.origin;
       } else {
         state.startupSuccess = null;
-        final flight = _flight(sdk, race);
+        flight = _flight(sdk, race);
         result = await flight.result;
-        requestedBase = flight.requestedBase;
+        origin = flight.origin;
       }
       if (generation != _generation) return;
-      final valid =
-          race.isApiReadyFor(sdk.baseUrl) && requestedBase == sdk.baseUrl;
-      if (result is UpdateCheckFailed || !valid) {
+      if (result is UpdateCheckFailed ||
+          origin == null ||
+          !origin.current ||
+          !race.isApiReadyFor(sdk.baseUrl)) {
         state.pendingRecovery = true;
         state.throttledRecovery |= throttled;
-        state.failedBase = requestedBase;
+        state.failedBase = origin?.base;
         state.startupSuccess = null;
         return;
       }
       state.pendingRecovery = false;
       state.throttledRecovery = false;
       state.startupSuccess = race.apiInitializationPending
-          ? _StartupSuccess(result, requestedBase!)
+          ? _StartupSuccess(result, origin)
           : null;
-      if (result is UpdateAvailable) {
-        container.read(availableUpdateProvider.notifier).set(result.info);
-      } else if (result is UpdateNotAvailable) {
-        container.read(availableUpdateProvider.notifier).clear();
+      // Cold startup and foreground may both await the same flight. Reusing its
+      // result can start a throttle window, but must not enqueue a second prompt.
+      if (flight != null && !flight.published) {
+        flight.published = true;
+        if (result is UpdateAvailable) {
+          container.read(availableUpdateProvider.notifier).set(result.info);
+        } else if (result is UpdateNotAvailable) {
+          container.read(availableUpdateProvider.notifier).clear();
+        }
       }
       if (throttled) _throttle = _createStopwatch()..start();
     } finally {
@@ -342,7 +352,7 @@ class XbUpdateService {
   /// Android：按当前运行二进制的Abi识别，split-per-abi共用defines不影响请求。
   /// 桌面：真实检测 CPU 架构——Windows 读 env（WOW64 下 `PROCESSOR_ARCHITEW6432` 反映真实
   /// 架构，x64 进程跑在 ARM64 上时）；Linux/macOS 跑 `uname -m`（aarch64/arm64 → arm64，
-  /// 否则 x64）。检测失败兜底 x64。
+  /// x86_64/amd64 → x64）。同一进程只探测一次，失败时按运行二进制兜底。
   static Future<String> _resolveAbi() async {
     if (Platform.isAndroid) {
       return androidUpdateAbi(Abi.current());

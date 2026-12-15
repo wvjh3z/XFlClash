@@ -8,6 +8,7 @@
 /// OrderDetail / CheckoutOutcomeUi）在各自 wave（W4/W6/W7）单独文件填实。
 library;
 
+import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' show PaymentMethodModel;
 import 'package:freezed_annotation/freezed_annotation.dart';
 
 part '../generated/models/xb_domain_types.freezed.dart';
@@ -57,6 +58,18 @@ abstract class PaymentMethodItem with _$PaymentMethodItem {
     double? feeFixedYuan,
     double? feePercent,
   }) = _PaymentMethodItem;
+}
+
+extension PaymentMethodPreview on PaymentMethodItem {
+  int feeCents(int netCents) {
+    final fixed = (feeFixedYuan ?? 0) * 100;
+    if (!fixed.isFinite) return 0;
+    return PaymentMethodModel.calculateFeeCents(
+      netCents,
+      percent: feePercent ?? 0,
+      fixedCents: fixed.round(),
+    );
+  }
 }
 
 /// IpMirror 配置（R7.13.bis / 来源 SDK fetchMirrorList）。

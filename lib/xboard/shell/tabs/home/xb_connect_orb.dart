@@ -26,6 +26,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../widgets/xb_motion.dart';
 import '../../../widgets/xb_feedback.dart';
 import '../../adapters/xb_connect_adapter.dart';
+import '../../adapters/xb_nodes_adapter.dart' show xbNodesAdapterProvider;
 import '../../widgets/xb_login_progress.dart';
 
 /// 连接拦截原因（首页连接球点击 gate）：未登录 / 无可用线路 / 线路准备中。
@@ -68,7 +69,7 @@ class XbConnectOrb extends ConsumerStatefulWidget {
 
   /// 连接拦截回调（HomeTab 注入）：返回拦截原因则**不连接**、走该回调（弹居中提示）；
   /// 返回 null 表示放行 → 正常 toggle。仅在「未连接 → 发起连接」方向拦截（断开不拦）。
-  final XbConnectBlock? Function()? onBlocked;
+  final FutureOr<XbConnectBlock?> Function()? onBlocked;
 
   /// 桌面 hero 模式：核心圆只放图标，大号状态文字「已连接 / 数据已加密保护」渲染在球**下方**
   /// （原型 .herocard：`.stt{display:none}` + `.statusbig`/`.statussub`）。移动端默认 false（文字在球内）。
@@ -82,6 +83,7 @@ class _XbConnectOrbState extends ConsumerState<XbConnectOrb>
     with SingleTickerProviderStateMixin {
   bool _pressed = false;
   int _actionGeneration = 0;
+  bool _checkingStart = false;
 
   /// 用户是否主动发起了连接（点击连接球/线路卡连接）。
   ///
@@ -148,7 +150,9 @@ class _XbConnectOrbState extends ConsumerState<XbConnectOrb>
 
     final progress = !widget.guest && state == XbConnState.disconnected
         ? XbLoginProgress.of(context) : null;
-    final waiting = progress == null ? null : progress.busy ? '等待线路就绪'
+    final manual = progress != null &&
+        ref.watch(xbNodesAdapterProvider).hasManualRoutes(ref);
+    final waiting = progress == null || manual ? null : progress.busy ? '等待线路就绪'
         : progress.retry != null ? '请先重试获取线路' : progress.title;
     final enabled = state != XbConnState.booting && waiting == null;
     final hint = waiting ?? switch (state) {
@@ -282,26 +286,39 @@ class _XbConnectOrbState extends ConsumerState<XbConnectOrb>
 
   /// 点击处理：仅在「未连接 → 连接」方向先过拦截 gate；已连接（断开）/ 连接中直接放行。
   Future<void> _handleTap(WidgetRef ref) async {
-    // 防抖：800ms 内的重复点击忽略（防双击/手抖连点导致 toggle 抖动、误掐断刚建立的连接）。
-    if (_tapDebounce?.isActive == true) return;
-    _tapDebounce = Timer(const Duration(milliseconds: 800), () {});
-
+    if (!mounted) return;
     final adapter = ref.read(xbConnectAdapterProvider);
     if (!adapter.canToggle(ref)) return;
     final initiatingConnect = adapter.nextStartTarget(ref);
-    if (initiatingConnect && widget.onBlocked != null) {
-      final block = widget.onBlocked!();
-      if (block != null) return; // 提示由首页负责，不能重复启动。
+    // An external start while checking ownership must still be stoppable.
+    if (_tapDebounce?.isActive == true && (initiatingConnect || !_checkingStart)) {
+      return;
     }
-    // 记录连接意图：发起连接 → true（让 connecting 态认作真实连接中）；断开 → false。
-    _connectIntent = initiatingConnect;
+    _tapDebounce?.cancel();
+    _tapDebounce = Timer(const Duration(milliseconds: 800), () {});
     final generation = ++_actionGeneration;
+    _checkingStart = false;
     try {
+      if (initiatingConnect && widget.onBlocked != null) {
+        final block = widget.onBlocked!();
+        if (block is Future<XbConnectBlock?>) {
+          _checkingStart = true;
+          final reason = await block;
+          if (!mounted || generation != _actionGeneration) return;
+          _checkingStart = false;
+          if (reason != null || !adapter.nextStartTarget(ref)) return;
+        } else if (block != null) {
+          return;
+        }
+      }
+      // 记录连接意图：发起连接 → true（让 connecting 态认作真实连接中）；断开 → false。
+      _connectIntent = initiatingConnect;
       await adapter.setStatus(ref, start: initiatingConnect);
     } catch (error) {
       // Never expose native exception bodies (paths/configuration) in the UI.
       debugPrint('[Xboard connection] action failed: ${error.runtimeType}');
       if (!mounted || generation != _actionGeneration) return;
+      _checkingStart = false;
       setState(() => _connectIntent = false);
       xbToastSafe(
         initiatingConnect ? '连接失败，请重试；如持续失败，请联系客服。' : '断开失败，请重试；请确认 VPN 已停止。',

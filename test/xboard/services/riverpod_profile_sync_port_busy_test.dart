@@ -7,6 +7,8 @@ import 'package:fl_clash/xboard/data/xboard_database.dart';
 import 'package:drift/drift.dart'
     show QueryInterceptor, QueryExecutor, ApplyInterceptor, driftRuntimeOptions;
 import 'package:fl_clash/database/database.dart';
+import 'package:fl_clash/enum/enum.dart' show GroupType;
+import 'package:fl_clash/models/models.dart' show Group;
 import 'package:fl_clash/models/profile.dart';
 import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/providers/action.dart';
@@ -63,8 +65,75 @@ class _Setup extends SetupAction {
       applies++;
 }
 
+class _GroupReads extends ProxiesAction {
+  int reads = 0;
+  @override
+  void build() {}
+  @override
+  Future<void> updateGroups() async => reads++;
+}
+
+class _ReuseSetup extends _Setup {
+  final Stream<int> events;
+  _ReuseSetup(this.events);
+  @override
+  Stream<int> get reusedProfiles => events;
+}
+
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  test('a reused subscription re-reads only missing groups for its own selection', () async {
+    final events = StreamController<int>.broadcast();
+    addTearDown(() => events.close());
+    final setup = _ReuseSetup(events.stream);
+    final groups = _GroupReads();
+    final db = Database(native.NativeDatabase.memory());
+    addTearDown(db.close);
+    final c = ProviderContainer(overrides: [
+      setupActionProvider.overrideWith(() => setup),
+      proxiesActionProvider.overrideWith(() => groups),
+      profilesStreamProvider.overrideWith((_) => db.profilesDao.query().watch()),
+      currentProfileIdProvider.overrideWith(_Selected.new),
+      initProvider.overrideWith(() => _Ready(true)),
+    ]);
+    addTearDown(c.dispose);
+    c.listen(profilesProvider, (_, _) {});
+    c.listen(groupsProvider, (_, _) {});
+    c.listen(currentProfileIdProvider, (_, _) {});
+    await c.read(profilesStreamProvider.future);
+    var active = true;
+    final port = c.read(Provider((ref) => RiverpodProfileSyncPort(
+      ref, profileDatabase: db, saveProfile: (profile, _) async => profile,
+    )));
+    Future<int> save() => port.putFileProfile(
+      profileId: 42, yamlBytes: Uint8List.fromList([1]), label: 'fixture',
+      isSessionCurrent: () => active,
+    );
+    Future<void> reused(int id) async {
+      events.add(id);
+      await pumpEventQueue();
+    }
+    await save();
+    await reused(41);
+    expect(groups.reads, 0);
+    await reused(42);
+    expect(groups.reads, 1);
+    await save();
+    c.read(groupsProvider.notifier).value = [
+      const Group(name: 'valid', type: GroupType.Selector, all: []),
+    ];
+    await reused(42);
+    expect(groups.reads, 1);
+    c.read(groupsProvider.notifier).value = [];
+    await save();
+    c.read(currentProfileIdProvider.notifier).value = 43;
+    await reused(42);
+    await save();
+    active = false;
+    await reused(42);
+    expect(groups.reads, 1);
+    expect(setup.applies, 4);
+  });
   for (final brand in ['brand_a', 'brand_b']) {
     test('$brand late save failure cleans owned file after logout', () async {
       final dir = await Directory.systemTemp.createTemp('xb-late-write-');
@@ -254,7 +323,16 @@ void main() {
           };
           inserts.onBusy = () async {
             if (scenario == 'persistent') return;
-            await holder.customStatement('ROLLBACK');
+            if (scenario == 'update') {
+              // The competing writer publishes its selection before the retry.
+              final existing = (await holder.profilesDao.get(42))!;
+              await holder.profiles.put(
+                existing.copyWith(selectedMap: {'G': 'B'}).toCompanion(),
+              );
+              await holder.customStatement('COMMIT');
+            } else {
+              await holder.customStatement('ROLLBACK');
+            }
             held = false;
             if (scenario == 'logout') current = false;
             if (scenario == 'dispose') {
@@ -293,7 +371,12 @@ void main() {
               expect(await future, savedId);
               expect(inserts.attempts, 2);
               expect(setup.applies, scenario == 'cold' ? 0 : 1);
-              if (scenario == 'update') expect(savedId, 42);
+              if (scenario == 'update') {
+                expect(savedId, 42);
+                final updated = (await db.profilesDao.get(42))!;
+                expect(updated.selectedMap, {'G': 'B'});
+                expect(updated.label, brand == 'brand_a' ? 'OmoFly' : '袋鼠加速');
+              }
               expect(container.read(currentProfileIdProvider), savedId);
               expect((await db.profilesDao.query().get()).map((p) => p.id), [
                 savedId,

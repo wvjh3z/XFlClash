@@ -279,6 +279,8 @@ class XbEmailAccountField extends StatelessWidget {
     required this.suffixes,
     required this.selectedSuffix,
     required this.onSuffixChanged,
+    this.onSuffixMenuOpened,
+    this.enabled = true,
   });
 
   final TextEditingController prefixController;
@@ -290,6 +292,8 @@ class XbEmailAccountField extends StatelessWidget {
   final String? selectedSuffix;
 
   final ValueChanged<String?> onSuffixChanged;
+  final VoidCallback? onSuffixMenuOpened;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<TextEditingValue>(
@@ -317,12 +321,15 @@ class XbEmailAccountField extends StatelessWidget {
         initialValue: selected, isExpanded: true, itemHeight: null,
         decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 16)),
         items: [for (final s in choices) DropdownMenuItem(value: s, child: Text('@$s'))],
-        onChanged: onSuffixChanged,
+        enabled: enabled,
+        onTap: enabled ? onSuffixMenuOpened : null,
+        onChanged: enabled ? onSuffixChanged : null,
       );
       // Keep the prefix in the same subtree even when typing @ hides the picker.
       return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
           Expanded(child: TextField(controller: prefixController,
+            enabled: enabled,
             keyboardType: TextInputType.emailAddress,
             decoration: const InputDecoration(labelText: '邮箱账号'))),
           if (showSuffix && !stacked) ...[const SizedBox(width: 8), SizedBox(width: suffixWidth, child: suffix())],

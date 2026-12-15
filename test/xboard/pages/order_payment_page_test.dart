@@ -21,6 +21,7 @@ import 'package:fl_clash/xboard/providers/xboard_connectivity_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
+import 'package:fl_clash/xboard/widgets/xb_theme.dart' show xbShowDialog;
 
 OrderDetail order(
   XbOrderStatus status, {
@@ -151,6 +152,7 @@ class _Harness {
     Brightness brightness = Brightness.light,
     double textScale = 1,
     double? panelWidth,
+    bool nested = false,
   }) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     tester.view.devicePixelRatio = 1;
@@ -161,6 +163,10 @@ class _Harness {
       fireImmediately: true,
     );
     mounted = true;
+    final payment = OrderPaymentPage(
+      key: const ValueKey('payment'),
+      tradeNo: tradeNo,
+    );
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
@@ -176,10 +182,11 @@ class _Harness {
             alignment: Alignment.topLeft,
             child: SizedBox(
               width: panelWidth,
-              child: OrderPaymentPage(
-                key: const ValueKey('payment'),
-                tradeNo: tradeNo,
-              ),
+              child: nested
+                  ? Navigator(onGenerateRoute: (_) => MaterialPageRoute<void>(
+                      builder: (_) => payment,
+                    ))
+                  : payment,
             ),
           ),
         ),
@@ -257,6 +264,13 @@ Future<void> tap(WidgetTester tester, String label) async {
 }
 
 Finder text(String label) => find.text(label, findRichText: true);
+
+Future<void> _backgroundAndResume(WidgetTester t) async {
+  t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+  await t.pump();
+  t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  await t.pump();
+}
 
 void main() {
   for (final (status, label) in [
@@ -406,6 +420,40 @@ void main() {
       if (state == XbOrderStatus.pending) expect(text('手续费 -¥1.00'), findsOneWidget);
     });
   }
+  for (final (rate, fee, payable) in [
+    (2.9, '¥0.15', '¥5.15'),
+    (-2.9, '-¥0.15', '¥4.85'),
+    (2.0, '¥0.10', '¥5.10'),
+  ]) {
+    _paymentTest('pending and cancellation agree on the PHP 8.2 $rate% fee', (t, h) async {
+      h.service.onRead = (_) async => XbSuccess(order(XbOrderStatus.pending, totalAmountYuan: 5));
+      h.service.onMethods = () async => XbSuccess([
+        PaymentMethodItem(id: 'rate', name: '比例渠道', feePercent: rate),
+      ]);
+      await h.mount(t, size: const Size(390, 1200));
+      expect(text(fee), findsOneWidget);
+      expect(text(payable), findsOneWidget);
+      await tap(t, '取消订单');
+      for (final label in [fee, payable]) {
+        expect(find.descendant(of: find.byType(AlertDialog), matching: text(label)), findsOneWidget);
+      }
+      await tap(t, '保留订单');
+      expect(h.service.cancellations, 0);
+    });
+  }
+
+  _paymentTest('completed order keeps the recorded fee even when the preview differs', (t, h) async {
+    final detail = order(XbOrderStatus.completed, totalAmountYuan: 5).copyWith(handlingAmountYuan: .14);
+    h.service.onRead = (_) async => XbSuccess(detail);
+    h.service.onMethods = () async => const XbSuccess([
+      PaymentMethodItem(id: 'rate', name: '比例渠道', feePercent: 2.9),
+    ]);
+    await h.mount(t, size: const Size(390, 1200));
+    expect(text('¥0.14'), findsOneWidget);
+    expect(text('¥5.14'), findsOneWidget);
+    expect(text('¥5.15'), findsNothing);
+  });
+
   _paymentTest('mobile pending amount follows the selected channel', (t, h) async {
     final detail = order(XbOrderStatus.pending, totalAmountYuan: 2).copyWith(
       balanceAmountYuan: 1,
@@ -618,6 +666,132 @@ void main() {
       expect(attempts.where((m) => m == 'launch'), hasLength(['denied','launch-error'].contains(failure) ? 1 : 0));
       expect(t.takeException(), isNull);
       await t.pump(const Duration(seconds: 4));
+    });
+  }
+
+  for (final latest in [null, XbOrderStatus.pending, XbOrderStatus.completed]) {
+    _paymentTest('首次详情挂起：${latest == null ? "未切后台" : "多次回前台后核对 $latest"}', (t, h) async {
+      final first = Completer<XbResult<OrderDetail?>>();
+      final fresh = Completer<XbResult<OrderDetail?>>();
+      final methods = Completer<XbResult<List<PaymentMethodItem>>>();
+      h.service.onRead = (_) => h.service.reads == 1 ? first.future : fresh.future;
+      h.service.onMethods = () => methods.future;
+      await h.mount(t);
+      if (latest != null) {
+        await _backgroundAndResume(t);
+        await _backgroundAndResume(t);
+      }
+      expect(h.service.reads, 1);
+      expect(h.service.methodsReads, 0);
+      first.complete(XbSuccess(order(XbOrderStatus.pending)));
+      await t.pump();
+      await t.pump();
+      methods.complete(const XbSuccess([PaymentMethodItem(id: 'alipay', name: '支付宝')]));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 350));
+      expect(text('支付宝'), findsOneWidget);
+      final pay = find.widgetWithText(FilledButton, '立即支付');
+      final cancel = find.widgetWithText(OutlinedButton, '取消订单');
+      expect(t.widget<FilledButton>(pay).onPressed != null, latest == null);
+      expect(t.widget<OutlinedButton>(cancel).onPressed != null, latest == null);
+      if (latest != null) {
+        expect(h.service.reads, 2, reason: '多次返回只合并成一次新核对，不等轮询');
+        fresh.complete(XbSuccess(order(latest)));
+        await t.pumpAndSettle();
+      }
+      if (latest == XbOrderStatus.completed) {
+        expect(text('已完成'), findsOneWidget);
+        expect(pay, findsNothing);
+        expect(cancel, findsNothing);
+      } else {
+        expect(t.widget<FilledButton>(pay).onPressed, isNotNull);
+        expect(t.widget<OutlinedButton>(cancel).onPressed, isNotNull);
+      }
+      await t.pump(const Duration(seconds: 12));
+      expect(h.service.reads, latest == null ? 1 : 2);
+      expect(h.service.methodsReads, 1);
+      expect(h.subscription.calls, latest == XbOrderStatus.completed ? 1 : 0);
+      expect(h.service.checkouts, 0);
+      expect(h.service.cancellations, 0);
+    });
+  }
+
+  for (final recover in [false, true]) {
+    _paymentTest('首次详情跨多次回前台后失败，等待${recover ? "网络恢复" : "手动重试"}且不遗留补查', (t, h) async {
+      final first = Completer<XbResult<OrderDetail?>>();
+      h.service.onRead = (_) => first.future;
+      await h.mount(t);
+      await _backgroundAndResume(t);
+      await _backgroundAndResume(t);
+      first.complete(const XbFailure(XbNetwork(XbNetworkKind.timeout, 'fixture')));
+      await t.pump();
+      await t.pump(const Duration(seconds: 12));
+      expect(text('重试'), findsOneWidget);
+      expect(h.service.reads, 1);
+      expect(h.service.methodsReads, 0);
+      h.service.onRead = (_) async => XbSuccess(order(XbOrderStatus.pending));
+      if (recover) {
+        h.container.read(networkRecoveryProvider.notifier).publish();
+      } else {
+        await tap(t, '重试');
+      }
+      await t.pumpAndSettle();
+      expect(h.service.reads, 2);
+      expect(h.service.methodsReads, 1);
+      expect(t.widget<FilledButton>(find.widgetWithText(FilledButton, '立即支付')).onPressed, isNotNull);
+      expect(t.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '取消订单')).onPressed, isNotNull);
+      expect(h.service.checkouts, 0);
+      expect(h.service.cancellations, 0);
+    });
+  }
+
+  for (final scenario in ['依次返回', '连续返回', '核对失败', '换会话']) {
+    _paymentTest('再次回前台必须核对新状态，旧待付响应不能解锁：$scenario', (t, h) async {
+      await h.mount(t);
+      final old = Completer<XbResult<OrderDetail?>>();
+      final fresh = Completer<XbResult<OrderDetail?>>();
+      h.service.onRead = (_) => h.service.reads == 2 ? old.future : fresh.future;
+      await _backgroundAndResume(t);
+      expect(h.service.reads, 2);
+      if (scenario != '依次返回') {
+        await _backgroundAndResume(t);
+        if (scenario == '连续返回') await _backgroundAndResume(t);
+        expect(h.service.reads, 2, reason: '同一订单不并发查单');
+      }
+      if (scenario == '换会话') h.auth.markAuthenticated();
+      old.complete(XbSuccess(order(XbOrderStatus.pending)));
+      await t.pump();
+      if (scenario == '依次返回') await _backgroundAndResume(t);
+      final pay = find.widgetWithText(FilledButton, '立即支付');
+      final cancel = find.widgetWithText(OutlinedButton, '取消订单');
+      expect(t.widget<FilledButton>(pay).onPressed, isNull);
+      expect(t.widget<OutlinedButton>(cancel).onPressed, isNull);
+      await t.pump();
+      if (scenario == '换会话') {
+        expect(h.service.reads, 2);
+        expect(h.subscription.calls, 0);
+        return;
+      }
+      expect(h.service.reads, 3);
+      expect(t.widget<FilledButton>(pay).onPressed, isNull);
+      expect(t.widget<OutlinedButton>(cancel).onPressed, isNull);
+      fresh.complete(scenario == '核对失败'
+          ? const XbFailure(XbServer(503, 'offline'))
+          : XbSuccess(order(XbOrderStatus.completed)));
+      await t.pumpAndSettle();
+      if (scenario == '核对失败') {
+        expect(text('重新检测'), findsOneWidget);
+        expect(t.widget<FilledButton>(pay).onPressed, isNull);
+        expect(t.widget<OutlinedButton>(cancel).onPressed, isNull);
+        expect(h.subscription.calls, 0);
+      } else {
+        expect(text('已完成'), findsOneWidget);
+        expect(pay, findsNothing);
+        expect(h.subscription.calls, 1);
+      }
+      expect(h.service.trades, ['T1', 'T1', 'T1']);
+      expect(h.service.checkouts, 0);
+      expect(h.service.cancellations, 0);
     });
   }
 
@@ -841,6 +1015,62 @@ void main() {
       expect(h.service.cancellations, 0);
       expect(h.service.checkouts, 0);
       expect(h.service.reads, 1);
+    });
+  }
+
+  for (final (choice, nested) in [
+    for (final nested in [false, true])
+      for (final choice in ['保留订单', '返回', '确认取消', '已付款', '查单失败'])
+        (choice, nested),
+  ]) {
+    _paymentTest('取消弹窗跨前后台，重新可见才核对订单：$choice nested=$nested', (t, h) async {
+      final launches = mockExternalPayment(t);
+      await h.mount(t, nested: nested);
+      h.service.onCheckout = () async =>
+          const XbSuccess(CheckoutRedirect('https://pay.invalid/order'));
+      await tap(t, '立即支付');
+      await t.pump(const Duration(seconds: 5));
+      await t.pump();
+      await tap(t, '取消订单');
+      await t.pumpAndSettle();
+      final before = h.service.reads;
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await t.pump();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      h.container.read(networkRecoveryProvider.notifier).publish();
+      await t.pump(const Duration(seconds: 6));
+      expect(h.service.reads, before);
+      expect(text('保留订单'), findsOneWidget);
+      if (choice == '已付款') {
+        h.service.onRead = (_) async => XbSuccess(order(XbOrderStatus.completed));
+      } else if (choice == '查单失败') {
+        h.service.onRead = (_) async => const XbFailure(XbServer(503, 'offline'));
+      }
+      if (choice == '返回') {
+        await t.binding.handlePopRoute();
+      } else {
+        await tap(t, choice == '保留订单' ? choice : '确认取消');
+      }
+      await t.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(h.service.checkouts, 1);
+      expect(launches.where((call) => call.method == 'launch'), hasLength(1));
+      if (choice == '确认取消') {
+        expect(h.service.cancellations, 1);
+        return;
+      }
+      expect(h.service.cancellations, 0);
+      expect(h.service.reads, before + 1);
+      if (choice == '已付款' || choice == '查单失败') {
+        expect(h.subscription.calls, choice == '已付款' ? 1 : 0);
+        return;
+      }
+      h.service.onRead = (_) async => XbSuccess(order(XbOrderStatus.completed));
+      await t.pump(const Duration(seconds: 5));
+      await t.pump();
+      await t.pump(const Duration(seconds: 10));
+      expect(h.service.reads, before + 2);
+      expect(h.subscription.calls, 1);
     });
   }
 
@@ -1193,6 +1423,274 @@ void main() {
     expect(text('旧订单套餐 · 季付'), findsNothing);
     expect(h.subscription.calls, 0);
     expect(h.service.trades, contains('T2'));
+  });
+
+  for (final resume in [false, true]) {
+    _paymentTest('结算途中${resume ? "回前台" : "恢复网络"}，释放后补查一次并恢复轮询，不打开迟到链接', (t, h) async {
+      final calls = mockExternalPayment(t);
+      final checkout = Completer<XbResult<CheckoutOutcomeUi>>();
+      final check = Completer<XbResult<OrderDetail?>>();
+      await h.mount(t);
+      h.service.onCheckout = () => checkout.future;
+      await tap(t, '立即支付');
+      await h.setOffline(t, true);
+      if (resume) t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await h.setOffline(t, false);
+      final recovery = h.container.read(networkRecoveryProvider.notifier);
+      recovery.publish();
+      if (resume) {
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      } else {
+        recovery.publish();
+      }
+      await t.pump(const Duration(seconds: 6));
+      expect(h.service.reads, 1);
+      h.service.onRead = (_) => check.future;
+      checkout.complete(const XbSuccess(CheckoutRedirect('https://pay.invalid/order')));
+      await t.pump();
+      expect(h.service.reads, 2);
+      recovery.publish();
+      await t.pump(const Duration(seconds: 6));
+      expect(h.service.reads, 2);
+      check.complete(XbSuccess(order(XbOrderStatus.pending)));
+      // When no animation is active the first pump only drains the completed
+      // read's microtasks. Render that frame without advancing the poll clock.
+      await t.pump();
+      await t.pump();
+      expect(text('订单仍待支付'), findsOneWidget);
+      expect(h.service.reads, 2, reason: '同次恢复通知不能追加查单');
+      h.service.onRead = (_) async => XbSuccess(order(XbOrderStatus.cancelled));
+      await t.pump(const Duration(seconds: 5));
+      await t.pump(const Duration(seconds: 10));
+      expect(text('已取消'), findsOneWidget);
+      expect(h.service.trades, ['T1', 'T1', 'T1']);
+      expect(h.service.checkouts, 1);
+      expect(h.service.cancellations, 0);
+      expect(calls, isEmpty);
+    });
+  }
+
+  for (final nested in [false, true]) {
+    for (final background in [false, true]) {
+      _paymentTest('补查中弹窗遮挡后恢复：嵌套=$nested，真正再次回前台=$background', (t, h) async {
+        final calls = mockExternalPayment(t);
+        final checkout = Completer<XbResult<CheckoutOutcomeUi>>();
+        final check = Completer<XbResult<OrderDetail?>>();
+        final fresh = Completer<XbResult<OrderDetail?>>();
+        await h.mount(t, nested: nested);
+        h.service.onCheckout = () => checkout.future;
+        h.service.onRead = (_) => h.service.reads == 2 ? check.future : fresh.future;
+        await tap(t, '立即支付');
+        await h.setOffline(t, true);
+        await h.setOffline(t, false);
+        final recovery = h.container.read(networkRecoveryProvider.notifier);
+        recovery.publish();
+        checkout.complete(const XbSuccess(CheckoutRedirect('https://pay.invalid/order')));
+        await t.pumpAndSettle();
+        expect(h.service.reads, 2);
+
+        final prompt = xbShowDialog<void>(
+          context: t.element(find.byType(OrderPaymentPage)),
+          brandColor: Colors.blue,
+          builder: (_) => const AlertDialog(title: Text('另一弹窗')),
+        );
+        await t.pumpAndSettle();
+        recovery.publish();
+        if (background) {
+          await _backgroundAndResume(t);
+        } else if (nested) {
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        }
+        check.complete(XbSuccess(order(XbOrderStatus.pending)));
+        await t.pumpAndSettle();
+        expect(h.service.reads, 2, reason: '不穿透弹窗发起补查');
+        Navigator.of(t.element(find.byType(AlertDialog))).pop();
+        await t.pumpAndSettle();
+        await prompt;
+        expect(h.service.reads, background ? 3 : 2);
+        if (background) {
+          expect(t.widget<FilledButton>(find.widgetWithText(FilledButton, '立即支付')).onPressed, isNull);
+          fresh.complete(XbSuccess(order(XbOrderStatus.completed)));
+          await t.pumpAndSettle();
+          expect(text('已完成'), findsOneWidget);
+          expect(h.subscription.calls, 1);
+        } else {
+          expect(text('订单仍待支付'), findsOneWidget);
+          expect(h.subscription.calls, 0);
+        }
+        expect(h.service.reads, background ? 3 : 2);
+        expect(h.service.checkouts, 1);
+        expect(h.service.cancellations, 0);
+        expect(calls, isEmpty);
+      });
+    }
+  }
+
+  for (final change in ['background', 'account', 'revision', 'order']) {
+    _paymentTest('结算恢复通知后上下文变化，不消费旧单外跳或补查：$change', (t, h) async {
+      final calls = mockExternalPayment(t);
+      final checkout = Completer<XbResult<CheckoutOutcomeUi>>();
+      await h.mount(t);
+      h.service.onCheckout = () => checkout.future;
+      await tap(t, '立即支付');
+      await h.setOffline(t, true);
+      await h.setOffline(t, false);
+      h.container.read(networkRecoveryProvider.notifier).publish();
+      switch (change) {
+        case 'background':
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        case 'account':
+          h.auth.change(AuthState.unauthenticated);
+          h.auth.change(AuthState.authenticated);
+        case 'revision':
+          h.auth.markAuthenticated();
+        case 'order':
+          await h.mount(t, tradeNo: 'T2');
+      }
+      checkout.complete(const XbSuccess(CheckoutRedirect('https://pay.invalid/order')));
+      await t.pump();
+      await t.pump(const Duration(seconds: 6));
+      expect(h.service.trades, change == 'order' ? ['T1', 'T2'] : ['T1']);
+      if (change == 'background') {
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await t.pump();
+        expect(h.service.trades, ['T1', 'T1']);
+      }
+      expect(h.service.checkouts, 1);
+      expect(calls, isEmpty);
+    });
+  }
+
+  for (final covered in [false, true]) {
+    _paymentTest('恢复网络的结算在弹窗下结束，订单重新可见才补查 covered=$covered', (t, h) async {
+      final calls = mockExternalPayment(t);
+      final checkout = Completer<XbResult<CheckoutOutcomeUi>>();
+      await h.mount(t);
+      h.service.onCheckout = () => checkout.future;
+      await tap(t, '立即支付');
+      await h.setOffline(t, true);
+      await h.setOffline(t, false);
+      if (!covered) h.container.read(networkRecoveryProvider.notifier).publish();
+      final context = t.element(find.byType(OrderPaymentPage));
+      final nav = Navigator.of(context);
+      final cover = DialogRoute<void>(
+        context: context,
+        builder: (_) => const AlertDialog(title: Text('另一弹窗')),
+      );
+      unawaited(nav.push(cover));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 350));
+      if (covered) h.container.read(networkRecoveryProvider.notifier).publish();
+      checkout.complete(const XbSuccess(CheckoutRedirect('https://pay.invalid/order')));
+      await t.pump();
+      await t.pump(const Duration(seconds: 6));
+      expect(cover.isCurrent, isTrue);
+      expect(h.service.reads, 1);
+      nav.pop();
+      await t.pumpAndSettle();
+      expect(h.service.trades, ['T1', 'T1']);
+      expect(h.service.checkouts, 1);
+      expect(calls, isEmpty);
+    });
+  }
+
+  for (final earlyRecovery in [false, true]) {
+    _paymentTest('品牌根弹窗遮挡内容导航，关窗才补查订单：提前恢复=$earlyRecovery', (t, h) async {
+      final calls = mockExternalPayment(t);
+      final checkout = Completer<XbResult<CheckoutOutcomeUi>>();
+      await h.mount(t, nested: true);
+      h.service.onCheckout = () => checkout.future;
+      await tap(t, '立即支付');
+      final recovery = h.container.read(networkRecoveryProvider.notifier);
+      if (earlyRecovery) recovery.publish();
+      final context = t.element(find.byType(OrderPaymentPage));
+      final inner = ModalRoute.of(context)!;
+      final shell = ModalRoute.of(Navigator.of(context).context)!;
+      final prompt = xbShowDialog<void>(
+        context: context,
+        brandColor: Colors.blue,
+        builder: (_) => const AlertDialog(title: Text('客服暂时不可用')),
+      );
+      await t.pumpAndSettle();
+      expect(inner.isCurrent, isTrue);
+      expect(shell.isCurrent, isFalse);
+      if (!earlyRecovery) recovery.publish();
+      checkout.complete(const XbSuccess(CheckoutRedirect('https://pay.invalid/order')));
+      await t.pump();
+      await t.pump(const Duration(seconds: 6));
+      expect(text('客服暂时不可用'), findsOneWidget);
+      expect(h.service.reads, 1);
+      expect(calls, isEmpty);
+
+      Navigator.of(t.element(find.byType(AlertDialog))).pop();
+      await t.pumpAndSettle();
+      await prompt;
+      expect(shell.isCurrent, isTrue);
+      expect(h.service.trades, ['T1', 'T1']);
+      expect(h.service.checkouts, 1);
+      expect(h.service.cancellations, 0);
+      expect(calls, isEmpty);
+    });
+  }
+
+  for (final recover in [false, true]) {
+    _paymentTest('结算链接在关窗后返回，遮挡期间仅收到探测恢复=$recover', (t, h) async {
+      final calls = mockExternalPayment(t);
+      final checkout = Completer<XbResult<CheckoutOutcomeUi>>();
+      await h.mount(t);
+      h.service.onCheckout = () => checkout.future;
+      await tap(t, '立即支付');
+      final context = t.element(find.byType(OrderPaymentPage));
+      final nav = Navigator.of(context);
+      final cover = DialogRoute<void>(
+        context: context,
+        builder: (_) => const AlertDialog(title: Text('另一弹窗')),
+      );
+      unawaited(nav.push(cover));
+      await t.pumpAndSettle();
+      // API 探测恢复不要求系统网络先切换到离线。
+      if (recover) h.container.read(networkRecoveryProvider.notifier).publish();
+      await t.pump();
+      expect(cover.isCurrent, isTrue);
+      nav.pop();
+      await t.pumpAndSettle();
+      expect(h.service.reads, 1);
+      expect(calls, isEmpty);
+
+      const url = 'https://pay.invalid/order';
+      checkout.complete(const XbSuccess(CheckoutRedirect(url)));
+      await t.pumpAndSettle();
+      if (recover) {
+        expect(calls, isEmpty);
+        expect(h.service.trades, ['T1', 'T1']);
+        expect(text('订单仍待支付'), findsOneWidget);
+      } else {
+        expect(calls.singleWhere((c) => c.method == 'launch').arguments['url'], url);
+        expect(h.service.reads, 1);
+      }
+      expect(h.service.checkouts, 1);
+      expect(h.service.cancellations, 0);
+    });
+  }
+
+  _paymentTest('取消途中恢复网络，取消成功只执行原有终态核验', (t, h) async {
+    final cancel = Completer<XbResult<bool>>();
+    await h.mount(t);
+    h.service.onCancel = () => cancel.future;
+    await tap(t, '取消订单');
+    await tap(t, '确认取消');
+    await h.setOffline(t, true);
+    await h.setOffline(t, false);
+    h.container.read(networkRecoveryProvider.notifier).publish();
+    await t.pump();
+    expect(h.service.reads, 1);
+    cancel.complete(const XbSuccess(true));
+    await t.pump();
+    await t.pump(const Duration(seconds: 10));
+    expect(text('已取消'), findsOneWidget);
+    expect(h.service.trades, ['T1', 'T1']);
+    expect(h.service.cancellations, 1);
+    expect(h.service.checkouts, 0);
   });
 
   _paymentTest('旧单结算未返回时，新单仍加载渠道且不跳转旧单收银台', (t, h) async {

@@ -49,7 +49,7 @@ void main() {
     apis = sdk.setupFor(XbScenario.loggedIn);
     http = OrderFixtureHttp();
     when(() => sdk.httpService).thenReturn(http);
-    when(() => http.getRequest(any())).thenAnswer((invocation) async {
+    when(() => http.getRequest(any(), extra: orderReadEnvelope)).thenAnswer((invocation) async {
       final uri = Uri.parse(invocation.positionalArguments.single as String);
       return orderWireDetail(tradeNo: uri.queryParameters['trade_no']);
     });
@@ -169,7 +169,7 @@ void main() {
       var n = 0;
       await auditRetryable('getOrder', (a, b) {
         when(
-          () => http.getRequest(orderDetailPath('T')),
+          () => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope),
         ).thenAnswer((_) async => throw (++n == 1 ? a : b));
       }, () => service.getOrder('T'));
       expect(n, 2);

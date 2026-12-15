@@ -37,6 +37,10 @@ void openCurrentPlanRenew(BuildContext context, WidgetRef ref) {
 
 void openCurrentTrafficReset(BuildContext context, WidgetRef ref, {bool fromNodes = false}) {
   if (ref.read(authStateProvider) != AuthState.authenticated) return;
+  if (ref.read(nodeSubscriptionProvider).blocksTrafficReset) {
+    xbToast(context, '账号或套餐状态已变化，请前往节点页查看详情');
+    return;
+  }
   final profile = ref.read(userProfileProvider);
   if (profile.isLoading || profile.hasError) {
     xbToast(context, profile.isLoading ? '正在读取当前套餐，请稍后再试' : '当前套餐资料未更新，请刷新后再试');

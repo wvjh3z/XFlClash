@@ -2,6 +2,69 @@
 
 <a id="构建失败经验索引"></a>
 
+### v0.9.5 · R96 双向写入及 SDK 联合验收（2026-12-15）
+
+- **提交与回读**：单用局部 UPSERT 可保留先写入的选择，仍不能阻止随后按旧内存整行写回标签和时间。`riverpod_profile_sync_port_selection_test.dart` 暂停有序列表回读，复现同名、改名两例；队列内合并提交元数据后，关库重开仍是新时间和手选 B。SQL 拦截器内只发起乐观手选，放行后再等待写库，避免在同一队列内互等。读取自动释放的测试流前需先建立监听。
+- **SDK 选址**：`panel_envelope_test.dart` 使用主地址 503、备用地址 200，资料及邀请接口的无标记、空数据、错误类型共六例曾先选址再拒绝；改为恢复回调内校验后均不切换。正常对照仍切换，版本与教程解码在选址前只执行一次。固定 SHA 必须包含客户端调用的 `PaymentMethodModel.calculateFeeCents`，本地检出和本地提交通过不代表 GitHub 已能拉取。
+
+### v0.9.5 · R92–R123 自有代码复核（2026-12-15）
+
+- **本地发行提交点**：`build_android_local.py` 在 APK、编号和 `completed` 都已确认后打印带中文的批次路径，ASCII 输出异常曾令命令返回 1，诊断却为 0。状态输出现在按流编码降级，断管或关闭流也不改变业务结果。`local_release_automation_test.py` 用合成 APK 比较正常输出、受限编码、流故障和同批重试；未实际打包或上传。
+- **桌面时序**：用 `setup_action_test.dart` 覆盖排除网络内的快速停启、迟到成功和显式停止打断守卫，区分仍在等待归属与已派发监听器。`proxies_action_test.dart` 要让重启复用同一控制器，再延迟新配置；只替换控制器实例会掩盖旧读取发布空组。
+- **验收夹具**：替单回环在页面离开时返回 401，原先错误要求仍已登录。契约是当前凭据条件失效、已离开的调用者不显示回执，只有换号对照保留新登录。验证 `confirmed_order_coupon_http_test.dart` 及 `order_write_envelope_http_test.dart`。教程页的原生图标守卫按整行匹配；保持原有空态与豁免范围，未改 PNG 或放宽守卫。
+
+### v0.9.5 · R67–R91 自有代码复核（2026-12-15）
+
+- **SSID 恢复**：`setup_action_test.dart` 先复现品牌端 4 个场景在守卫批准前即发布代理开启，无注入对照正常。修复后须等队列排空再统计：显式启动等待时切网曾校验两次，现只校验一次；旧网络的通过、拒绝及监听器迟到成功都不能代替当前决定。受控 Core 和状态发布检查不等同真实系统代理验收。
+
+- **组件与截图**：SDK 读取增加 `extra` 后，更新测试替身只匹配无参数调用，合法 `data:null` 对照也无法清提示；修正替身并增加冲突与裸清单负控。教程多例组件测试改用每例独立的 `FakeTokenStorage`，避免静态 ready 跨虚拟时钟挂起。共享外壳夹具原先只有节点、没有归属证据，导致节点结构缺失，首页 `12 ms` 变成 `--`，更新弹窗背景也受影响。只为已登录且存在选择的截图夹具注入已确认归属，不更新 PNG。
+
+- **本地发行**：曾在编号 19 写入失败后留下新 APK 和 `completed`、计数仍为 18。`tool/test/local_release_automation_test.py` 用合成包注入编号/报告错误、替换后 SIGTERM 和 `fsync` 期间的外部写入。先登记可逆替换，最后发布报告；验证失败保留旧状态、可重试、成功后推进编号。非合作写入与断电不具备跨文件原子性。
+- **草稿上传**：验包前一次检查无法排除草稿在验包期间公开或被同标签替换。`tool/test/sentry_release_workflow_test.py` 用离线 `gh` 替身复放，配合 `tool/test/release_pipeline_test.py` 验证按数字 ID 写入、每次写前复核及正常重跑；`python3 tool/check_release_workflow.py` 是组合入口。未执行在线发布。
+- **隔离验收**：`setup_action_test.dart` 在守卫等待期间先读运行态，批准后等待 Riverpod 通知再断言；`group_delay_retry_test.dart` 先等池派发第一项，再做 A→B→A，否则未发出请求的空列表不能证明停止补位。改动 `SetupAction` 后同步定位并重新准备隔离副本；同一测试目录的 `qa.lock` 超时且无日志不算测试失败或通过。
+
+### v0.9.5 · R49–R66 五十轮复核（2026-12-15）
+
+- **状态确认**：启动尚未到达平台、断开已排队时，两层本地标记可能都为空，平台也可能确实尚未启动。以 `riverpod_profile_sync_port_cleanup_test.dart` 挂起启动、排队断开、清理、再释放并拒绝停止；原来丢失文件、行和索引，现在三者保留。`setup_action_test.dart` 另核对超时、快速切换排除 Wi-Fi、启动被拒仍保留配置应用。测试容器要注入 `TestCommonAction`，否则流量计时器会误触发原生路径插件。弱监听可能让 `ref.exists` 为真，检测是否发起资料请求应直接统计读取次数。
+- **登录及订阅**：连续运行两个真实 SDK 冷恢复组件用例曾停在第二次初始化。内存存储静态 `ready` 绑定首例的虚拟时钟；`xb_login_progress_test.dart` 改为每例独立的 `FakeTokenStorage`，保留真实 SDK 及修订号变化。相同 YAML 的复用分支不会重发配置，必须从文件端口提交触发复验；`riverpod_profile_sync_port_busy_test.dart` 区分空组、已有组、错误 ID、会话失效。
+- **支付**：`order_payment_page_test.dart` 先复现第二次返回被第一次慢查询吞掉；补查后旧断言曾在结果渲染前检查「订单仍待支付」。在不推进轮询时钟的情况下补绘制帧，并断言同次恢复没有多发请求。分别覆盖首次加载、外层弹窗和真正二次后台恢复。`order_write_envelope_http_test.dart` 同时测 401 引发客户端清理、主动换号、取消与新建 429 的提示。
+- **构建与验收负控**：`native_hook_environment_test.py` 用真实 `go list` 和外层哈希器改变已忽略文件的标签，内层编译用合成工具；`--scenario network` 删除主动取消后原先仍可等到超时通过，现须在传输超时前失败。`linux_release_packages_test.py`、`linux_appimage_readback_test.py` 须分别从成品读取品牌资源，验证缺失、错品牌、混入、链接、权限和字节。合成 DEB 正控要先满足 Helper、父目录属主与权限，避免更早的失败掩盖资源断言。
+
+### v0.9.5 · R30–R48 十轮复核（2026-12-15）
+
+客户端 `bda8f5b6`、SDK `ec88efd` 后的工作区，Linux x64 / Flutter 3.50.1。以下是可复用的验收故障和复验入口，真实发行边界见 Docs/STATUS。
+
+- **应用快照**：真实 `test/providers/setup_action_test.dart` 在模式热更新后复现 `inputsApplied()` 为 false，原因是它有意比较完整设置。登录单独比较当前 Profile 的应用快照，不改编辑器判据。更新时间变化但 YAML 摘要相同的配置不会触发新分组请求，必须在复用后通知等待者，另用错 ID、变更内容和监听已释放作对照。
+- **发行预检**：`python3 -B tool/check_release_workflow.py` 需要 PATH 中有 CMake 及对应动态库。补齐环境后首次在 `python_text_encoding_test.py` 失败，定位到 Android 双 ABI 夹具写配置和读报告时三处依赖系统编码。显式使用 UTF-8 后原入口 283 项全过，无跳过。不能只用 Android 分项成功代替共享入口。
+- **失效与发布**：`test/providers/proxies_action_test.dart` 先复现同配置倒序及配置往返两次 `fresh` 被 `old` 覆盖。发布前检查请求号与选择代次，失效后停止重试。更换 Core 的测试须保留容器原有全部 override。`xb_login_progress_test.dart` 曾四次发现手工配置可通过归属检查但连接球仍禁用，须实际点击并验证只启动一次、不冒充订阅就绪。`riverpod_profile_sync_port_cleanup_test.dart` 使用真实动作、临时文件与两库，验证手动断开回滚、拒停、原生未确认和成功后清理。
+- **写入**：`order_write_envelope_http_test.dart` 以 `422` 畸形校验字段复现二次创建，保留合法字段错误和限流对照。SDK 严格分析要求空映射、空列表夹具显式标注类型。`order_payment_page_test.dart`、`order_list_force_refresh_test.dart` 要分别控制根弹窗、网络恢复、详情返回和列表请求完成顺序。
+- **发行与增量构建**：`android_release_contract_test.py` 用不可达注册和初始化完成前解绑区分“存在调用”与“实际完成绑定”。`linux_release_packages_test.py` 同时核对 Helper 文件和父目录；RPM 的安装属主来自包头。`xb_update_package_test.dart` 核对截断至超级块、少一字节、完整及带填充。`native_hook_environment_test.py` 用真实外层哈希器复核新增 Go/Rust 文件，另测自定义 Cargo 目标目录不会导致无修改也重编。
+- **探针与隔离**：仅预热首个启动会话泄漏时，原探针自检报 `undetected: ['retained launch']`。保留该批弱引用供后续逐批复查，增长指标仍排除预热。隔离 Flutter 副本在 `flutter_check.py` 恢复 pubspec 前不可被另一个准备步骤同步；即使断言全部通过，包装器报 `Pubspec changed during checks` 仍须核对文件并串行复跑。Windows 双进程验收必须使用 `--require-native`，避免条件不符时跳过并返回成功。
+
+### v0.9.5 · R13–R29 修复后的独立复核（2026-12-15）
+
+客户端 `bda8f5b6`、SDK `ec88efd` 后的工作区。Linux x64 / Flutter 3.50.1，非正式打包。编号对应本次五轮审查，不沿用旧版 UI 审计编号。
+
+**前台更新检查**：首轮完整组合 5147 通过、17 跳过、1 失败，`bootstrap_async_phase_test.dart` 单跑复现。原夹具让所有探测立即成功，又在一次事件循环后断言 API 未就绪；R24 复用已完成的 ABI 探测后，更新请求已经发生。改为阻塞实际 resumed 发起的出厂 API 探测，明确验证探测中无请求、成功后一次请求，并结束启动阶段后再次恢复，防止启动缓存掩盖节流失效。生产门禁未放宽。
+
+- **交易和生命周期**：`order_write_envelope_http_test.dart` 使用真实 SDK 和回环 HTTP。不要在已安装 Flutter 默认 HTTP 替身的 Widget 进程统计 POST；先确认服务端确实收到首个请求。原 `status:null` 替单两次提交出现两次 save；修复后仅首个 save，未确认阶段只读。`order_payment_page_test.dart` 中根导航确认框下的内层路由仍可报告当前，最初单层通过、双层五项失败。显式跟踪取消框，核对返回、保留、确认、已付款和查单失败。
+- **写入取消**：R16 将即时停用结论移入数据库持有的队列。严格禁止在失效 Ref 上推定已停用后，`riverpod_profile_sync_port_busy_test.dart` 两品牌的 `dispose` 用例发现新建行未提交也被当成已有配置。仅对新分配、非服务预留且主库无行的写入回滚自身文件；已有配置仍须有同 ID 的停用确认。与 `riverpod_profile_sync_port_cleanup_test.dart` 和 `xboard_subscription_service_test.dart` 合跑，核对跨实例、转属、旧写入、释放 Ref 与清理队列不互等。
+- **原生替身**：`brand_paths_test.dart` 使用内存偏好分别模拟 clear 拒绝和返回成功但重读仍有值。最初不完整的抽象替身缺 remove/setValue，已换为真正的内存实现。`windows_data_activation_test.dart` 把缺插件（抛 MissingPluginException）与平台不回复分开，后者需显式推进测试时钟。移除消息处理器可能挂起测试引擎，不能替代缺插件响应。ABI 缓存使检查版本接口更早返回，`xb_update_service_test.dart` 要用同一 `runAsync` 时钟创建和完成请求闸门，不能依赖 uname 执行耗时。
+- **发行工具**：`android_release_contract_test.py` 分别变异 ABI 标签、四个必需库、注册类型、通道绑定及条件分派；真实 Kotlin 最小替身经 SDK 36/37 D8、R8 验证。`linux_release_packages_test.py`、`linux_appimage_readback_test.py` 检查清单与读取权限、运行文件执行位及格式架构。`native_hook_environment_test.py` 必须对真实 Flutter 哈希器验证配置新增/删除、同长度同时间戳变更、非法清单恢复。配置缺失且不能建链接时直接跟踪缺失路径，允许保守重查；已确认产物不因此重编。真实成品、权限和设备边界见 Docs/STATUS。
+
+### v0.9.5 · R1–R12 三日复核：恢复、协议和平台夹具（2026-12-14 起）
+
+客户端 `bda8f5b6`、SDK `ec88efd` 后工作区。Linux x64 / Flutter 3.50.1，非正式出包。以下验证复用隔离生成物；SDK 依赖须同步本次改动，旧发行锁不包含此次修复。
+
+**复核发现的二次缺口**：停用失败碰上文件已替换、主库尚未提交时，原取消路径会放弃恢复并清理备份。`riverpod_profile_sync_port_cleanup_test.dart` 现在以真实文件和主库写入屏障核对提交成功、失败及外部变动，原记录无法确认时不覆盖，保留恢复材料。启动平台信号首次接入后，通道有回复两组均无残留，但挂起回执的每批 4 个会话均残留。平台回调改持弱引用桥接器，资源探针在 GC 后才答复，原反例残留回到零。`python3 tool/check_resource_leaks.py --verify-detector` 仍须先检出四种刻意泄漏。
+
+**安装检查负控**：只找注册和字符串会误放行未绑定 `setMethodCallHandler` 的插件，纯 ARM 检查也会误拒本地 x64。使用 `tool/test/android_release_contract_test.py` 分别验证 ABI、注册实例、处理器绑定、方法比较、合并权限和 XML 限定范围。合成 R8 若以恒为 null 的注册表充当正控，优化会删除有效注册路径；应传入运行时注册表与方法名，再核对真实 DEX 指令。不能据此放宽对正式文件的检查。
+
+- **偏好与锁**：`xb_corrupt_preferences_test.dart` 先阻断原子替换。旧回调成功返回但删除了数据库和 Profile，损坏 JSON 仍导致下一次迁移失败。确认清理现先走存储队列，阻断写入须失败并保留原数据；移除阻断后用全新偏好实例验证。另用同品牌旧密文验证，重置需原子保留禁止再次导入的标记，否则旧账号会在下一次迁移时恢复。Linux 的 `XB_NATIVE_ID` 会让路径绕过 `AppPath.supportDirectory` 替身；旧锁夹具在断言前就创建了 `FlClash.lock` 目录。故障用例必须先核对临时根，带品牌 ID 时跳过这两份路径替身测试。验证真实品牌分流只能在单独的临时 XDG 根进行。
+- **协议与支付**：`write_recovery_http_test.dart` 中无状态字段的 `{data:{type,data}}` 比直接 mock 多一层 SDK 通用包装，初次严格校验误判为未确认；进一步验证 `status/success` 矛盾和分页包裹的冲突类型后，结算改为直接核验解混淆后的原始封套，避免通用归一化吞掉信息。明确类型 0/1 的合法地址可用，缺失类型必须一次 POST 后只读核对。`order_payment_page_test.dart` 分别在联网前后盖住订单：前台遮挡仅记录补查意图，后台回前台由生命周期处理。曾在后台也更新意图导致状态反馈回归，已恢复共用监听的前台过滤。
+- **静态检查**：SDK 原基线严格分析 7 条，新增测试另有 1 条空列表类型推断告警；显式类型、移除默认参数及补齐花括号后 `dart analyze --fatal-infos lib test` 无问题，非集成组通过。客户端图标、圆角和排版登记只按同一职责替换行、删除旧项，未扩大豁免或更新截图。
+- **桌面与安装**：客服测试原先只识别单行 Dart 调用，改为核对同一方法名、参数与可选尾逗号，补验早期信号常量；Windows 测试替身同步补消息委托注册及注销。白名单不能把 Windows 同一路径同时列为历史和活动文件。Android 必须使用匹配 Build Tools 的 `aapt` 与 `dexdump`；合成 DEX、资源及 ELF 正负控不能替代真实混淆 APK、双 ABI 和设备安装。
+
 ### v0.9.5 · 桌面恢复与符号缓存复核（2026-12-14）
 
 `3083c52d` 后工作区，Linux x64 / Flutter 3.50.1，非出包任务。

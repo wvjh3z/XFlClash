@@ -74,6 +74,7 @@ class ProxiesAction extends _$ProxiesAction {
   final Map<String, _ProxySelectionRequest> _latestSelections = {};
   int _selectionEpoch = 0;
   int _selectionOrder = 0;
+  int _groupRead = 0;
 
   @override
   void build() {
@@ -89,6 +90,9 @@ class ProxiesAction extends _$ProxiesAction {
     });
     ref.listen(coreStatusProvider, (_, next) {
       if (next != CoreStatus.connected) {
+        // Restarts reuse the controller. Retire earlier reads here; initCore
+        // can still read groups while startCore is connecting.
+        _groupRead++;
         cancelDelayTests();
       }
     });
@@ -195,9 +199,16 @@ class ProxiesAction extends _$ProxiesAction {
   }
 
   Future<void> updateGroups() async {
+    // The selection epoch also covers A -> B -> A and Core replacement.
+    // Within one epoch only the most recently requested snapshot may publish.
+    final epoch = _selectionEpoch;
+    final read = ++_groupRead;
+    bool current() =>
+        ref.mounted && epoch == _selectionEpoch && read == _groupRead;
     try {
-      ref.read(groupsProvider.notifier).value = await retry(
+      final groups = await retry<List<Group>>(
         task: () async {
+          if (!current()) return [];
           final sortType = ref.read(
             proxiesStyleSettingProvider.select((state) => state.sortType),
           );
@@ -223,8 +234,9 @@ class ProxiesAction extends _$ProxiesAction {
             return [];
           }
         },
-        retryIf: (res) => res.isEmpty,
+        retryIf: (res) => current() && res.isEmpty,
       );
+      if (current()) ref.read(groupsProvider.notifier).value = groups;
     } catch (e) {
       // The Core failure path already runs inside the retry task above; a
       // throw here only means ref.read hit a disposed container or the

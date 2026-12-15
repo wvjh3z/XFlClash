@@ -307,20 +307,7 @@ class _PlanDetailPageState extends ConsumerState<PlanDetailPage> {
 
   int get _subtotalCents => orderQuoteCents(_selected.amountYuan)!;
 
-  /// Integer-cent estimate only; the panel may apply account credits and
-  /// discounts or round the coupon differently when it creates the order.
-  int get _discountCents {
-    final c = _coupon;
-    if (c == null) return 0;
-    final estimate =
-        c.discountAmountCents ??
-        switch (c.type) {
-          1 => c.value,
-          2 => _subtotalCents * c.value ~/ 100,
-          _ => 0,
-        };
-    return estimate.clamp(0, _subtotalCents);
-  }
+  int get _discountCents => _coupon?.estimatedDiscountCents(_subtotalCents) ?? 0;
 
   int get _estimatedCents => _subtotalCents - _discountCents;
 

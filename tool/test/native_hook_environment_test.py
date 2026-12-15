@@ -3,6 +3,7 @@
 Only compiles a tiny fake rustup executable; never compiles a client/core or
 uploads symbols. Target files are fixtures, not real PDB/DWARF verification.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -189,6 +190,207 @@ class HookBoundaryTests(unittest.TestCase):
         self.configure()
         self.assertTrue(self.fixture('helper','windows')['rebuilt'])
 
+    def record_go(self, platform, deps, hashes):
+        started = time.time_ns() // 1000
+        data = self.fixture('go', platform)
+        files = {Path(p).as_uri() for p in data['outputs']}
+        self.assertLessEqual(files, set(data['dependencies']))
+        self.assertIn((self.root/'core/cmd/core/main.go').as_uri(), data['dependencies'])
+        data['started_us'] = started
+        deps.write_text(json.dumps(data), encoding='utf-8')
+        self.probe('record', deps, hashes)
+        return data
+
+    def test_setup_tracks_source_additions_and_settles(self):
+        # Exercise the production dependency report and Flutter's real, shallow
+        # directory hashing. Keep config present even on linkless Windows hosts.
+        (self.root/'build_config.yaml').write_bytes(b'tags: ""\n')
+        package = self.root/'core/cmd/core'
+        helper = self.root/'services/helper'
+        src = helper/'src'
+        src.mkdir()
+        (src/'main.rs').write_bytes(b'fn main() {}\n')
+        deps, hashes = self.root/'go-deps.json', self.root/'go-hashes.json'
+
+        def settle(rebuilt):
+            self.assertEqual(self.record_go('linux', deps, hashes)['rebuilt'], rebuilt)
+            stable = self.record_go('linux', deps, hashes)
+            self.assertFalse(stable['rebuilt'])
+            self.assertFalse(self.probe('check', deps, hashes)['invalidated'])
+            return stable['dependencies']
+
+        settle(True)
+        # Build noise must not become a source dependency.
+        (self.root/'unrelated.log').touch()
+        (helper/'target/scratch').touch()
+        self.assertFalse(self.probe('check', deps, hashes)['invalidated'])
+        for path, content in (
+            (package/'extra.go', b'package main\nfunc init() {}\n'),
+            (src/'extra.rs', b'pub fn extra() {}\n'),
+            (helper/'build.rs', b'fn main() {}\n'),
+        ):
+            with self.subTest(source=path.name):
+                path.write_bytes(content)
+                invalidated = self.probe('check', deps, hashes)['invalidated']
+                self.assertIn(path.as_uri(), settle(True))
+                self.assertTrue(invalidated)
+
+        # An empty subdirectory changes the hook's watch set, not the binaries.
+        (package/'assets').mkdir()
+        with self.subTest(source='go subdirectory'):
+            self.assertTrue(self.probe('check', deps, hashes)['invalidated'])
+        settle(False)
+        nested = src/'bin/new'
+        nested.mkdir(parents=True)
+        self.assertTrue(self.probe('check', deps, hashes)['invalidated'])
+        settle(False)
+        main = nested/'main.rs'
+        main.write_bytes(b'fn main() {}\n')
+        self.assertTrue(self.probe('check', deps, hashes)['invalidated'])
+        self.assertIn(main.as_uri(), settle(True))
+
+    def test_go_outer_cache_tracks_in_place_build_constraint_changes(self):
+        go = shutil.which('go')
+        self.assertIsNotNone(go, 'Pinned Go is required for build constraint selection')
+        self.configure(goList=go)
+        (self.root/'build_config.yaml').write_bytes(b'tags: ""\n')
+        package = self.root/'core/cmd/core'
+        package.mkdir(parents=True)
+        source = package/'optional.go'
+        ignored = b'//go:build windows\n\npackage main\nfunc init() {}\n'
+        source.write_bytes(ignored)
+        unrelated = self.root/'core/unimported/other.go'
+        unrelated.parent.mkdir()
+        unrelated.write_bytes(b'package other\n')
+        deps, hashes = self.root/'go-deps.json', self.root/'go-hashes.json'
+
+        def settle(rebuilt):
+            self.assertEqual(self.record_go('linux', deps, hashes)['rebuilt'], rebuilt)
+            stable = self.record_go('linux', deps, hashes)
+            self.assertFalse(stable['rebuilt'])
+            self.assertFalse(self.probe('check', deps, hashes)['invalidated'])
+            return stable['dependencies']
+
+        dependencies = settle(True)
+        self.assertNotIn(unrelated.as_uri(), dependencies)
+        unrelated.write_bytes(b'package other\nconst X = 1\n')
+        self.assertFalse(self.probe('check', deps, hashes)['invalidated'])
+
+        # Preserve both size and mtime: the shallow package directory hash
+        # cannot see this transition. Probe before forcing the inner build.
+        stat = source.stat()
+        source.write_bytes(ignored.replace(b'windows', b'linux  '))
+        os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        invalidated = self.probe('check', deps, hashes)['invalidated']
+        self.assertIn(source.as_uri(), settle(True))
+        self.assertTrue(invalidated, 'outer cache missed activation despite inner rebuild')
+
+        source.write_bytes(ignored)
+        self.assertTrue(self.probe('check', deps, hashes)['invalidated'])
+        self.assertIn(source.as_uri(), settle(True))
+        # Changes that leave the file excluded request a recheck, not a build.
+        source.write_bytes(ignored + b'// still ignored\n')
+        self.assertTrue(self.probe('check', deps, hashes)['invalidated'])
+        settle(False)
+
+    def test_helper_custom_target_tree_is_not_a_source_dependency(self):
+        helper = self.root/'services/helper'
+        output = helper/'cache/cargo-out'
+        (self.root/'build_config.yaml').write_bytes(b'tags: ""\n')
+        environment = json.loads(self.env_input.read_text(encoding='utf-8'))
+        environment['CARGO_TARGET_DIR'] = 'cache/cargo-out'
+        self.env_input.write_text(json.dumps(environment), encoding='utf-8')
+        self.probe('filter', self.env_input, self.env_output)
+        self.environment = json.loads(self.env_output.read_text(encoding='utf-8'))
+        self.assertEqual(self.environment['CARGO_TARGET_DIR'], 'cache/cargo-out')
+
+        deps, hashes = self.root/'go-deps.json', self.root/'go-hashes.json'
+        self.assertTrue(self.record_go('linux', deps, hashes)['rebuilt'])
+        stable = self.record_go('linux', deps, hashes)
+        private = next(Path(p) for p in stable['outputs'] if output in Path(p).parents)
+        self.assertIn(private.as_uri(), stable['dependencies'])
+        self.assertFalse(stable['rebuilt'])
+        self.assertFalse(self.probe('check', deps, hashes)['invalidated'])
+        (output/'scratch').touch()
+        self.assertFalse(self.probe('check', deps, hashes)['invalidated'])
+        self.assertFalse(self.record_go('linux', deps, hashes)['rebuilt'])
+        (output.parent/'sibling.rs').touch()
+        self.assertTrue(self.probe('check', deps, hashes)['invalidated'])
+        self.assertTrue(self.record_go('linux', deps, hashes)['rebuilt'])
+
+    def test_no_link_support_does_not_prevent_default_build(self):
+        # Refuse the link without requiring admin privileges or changing ACLs.
+        blocked = self.root/'.dart_tool/setup_build_cache/v1/optional'
+        blocked.parent.mkdir(parents=True, exist_ok=True)
+        blocked.write_bytes(b'not a directory')
+        config = self.root/'build_config.yaml'
+        deps, hashes = self.root/'go-deps.json', self.root/'go-linkless.json'
+        data = self.record_go('windows', deps, hashes)
+        self.assertIn(config.as_uri(), data['dependencies'])
+        self.assertFalse(config.exists())
+        self.assertFalse(self.record_go('windows', deps, hashes)['rebuilt'])
+        config.write_bytes(b'core_name: ChangedCore\n')
+        self.assertTrue(self.probe('check', deps, hashes)['invalidated'])
+        self.assertTrue(self.record_go('windows', deps, hashes)['rebuilt'])
+        self.assertFalse(self.record_go('windows', deps, hashes)['rebuilt'])
+        self.assertFalse(self.probe('check', deps, hashes)['invalidated'])
+        self.assertEqual(blocked.read_bytes(), b'not a directory')
+
+    def test_go_outer_cache_tracks_optional_config_and_repairs_manifest(self):
+        for name in GO_EXTRACTOR_MODULES:
+            shutil.copyfile(ROOT/'tool'/name, self.root/'tool'/name)
+        config = self.root/'build_config.yaml'
+        deps, hashes = self.root/'go-deps.json', self.root/'go-hashes.json'
+        for platform in ('linux', 'windows', 'macos'):
+            with self.subTest(platform=platform):
+                out = self.root/'libclash'/platform
+                manifest = out/'manifest.json'
+                suffix = '.exe' if platform == 'windows' else ''
+
+                def settle(name, rebuilt):
+                    first = self.record_go(platform, deps, hashes)
+                    self.assertEqual(first['rebuilt'], rebuilt)
+                    # The runner can request one recheck for freshly written outputs.
+                    stable = self.record_go(platform, deps, hashes)
+                    self.assertFalse(stable['rebuilt'])
+                    direct_missing = not config.exists() and config.as_uri() in stable['dependencies']
+                    self.assertEqual(self.probe('check', deps, hashes)['invalidated'], direct_missing)
+                    self.assertIn(str(out/(name+suffix)), stable['outputs'])
+                    if not direct_missing:
+                        self.assertEqual(config.as_uri() in stable['dependencies'], config.exists())
+                    self.assertEqual(manifest.as_uri() in stable['dependencies'], platform != 'macos')
+                    self.assertEqual(manifest.exists(), platform != 'macos')
+
+                settle('FlClashCore', True)
+                self.assertFalse(config.exists())
+                config.write_bytes(b'core_name: AddedCore\n')
+                self.assertTrue(self.probe('check', deps, hashes)['invalidated'])
+                settle('AddedCore', True)
+                stat = config.stat()
+                config.write_bytes(b'core_name: OtherCore\n')
+                os.utime(config, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                self.assertTrue(self.probe('check', deps, hashes)['invalidated'])
+                settle('OtherCore', True)
+                config.unlink()
+                self.assertTrue(self.probe('check', deps, hashes)['invalidated'])
+                settle('FlClashCore', True)
+                self.assertFalse(config.exists())
+                if platform == 'macos':
+                    continue
+                expected = manifest.read_bytes()
+                runtime = (out/('FlClashCore'+suffix)).read_bytes()
+                self.assertEqual(json.loads(expected), {'coreSha256': hashlib.sha256(runtime).hexdigest()})
+                for replacement in (b'X'*len(expected), b'\xff', None):
+                    if replacement is None:
+                        manifest.unlink()
+                    else:
+                        stat = manifest.stat()
+                        manifest.write_bytes(replacement)
+                        os.utime(manifest, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                    self.assertTrue(self.probe('check', deps, hashes)['invalidated'])
+                    settle('FlClashCore', False)
+                    self.assertEqual(manifest.read_bytes(), expected)
+
     def test_go_production_outer_cache_recovers_symbol_bytes_and_settles(self):
         # CoreBuilder -> buildPlatform -> GoBuilder/RustBuilder are production;
         # only the external compiler/strip/extractor executables are controlled.
@@ -198,16 +400,7 @@ class HookBoundaryTests(unittest.TestCase):
             with self.subTest(platform=platform):
                 deps=self.root/'go-deps.json';hashes=self.root/'go-hashes.json'
                 def run():
-                    started=time.time_ns()//1000
-                    data=self.fixture('go',platform)
-                    # The manifest is added by buildPlatform after both builders.
-                    files={Path(p).as_uri() for p in data['outputs'] if Path(p).name!='manifest.json'}
-                    self.assertLessEqual(files,set(data['dependencies']))
-                    self.assertIn((self.root/'core/cmd/core/main.go').as_uri(),data['dependencies'])
-                    data['started_us']=started
-                    deps.write_text(json.dumps(data),encoding='utf-8')
-                    self.probe('record',deps,hashes)
-                    return data
+                    return self.record_go(platform, deps, hashes)
                 run()  # Newly produced files may conservatively require recheck.
                 settled=run()
                 self.assertFalse(settled['rebuilt'])

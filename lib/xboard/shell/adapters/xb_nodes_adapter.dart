@@ -9,20 +9,24 @@
 ///   慢节点不阻塞其余），调单节点 `proxyDelayTest`（不碰上游 `delayTest` 的 100 并发实现）。
 library;
 
+import 'dart:async';
 import 'dart:collection';
 
 import 'package:fl_clash/common/compute.dart'
     show computeRealSelectedProxyState;
 import 'package:fl_clash/models/models.dart'
-    show Delay, Group, GroupExt, Proxy, TestDelayParams;
+    show Delay, Group, GroupExt, GroupsExt, Proxy, TestDelayParams;
 import 'package:fl_clash/core/method.dart'
     show CoreMethodException, isUnansweredCoreError;
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/enum/enum.dart' show CoreStatus, GroupType, GroupName, Mode, RuleTarget;
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/foundation.dart' show mapEquals;
 import '../../providers/auth_state_provider.dart';
 import '../../providers/network_recovery_provider.dart';
+import '../../providers/subscription_sync_status.dart';
+import '../../providers/xboard_providers.dart';
+import '../../services/xboard_subscription_service.dart' show LoginProfileKind;
+import '../../services/profile_start_guard.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../tabs/home/home_latency_provider.dart';
@@ -55,12 +59,15 @@ bool _isBuiltinName(String name, Iterable<Group> groups) {
 
 final _nodesOwnerAliveProvider = Provider<bool Function()>((ref) => () => ref.mounted);
 
-/// Capture this ticket before dispatch. A fast reconnect must not revive an
-/// old pool after ProxiesAction cancelled its outstanding requests.
+/// A fast reconnect or A → B → A must never revive an old pool. Listen only
+/// for the lifetime of the operation, including the gaps between groups.
 class XbDelaySession {
   XbDelaySession._(ProviderContainer owner) : _alive = owner.read(_nodesOwnerAliveProvider) {
     _subscription = owner.listen(coreStatusProvider, (_, next) {
       if (next != CoreStatus.connected) _lost = true;
+    });
+    _profile = owner.listen(currentProfileIdProvider, (previous, next) {
+      if (previous != next) _lost = true;
     });
   }
 
@@ -71,9 +78,13 @@ class XbDelaySession {
 
   final bool Function() _alive;
   late final ProviderSubscription<CoreStatus> _subscription;
+  late final ProviderSubscription<int?> _profile;
   bool _lost = false;
   bool get current => !_lost && _alive();
-  void close() => _subscription.close();
+  void close() {
+    _profile.close();
+    _subscription.close();
+  }
 }
 
 // Presentation history only. Core selection, sorting and the home card never read it.
@@ -204,18 +215,201 @@ class XbNodesView {
   bool get isEmpty => groups.isEmpty;
 }
 
+/// The short-lived ready badge follows selection without retaining the probe.
+final loginSelectionProvider = Provider.autoDispose((ref) => ref.watch(currentProfileIdProvider));
+
+/// Groups survive logout. Login progress, home and the node list (including cold
+/// restore) share one check of ownership and the Core's applied inputs.
+final loginProfileKindProvider =
+    NotifierProvider.autoDispose<_LoginProfileKind, LoginProfileKind>(_LoginProfileKind.new);
+
+class _LoginProfileKind extends Notifier<LoginProfileKind> {
+  @override
+  LoginProfileKind build() {
+    const unknown = LoginProfileKind.unconfirmed;
+    final scope = ref;
+    final auth = scope.watch(authStateProvider);
+    final session = scope.read(authStateProvider.notifier);
+    final revision = session.sessionRevision;
+    final owner = session.displayCacheOwner;
+    if (auth != AuthState.authenticated || owner == null ||
+        !session.isSessionCurrent(revision)) {
+      return unknown;
+    }
+
+    var generation = 0;
+    var waitingForGroups = false;
+    var ownershipChecked = false;
+    final setup = scope.watch(setupActionProvider.notifier);
+    StreamSubscription<int>? reused;
+    ProviderSubscription<List<Group>>? groups;
+    ProviderSubscription<SubscriptionSyncStatus?>? sync;
+    void stopWaiting() {
+      unawaited(reused?.cancel());
+      reused = null;
+    }
+
+    void stopProbes() {
+      stopWaiting();
+      groups?.close();
+      groups = null;
+      sync?.close();
+      sync = null;
+    }
+
+    Future<void> check() async {
+      // Repeated Core publications for the same unowned profile must not
+      // cause another token/file/index read, even while the first is pending.
+      if (!scope.mounted || scope.isPaused || ownershipChecked) return;
+      final ticket = ++generation;
+      final id = scope.read(currentProfileIdProvider);
+      if (id == null || scope.read(coreStatusProvider) != CoreStatus.connected) {
+        stopProbes();
+        return;
+      }
+      groups ??= scope.listen(groupsProvider, (_, _) {
+        waitingForGroups = false;
+        unawaited(check());
+      });
+      sync ??= scope.listen(subscriptionSyncStatusProvider, (_, status) {
+        if (status?.revision == revision) {
+          ownershipChecked = false;
+          unawaited(check());
+        }
+      });
+      // Reuse is an alternative to the next Core group publication. It is
+      // relevant only until the selected profile has actually been applied.
+      reused ??= setup.reusedProfiles.listen((applied) {
+        if (!scope.mounted || scope.isPaused ||
+            scope.read(currentProfileIdProvider) != applied) {
+          return;
+        }
+        waitingForGroups = false;
+        unawaited(check());
+      });
+      if (waitingForGroups || scope.read(groupsProvider).isEmpty) return;
+      bool current() => scope.mounted && ticket == generation &&
+          session.isSessionCurrent(revision) &&
+          scope.read(currentProfileIdProvider) == id;
+      try {
+        if (!await setup.profileApplied(id) || !scope.mounted || ticket != generation) {
+          return;
+        }
+        stopWaiting();
+        if (!current() || scope.isPaused) return;
+        final service = scope.read(subscriptionServiceProvider);
+        ownershipChecked = true;
+        final kind = await service.loginProfileKind(revision, id, owner);
+        if (current() && identical(scope.read(subscriptionServiceProvider), service)) {
+          // A ready view only needs identity/Core invalidation; neither group
+          // publications nor later sync completions need an ownership probe.
+          if (kind != unknown) stopProbes();
+          state = kind;
+        }
+      } catch (_) {
+        // A later apply/sync can retry; never dispatch a sync from here.
+      }
+    }
+
+    // Kept-alive tabs pause their Riverpod subscriptions via TickerMode.
+    // A raw StreamSubscription does not pause with them.
+    scope.onCancel(stopWaiting);
+    scope.onDispose(stopWaiting);
+    scope.onResume(() {
+      // Riverpod lifecycle callbacks cannot read providers. Recheck after
+      // subscriptions have resumed, and only for this same selection.
+      final ticket = generation;
+      scheduleMicrotask(() {
+        if (!scope.mounted || scope.isPaused || ticket != generation || ownershipChecked) return;
+        // A reuse notification may have been missed while the tab was hidden.
+        waitingForGroups = false;
+        unawaited(check());
+      });
+    });
+    scope.listen(currentProfileIdProvider, (_, _) {
+      // Selection precedes the debounced apply. Never relabel the old groups.
+      generation++;
+      waitingForGroups = true;
+      ownershipChecked = false;
+      state = unknown;
+      unawaited(check());
+    });
+    scope.listen(coreStatusProvider, (_, status) {
+      if (status != CoreStatus.connected) {
+        generation++;
+        stopProbes();
+        ownershipChecked = false;
+        state = unknown;
+      } else {
+        unawaited(check());
+      }
+    });
+    // WidgetRef applies the tab's initial TickerMode after subscribing.
+    // Defer until then, so a hidden first build never starts an input read.
+    unawaited(Future.microtask(check));
+    return unknown;
+  }
+}
+
+// Follow the same leaf as the line card, including a Core `now` change with
+// no profile write. Unrelated group updates do not invalidate a home sample.
+final _homeNodeProvider = Provider.autoDispose<String?>((ref) {
+  final groups = ref.watch(groupsProvider);
+  if (groups.isEmpty) return null;
+  return XbNodesAdapter._resolveSelection(
+    ref.watch(patchClashConfigProvider.select((s) => s.mode)),
+    groups,
+    ref.watch(selectedMapProvider),
+  ).node;
+});
+
 /// 节点适配器。
 class XbNodesAdapter {
   const XbNodesAdapter();
 
+  /// Re-read the same short-lived proof on taps: a profile change can precede
+  /// the next frame, and the SDK can supersede an otherwise unchanged session.
+  bool canUseNodes(WidgetRef ref, {bool listen = false}) {
+    final auth = ref.read(authStateProvider.notifier);
+    final kind = listen ? ref.watch(loginProfileKindProvider) : ref.read(loginProfileKindProvider);
+    return kind != LoginProfileKind.unconfirmed && auth.isSessionCurrent(auth.sessionRevision);
+  }
+
   /// A selector containing only built-ins or links to other groups is not
   /// evidence that the new subscription has usable routes yet.
   bool hasLoginRoutes(WidgetRef ref) {
-    final visible = ref.watch(proxiesTabStateProvider).groups;
+    return ref.watch(loginProfileKindProvider) == LoginProfileKind.subscription &&
+        _hasCurrentLoginRoutes(ref);
+  }
+
+  /// A usable manual selection stays accessible without completing login sync.
+  bool hasManualRoutes(WidgetRef ref) =>
+      ref.watch(loginProfileKindProvider) == LoginProfileKind.manual &&
+      _hasCurrentLoginRoutes(ref);
+
+  bool _hasCurrentLoginRoutes(WidgetRef ref) {
+    final auth = ref.read(authStateProvider.notifier);
+    final revision = auth.interactiveSessionRevision;
+    return revision != null && auth.isSessionCurrent(revision) && hasConnectRoutes(ref);
+  }
+
+  /// Cold restoration has no interactive revision,
+  /// and the progress probe is disposed once the subscription is ready.
+  Future<bool> confirmConnectProfile(WidgetRef ref) async {
+    final context = ref.context;
+    final id = ref.read(currentProfileIdProvider);
+    if (id == null) return false;
+    final scope = ProviderScope.containerOf(context, listen: false);
+    return await confirmProfileStart(scope, id, initializing: false) && context.mounted;
+  }
+
+  bool hasConnectRoutes(WidgetRef ref, {bool listen = true}) {
+    final resolve = listen ? ref.watch : ref.read;
+    final visible = resolve(proxiesTabStateProvider).groups;
     if (visible.isEmpty) return false;
-    final mode = ref.watch(patchClashConfigProvider.select((s) => s.mode));
+    final mode = resolve(patchClashConfigProvider.select((s) => s.mode));
     if (mode == Mode.direct) return false;
-    final groups = ref.watch(groupsProvider);
+    final groups = resolve(groupsProvider);
     final byName = {for (final group in groups) group.name: group};
     final visited = <String>{};
     bool usable(Group group) {
@@ -262,13 +456,31 @@ class XbNodesAdapter {
   ///    **若为空 → 回退该组首个真实节点**（覆盖「全局首次未手选、selectedMap 无该组」场景，
   ///    避免显示不了）。
   /// 4. 沿链下钻到真实节点（非分组名）：`node`=叶子节点名，`group`=叶子的直接父分组名。
+  ///    [firstHopOnly] 在入口组完成同一次选择解析后即返回，供全局节点列表定位。
   ///
   /// 全空（无任何组/节点）→ (null, null)。
-  ({String? node, String? group}) currentSelection(WidgetRef ref) {
-    final mode = ref.watch(patchClashConfigProvider.select((s) => s.mode));
+  ({String? node, String? group}) currentSelection(
+    WidgetRef ref, {
+    bool firstHopOnly = false,
+  }) {
     final groups = ref.watch(groupsProvider);
     if (groups.isEmpty) return (node: null, group: null);
-    final selectedMap = ref.watch(selectedMapProvider);
+    return _resolveSelection(
+      ref.watch(patchClashConfigProvider.select((s) => s.mode)),
+      groups,
+      ref.watch(selectedMapProvider),
+      firstHopOnly: firstHopOnly,
+    );
+  }
+
+  static ({String? node, String? group}) _resolveSelection(
+    Mode mode,
+    List<Group> groups,
+    Map<String, String> selectedMap, {
+    bool firstHopOnly = false,
+    Map<String, String>? hops,
+  }) {
+    if (groups.isEmpty) return (node: null, group: null);
 
     Group? byName(String name) {
       for (final g in groups) {
@@ -290,19 +502,10 @@ class XbNodesAdapter {
     String? parentGroup;
     final seen = <String>{}; // 防环。
     while (cur != null && seen.add(cur.name)) {
-      final hasExplicit =
-          selectedMap.containsKey(cur.name) &&
-          selectedMap[cur.name]!.isNotEmpty;
-      // 每层选中优先级：
-      // ① 用户显式选择（selectedMap 有值）→ 尊重（含主动选 DIRECT）；
-      // ② 否则 core 运行值 now（computed 组语义）；
-      // ③ 若①②落空或解析到内置项(DIRECT 等) 且非用户显式 → 回退首个真实节点
-      //    （不默认直连：用户用 VPN 不会想只直连）。
-      var selected = cur.getCurrentSelectedName(selectedMap[cur.name] ?? '');
-      if (selected.isEmpty || (!hasExplicit && _isBuiltinName(selected, [cur]))) {
-        selected = _firstRealNode(cur);
-        if (selected.isEmpty) return (node: null, group: null);
-      }
+      final selected = _currentMember(cur, selectedMap[cur.name] ?? '');
+      if (selected.isEmpty) return (node: null, group: null);
+      hops?[cur.name] = selected;
+      if (firstHopOnly) return (node: selected, group: cur.name);
       leaf = selected;
       parentGroup = cur.name;
       final next = byName(selected); // 仍是分组 → 继续下钻；否则就是叶子节点。
@@ -312,10 +515,22 @@ class XbNodesAdapter {
     return (node: leaf, group: parentGroup);
   }
 
+  static String _currentMember(Group group, String saved) {
+    // Computed groups prefer Core `now`, but can return the removed lock
+    // verbatim before the first readback. Never resurrect it as a leaf.
+    final selected = group.getCurrentSelectedName(saved);
+    if (selected.isEmpty ||
+        (saved.isEmpty && _isBuiltinName(selected, [group])) ||
+        (group.realNow.isEmpty && !group.all.any((p) => p.name == selected))) {
+      return _firstRealNode(group);
+    }
+    return selected;
+  }
+
   /// 取分组首个「真实可用」候选：第一个非内置项
   /// （子组名也算候选，下钻会继续解析）。**不兜底 all.first** —— 避免在用户未选时
   /// 默认落到 DIRECT（直连违背用 VPN 的初衷）。无真实候选 → 返回 ''（视为未选）。
-  String _firstRealNode(Group group) {
+  static String _firstRealNode(Group group) {
     for (final p in group.all) {
       if (p.name.isEmpty || _isBuiltin(p)) continue;
       return p.name;
@@ -405,6 +620,10 @@ class XbNodesAdapter {
       home.reset();
       return;
     }
+    // A profile switch can land between scheduling and the post-frame call.
+    // Reuse the proof before dispatch; never start a second ownership lookup
+    // between rounds when the home stops watching it.
+    if (!canUseNodes(ref)) return;
     final target = resolveMeasureTarget(ref, explicitNode: explicitNode);
     if (target == null) {
       if (active == null) home.reset();
@@ -415,19 +634,11 @@ class XbNodesAdapter {
     final core = container.read(coreHandlerProvider);
     final actions = container.read(proxiesActionProvider.notifier);
     final measuring = container.read(xbMeasuringNodesProvider.notifier);
-    final generation = home.startMeasuring();
+    final generation = home.startMeasuring(
+      route: _homeNodeProvider,
+      explicitNode: explicitNode,
+    );
     final network = container.read(verifiedRouteEpochProvider);
-    final selection = container.listen(selectedMapProvider, (previous, next) {
-      if (!mapEquals(previous, next) && home.isCurrent(generation)) {
-        // The delayed commit of our explicit selection is not a new selection.
-        if (explicitNode != null && explicitNode.isNotEmpty && previous != null) {
-          final changed = {...previous.keys, ...next.keys}
-              .where((group) => previous[group] != next[group]);
-          if (changed.length == 1 && next[changed.single] == explicitNode) return;
-        }
-        home.reset();
-      }
-    });
     bool current() =>
         home.isCurrent(generation) &&
         container.read(homeSampleReadyProvider) &&
@@ -438,7 +649,7 @@ class XbNodesAdapter {
         !container.read(suspendProvider) &&
         container.read(authStateProvider) == AuthState.authenticated &&
         identical(container.read(authStateProvider.notifier), auth) &&
-        auth.sessionRevision == revision;
+        auth.isSessionCurrent(revision);
     final proxyName = target.proxyName;
     final testUrl = target.testUrl;
     final timeout = Duration(
@@ -483,7 +694,6 @@ class XbNodesAdapter {
     } catch (_) {
       if (active == null || (context.mounted && active())) home.finish(generation, null);
     } finally {
-      selection.close();
       // A failed write or a disposed page must never skip reference-count release.
       if (showRowProgress) measuring.finish(proxyName);
       // Disposed owner / changed session may still own the latest ticket.
@@ -498,10 +708,8 @@ class XbNodesAdapter {
 
   /// 决定 [measureCurrentNodeBest] 要测的**真实节点名 + testUrl**（纯决策，无副作用、可单测）。
   ///
-  /// **关键契约（修「选 B 却测 A」bug）**：[explicitNode] 非空时**优先用它**——切换节点后
-  /// `changeProxyDebounce` 防抖未落、provider 同步帧未刷新，此刻读 [currentSelection] 仍是
-  /// **旧选中节点**。故 `selectNode` 必须传 `explicitNode=刚选的节点`，本方法才会测对节点。
-  /// [explicitNode] 为空 → 回退 [currentSelection]（连接时无切换，读当前生效即正确）。
+  /// [explicitNode] 非空时优先用它。节点页先核实该组在首页路径上，再传入解析后的叶子，
+  /// 不把独立组中同名的候选当成首页线路。未指定时按线路卡的口径读取。
   ///
   /// 解析链：候选节点经 `computeRealSelectedProxyState` 下钻到真实叶子节点；落到内置项
   /// （DIRECT 等）或为空 → 返回 null（调用方清空首页延迟）。testUrl：叶子所属组 url 优先，
@@ -512,7 +720,7 @@ class XbNodesAdapter {
   }) {
     final selNode = (explicitNode != null && explicitNode.isNotEmpty)
         ? explicitNode
-        : currentSelection(ref).node;
+        : ref.read(_homeNodeProvider);
     if (selNode == null || selNode.isEmpty) return null;
     final groups = ref.read(groupsProvider);
     if (_isBuiltinName(selNode, groups)) return null;
@@ -537,11 +745,18 @@ class XbNodesAdapter {
   /// **乐观选中（修 computed 组「选中态不立即更新」）**：url-test/fallback 组的
   /// `selectedProxyName` 优先看 core 运行值 `now`，而 `now` 要等 core 切换+测速回来才更新，
   /// 导致用户刚点的节点 UI 不立即高亮。这里改为：用户**显式锁定**（`selectedMap[组]` 非空）
-  /// 时立即返回该锁定节点（乐观），不等 core；未锁定（跟随自动）才回退 `selectedProxyName`
-  /// 取 core now。selector 组本就立即认 selectedMap，行为不变。
+  /// 且仍为成员时立即高亮，不等 core；失效键按线路卡回退，未锁定时跟随 core now。
   String? selectedName(WidgetRef ref, String groupName) {
     final explicit = ref.watch(proxyNameProvider(groupName));
-    if (explicit != null && explicit.isNotEmpty) return explicit;
+    if (explicit != null && explicit.isNotEmpty) {
+      final group = ref.watch(groupsProvider.select((groups) => groups.getGroup(groupName)));
+      // A saved lock can outlive a member. Only highlight a valid optimistic
+      // choice; falling back to Core `now` does not unlock a computed group.
+      if (group != null) {
+        if (group.all.any((p) => p.name == explicit)) return explicit;
+        return _currentMember(group, explicit);
+      }
+    }
     return ref.watch(selectedProxyNameProvider(groupName));
   }
 
@@ -652,6 +867,7 @@ class XbNodesAdapter {
     String groupName, {
     void Function(int done, int total)? onProgress,
   }) async {
+    if (!canUseNodes(ref)) return;
     final tabState = ref.read(proxiesTabStateProvider);
     final group = tabState.groups.firstWhere(
       (g) => g.name == groupName,
@@ -673,6 +889,7 @@ class XbNodesAdapter {
     required String type,
     String? testUrl,
   }) async {
+    if (!canUseNodes(ref)) return null;
     final c = ProviderScope.containerOf(ref.context, listen: false);
     final epoch = c.read(verifiedRouteEpochProvider);
     final revision = c.read(authStateProvider.notifier).sessionRevision;
@@ -715,6 +932,7 @@ class XbNodesAdapter {
     String proxyName, {
     bool computed = false,
   }) {
+    if (!canUseNodes(ref)) return;
     final next = computed
         ? (ref.read(proxyNameProvider(groupName)) == proxyName ? '' : proxyName)
         : proxyName;
@@ -722,18 +940,28 @@ class XbNodesAdapter {
     ref
         .read(proxiesActionProvider.notifier)
         .changeProxyDebounce(groupName, next);
-    // 切换节点后测一次该节点延迟（3 次取最低，刷到首页速度卡）。fire-and-forget。
-    // ⚠️ 必须传 explicitNode=next：此刻 changeProxyDebounce 防抖未落、provider 同步帧未刷新，
-    // measureCurrentNodeBest 内若走 currentSelection 会读到**旧选中节点**（表现：选 B 却在测 A）。
-    // next 为空串（computed 组解锁恢复自动）时，方法内部自动回退 currentSelection。
-    // ignore: discarded_futures
-    measureCurrentNodeBest(ref, explicitNode: next);
+    // The optimistic write precedes debounce. Only sample a pick already
+    // reflected in the home path (including nested groups). If the write or
+    // computed `now` arrives later, the route listener invalidates the old
+    // sample and visible Home fills it once.
+    final selected = ref.read(selectedMapProvider);
+    if (selected[groupName] != next) return;
+    final hops = <String, String>{};
+    final route = _resolveSelection(
+      ref.read(patchClashConfigProvider).mode,
+      ref.read(groupsProvider),
+      selected,
+      hops: hops,
+    );
+    if (!hops.containsKey(groupName) || (next.isNotEmpty && hops[groupName] != next)) return;
+    unawaited(measureCurrentNodeBest(ref, explicitNode: route.node));
   }
 
   /// 刷新（批量竞速重测延迟）。**并发池上限 10**（`_delayTestPooled`，慢节点不阻塞其余）。
   ///
   /// 对指定组（默认所有可见组）内节点批量竞速；触发后节点行延迟着色自动更新（R4.5）。
   Future<void> refresh(WidgetRef ref, {String? groupName}) async {
+    if (!canUseNodes(ref)) return;
     final tabState = ref.read(proxiesTabStateProvider);
     final container = ProviderScope.containerOf(ref.context, listen: false);
     final profileId = container.read(currentProfileIdProvider);

@@ -1,5 +1,18 @@
 import 'xb_domain_types.dart';
 
+extension CouponEstimate on CouponInfo {
+  /// The preview and replacement check must agree before the old order is
+  /// cancelled. The final amount still comes from the panel.
+  int estimatedDiscountCents(int subtotalCents) {
+    final discount = discountAmountCents ?? switch (type) {
+      1 => value,
+      2 => subtotalCents * value ~/ 100,
+      _ => 0,
+    };
+    return discount.clamp(0, subtotalCents);
+  }
+}
+
 /// Renewal identity depends on the purchased plan and its expiry. Quota is
 /// checked separately (e.g. for reset eligibility and quote changes).
 int? activePurchasePlanId(int? planId, DateTime? expiry) =>

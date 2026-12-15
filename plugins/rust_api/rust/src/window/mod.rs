@@ -41,14 +41,18 @@ pub fn listen(sink: StreamSink<WindowSignal, SseCodec>) {
     not(any(target_os = "linux", target_os = "macos", windows)),
     allow(dead_code)
 )]
-fn emit(signal: WindowSignal) {
+fn emit(signal: WindowSignal) -> bool {
     if let Some(sink) = SINK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
     {
         let _ = sink.add(signal);
+        // Even a closed sink owns this route. Only an absent listener permits
+        // the Windows startup plugin to receive an activation instead.
+        return true;
     }
+    false
 }
 
 #[cfg_attr(

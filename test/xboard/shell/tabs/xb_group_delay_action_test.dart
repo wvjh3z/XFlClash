@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/shell/adapters/xb_group_tabs.dart';
 import 'package:fl_clash/xboard/shell/adapters/xb_nodes_adapter.dart';
 import 'package:fl_clash/providers/app.dart' show coreStatusProvider;
 import 'package:fl_clash/enum/enum.dart' show CoreStatus;
@@ -16,6 +18,10 @@ class TestAdapter extends XbNodesAdapter {
   final pending = <String, Completer<void>>{};
   final progress = <String, void Function(int, int)?>{};
   int calls = 0;
+  bool allowed = true;
+
+  @override
+  bool canUseNodes(WidgetRef ref, {bool listen = false}) => allowed;
 
   @override
   Future<void> testGroupDelay(
@@ -39,6 +45,110 @@ XbGroupSummary group(String name, int count) => XbGroupSummary(
 );
 
 void main() {
+  testWidgets('a changed group list keeps the running toolbar action and its progress', (tester) async {
+    final adapter = TestAdapter();
+    final c = ProviderContainer(overrides: [xbNodesAdapterProvider.overrideWithValue(adapter)]);
+    addTearDown(c.dispose);
+    c.listen(coreStatusProvider, (_, _) {});
+    final status = c.read(coreStatusProvider.notifier)..value = CoreStatus.connected;
+    c.read(authStateProvider.notifier).markAuthenticated();
+
+    Future<void> mount({required bool extraGroup}) async {
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: c,
+        child: MaterialApp(
+          theme: buildXbTheme(brandColor: Colors.red, brightness: Brightness.light),
+          home: Scaffold(body: XbGroupTabs(
+            groups: [group('A', 3), if (extraGroup) group('B', 1)],
+            selected: 'A',
+            onSelected: (_) {},
+            groupBuilder: (_, g) => Text(g.name),
+            toolbarBuilder: (_, g, strip) => Row(children: [
+              Expanded(child: strip),
+              XbGroupDelayAction(group: g),
+            ]),
+          )),
+        ),
+      ));
+      await tester.pump();
+    }
+
+    await mount(extraGroup: false);
+    adapter.allowed = false;
+    await tester.tap(find.text('测延迟'));
+    await tester.pump();
+    expect(adapter.calls, 0);
+    adapter.allowed = true;
+    await tester.tap(find.text('测延迟'));
+    await tester.pump();
+    final first = adapter.pending['A']!;
+    final progress = adapter.progress['A']!;
+    progress(1, 3);
+    for (final extraGroup in [false, true]) {
+      await mount(extraGroup: extraGroup);
+      await tester.tap(find.byType(XbGroupDelayAction));
+      await tester.pump();
+      expect(adapter.calls, 1, reason: 'extraGroup=$extraGroup');
+      expect(find.text('测延迟 1/3'), findsOneWidget);
+    }
+    progress(2, 3);
+    await tester.pump();
+    expect(find.text('测延迟 2/3'), findsOneWidget);
+    status.value = CoreStatus.disconnected;
+    first.complete();
+    await tester.pump();
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final switchAccount in [false, true]) {
+    testWidgets('a retired group cannot update or release its replacement: switchAccount=$switchAccount', (tester) async {
+      final adapter = TestAdapter();
+      final c = ProviderContainer(overrides: [xbNodesAdapterProvider.overrideWithValue(adapter)]);
+      addTearDown(c.dispose);
+      c.listen(coreStatusProvider, (_, _) {});
+      final status = c.read(coreStatusProvider.notifier)..value = CoreStatus.connected;
+      final auth = c.read(authStateProvider.notifier)..markAuthenticated();
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: c,
+        child: MaterialApp(
+          theme: buildXbTheme(brandColor: Colors.red, brightness: Brightness.light),
+          home: Scaffold(body: Row(children: [
+            XbGroupDelayAction(group: group('A', 3)),
+            XbGroupDelayAction(group: group('B', 1)),
+          ])),
+        ),
+      ));
+      final action = find.byType(XbGroupDelayAction).first;
+      await tester.tap(action);
+      await tester.pump();
+      final old = adapter.pending['A']!;
+      final oldProgress = adapter.progress['A']!;
+      if (switchAccount) {
+        auth.markUnauthenticated();
+        auth.markAuthenticated();
+      } else {
+        status.value = CoreStatus.disconnected;
+        status.value = CoreStatus.connected;
+      }
+      await tester.pump();
+      await tester.tap(action);
+      await tester.pump();
+      expect(adapter.calls, 2);
+      adapter.progress['A']!(1, 3);
+      oldProgress(3, 3);
+      await tester.pump();
+      expect(find.text('测延迟 1/3'), findsOneWidget);
+      old.complete();
+      await tester.pump();
+      expect(find.text('测延迟 1/3'), findsOneWidget);
+      expect(find.text('测延迟'), findsOneWidget); // B has no stale cooldown.
+      status.value = CoreStatus.disconnected;
+      adapter.pending['A']!.complete();
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
   testWidgets('a disconnected batch does not consume the next session cooldown', (tester) async {
     final adapter = TestAdapter();
     final c = ProviderContainer(overrides: [xbNodesAdapterProvider.overrideWithValue(adapter)]);

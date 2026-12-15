@@ -7,7 +7,11 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
 #include <variant>
+
+#include "data_owner.h"
 
 namespace {
 
@@ -64,7 +68,8 @@ bool ShowAndActivate(HWND hwnd, bool activate) {
     return false;
   }
   // ShowWindow returns the previous visibility and may re-enter window code.
-  ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+  ShowWindow(hwnd, activate ? (IsIconic(hwnd) ? SW_RESTORE : SW_SHOW)
+                            : SW_SHOWNA);
   if (activate && IsLocalWindow(hwnd)) {
     // Foreground activation is best effort under Windows focus-stealing rules.
     SetForegroundWindow(hwnd);
@@ -75,8 +80,79 @@ bool ShowAndActivate(HWND hwnd, bool activate) {
 class XboardDesktopPlugin final : public flutter::Plugin {
  public:
   explicit XboardDesktopPlugin(Registrar* registrar)
-      : channel_(registrar->messenger(), "xboard/desktop",
+      : registrar_(registrar),
+        channel_(registrar->messenger(), "xboard/desktop",
+                 &flutter::StandardMethodCodec::GetInstance()),
+        startup_(registrar->messenger(), "xboard/desktop/startup",
                  &flutter::StandardMethodCodec::GetInstance()) {
+    const UINT activation =
+        RegisterWindowMessageW(L"xboard.desktop.startup.activate");
+    if (activation != 0) {
+      delegate_ = registrar->RegisterTopLevelWindowProcDelegate(
+          [this, activation](HWND hwnd, UINT message, WPARAM target,
+                             LPARAM) -> std::optional<LRESULT> {
+            if (owner_.Receives(hwnd, message, target) &&
+                hwnd == MainWindow(registrar_)) {
+              startup_.InvokeMethod("activateWindowsOwner", nullptr);
+              return 1;
+            }
+            if (message != activation || !IsLocalWindow(hwnd) || stopped_) {
+              return std::nullopt;
+            }
+            // Rust only sends this on the runner thread without a signal sink.
+            // Registration can precede both SetChildContent and Dart's listen.
+            if (listening_) {
+              startup_.InvokeMethod("activate", nullptr);
+            } else {
+              pending_ = true;
+            }
+            return 1;
+          });
+    }
+    startup_.SetMethodCallHandler(
+        [this](const flutter::MethodCall<Value>& call,
+               std::unique_ptr<flutter::MethodResult<Value>> result) {
+          if (call.method_name() == "registerWindowsDataOwner" ||
+              call.method_name() == "activateWindowsDataOwner") {
+            const auto* args = call.arguments();
+            const auto* identity = args ? std::get_if<std::string>(args) : nullptr;
+            if (!identity) {
+              result->Error("invalid_arguments", "Expected a data identity.");
+              return;
+            }
+            if (call.method_name() == "registerWindowsDataOwner") {
+              result->Success(Value(delegate_ && owner_.Publish(
+                  MainWindow(registrar_), *identity)));
+              return;
+            }
+            const auto sent = xboard::DataOwner::Notify(*identity);
+            if (sent.has_value()) {
+              result->Success(Value(*sent));
+            } else {
+              result->Success();
+            }
+            return;
+          } else if (call.method_name() == "listen") {
+            stopped_ = false;
+            listening_ = true;
+            if (pending_) {
+              pending_ = false;
+              startup_.InvokeMethod("activate", nullptr);
+            }
+            // Window binding and Rust stream registration are independent.
+            result->Success(Value(true));
+            return;
+          } else if (call.method_name() == "cancel") {
+            // Rust binding/first activation can retire the fallback even
+            // before the data lock completes. Keep the owner route independent.
+            stopped_ = true;
+            listening_ = pending_ = false;
+          } else {
+            result->NotImplemented();
+            return;
+          }
+          result->Success();
+        });
     channel_.SetMethodCallHandler(
         [registrar](const flutter::MethodCall<Value>& call,
                     std::unique_ptr<flutter::MethodResult<Value>> result) {
@@ -105,10 +181,23 @@ class XboardDesktopPlugin final : public flutter::Plugin {
         });
   }
 
-  ~XboardDesktopPlugin() override { channel_.SetMethodCallHandler(nullptr); }
+  ~XboardDesktopPlugin() override {
+    if (delegate_) {
+      registrar_->UnregisterTopLevelWindowProcDelegate(*delegate_);
+    }
+    startup_.SetMethodCallHandler(nullptr);
+    channel_.SetMethodCallHandler(nullptr);
+  }
 
  private:
+  Registrar* registrar_;
   flutter::MethodChannel<Value> channel_;
+  flutter::MethodChannel<Value> startup_;
+  xboard::DataOwner owner_;
+  std::optional<int> delegate_;
+  bool stopped_ = false;
+  bool listening_ = false;
+  bool pending_ = false;
 };
 
 }  // namespace

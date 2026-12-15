@@ -47,7 +47,7 @@ XFlclash 是 FlClash fork，形态 A 商业客户端在 `lib/xboard/` 中维护�
 
 ```bash
 flutter analyze lib
-python tool/flutter_check.py test/xboard/ test/sdk_contract_test.dart test/_fixtures/
+python tool/flutter_check.py test/xboard/ test/sdk_contract_test.dart test/_fixtures/ test/common/lock_test.dart test/widgets/scaffold_search_test.dart test/providers/proxies_action_test.dart test/providers/setup_action_test.dart test/plugins/code_forge/caret_scroll_test.dart plugins/rust_api/test/xboard_symbols_test.dart
 python tool/flutter_check.py --no-pub tool/test/windows_installer_metadata_test.dart tool/test/inject_desktop_brand_test.dart tool/test/inject_system_icons_cli_test.dart tool/test/prepare_release_context_test.dart
 dart --packages=.dart_tool/package_config.json tool/check_seam_imports.dart
 dart --packages=.dart_tool/package_config.json tool/check_xb_theme_entrypoints.dart
@@ -55,7 +55,7 @@ dart --packages=.dart_tool/package_config.json tool/check-line-anchors.dart
 dart --packages=.dart_tool/package_config.json tool/check-seam-whitelist.dart --baseline upstream/main
 ```
 
-不对tool/test/整目录使用flutter test：其中包含独立main脚本。上述文件清单对应模块CI；各平台附加检查以正式workflow和distributor_preflight为准，入口层级见维护流程。
+不对tool/test/整目录使用flutter test：其中包含独立main脚本。完整模块清单及品牌启动、协议开关专项以 [xboard-ci.yml](.github/workflows/xboard-ci.yml) 为准；CodeForge 需匹配的编辑器动态库。各平台附加检查以正式workflow和distributor_preflight为准，入口层级见维护流程。
 
 按改动选择必需测试；upstream/main 必须存在并代表真实上游。没有该引用时，可显式传真实上游 commit，或配置 `git config xflclash.seamBaseline <真实上游提交>` 供 pre-commit 使用；不得用当前 HEAD 冒充上游。本次 GitHub 维护的基线与验证结果见 Docs/STATUS。核心工具兼容新 Docs 和旧 `.kiro` 布局，跨布局可显式传 --anchors/--patches。
 

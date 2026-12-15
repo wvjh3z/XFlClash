@@ -11,14 +11,215 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tool'))
 from distributor_graph import resolved_packages
-from verify_linux_packages import verify, PackageError, cpio_members, verify_members
+from verify_linux_packages import verify, PackageError, cpio_members, expected_modules, verify_members
 from prepare_appimagetool import OUTPUT as APPIMAGE_TOOLS
 
 
+def write_manifest(bundle):
+    digest = hashlib.sha256((bundle/'FlClashCore').read_bytes()).hexdigest()
+    (bundle/'manifest.json').write_text('{"coreSha256":"' + digest + '"}\n', encoding='utf-8')
+
+
 class ArchiveSafetyTests(unittest.TestCase):
+    def bundle(self, root, arch='amd64'):
+        bundle = root/'build/linux'/('x64' if arch == 'amd64' else arch)/'release/bundle'
+        bundle.mkdir(parents=True)
+        for name in ('FlClash', 'FlClashCore', 'FlClashHelperService'):
+            (bundle/name).write_bytes(b'\x7fELF'+name.encode())
+        write_manifest(bundle)
+        return bundle
+
+    def test_bundle_requires_unlinked_manifest_matching_actual_core(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = self.bundle(Path(tmp))
+            manifest = bundle/'manifest.json'
+            valid = manifest.read_bytes()
+            manifest.unlink()
+            with self.assertRaisesRegex(PackageError, 'invalid_bundle_manifest'):
+                expected_modules(bundle)
+            for bad in (b'{', b'[]', b'{}', b'\xff', b'{"coreSha256":42}',
+                        b'{"coreSha256":"' + b'0'*64 + b'"}', b'{"coreSha256":"wrong",' + valid[1:]):
+                manifest.write_bytes(bad)
+                with self.assertRaisesRegex(PackageError, 'invalid_bundle_manifest'):
+                    expected_modules(bundle)
+            target = bundle/'other'
+            target.write_bytes(valid)
+            manifest.unlink()
+            manifest.symlink_to(target)
+            with self.assertRaisesRegex(PackageError, 'invalid_bundle_manifest'):
+                expected_modules(bundle)
+
+    def test_archive_manifest_location_type_bytes_and_runner_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = self.bundle(Path(tmp))
+            expected = expected_modules(bundle)
+            prefix = 'usr/share/app/'
+            runners = [(prefix, 0o40755, b'')]
+            runners.extend((prefix+p.name, 0o100755, p.read_bytes()) for p in bundle.iterdir()
+                           if p.name != 'manifest.json')
+            path = prefix+'manifest.json'
+            data = (bundle/'manifest.json').read_bytes()
+            manifest = (path, 0o100644, data)
+            verify_members(runners+[manifest], prefix, expected)
+            for bad in ([], [('usr/share/other/manifest.json', 0o100644, data)],
+                        [(path, 0o100600, data)], [(path, 0o100666, data)],
+                        [(path, 0o120777, data)], [manifest, manifest], [(path, 0o100644, b'{}')],
+                        [(path, 0o100644, data+b' ')]):
+                with self.assertRaisesRegex(PackageError, 'invalid_packaged_manifest'):
+                    verify_members(runners+bad, prefix, expected)
+            for runner in ('FlClashCore', 'FlClashHelperService'):
+                for mode in (0o100644, 0o100700, 0o100777):
+                    changed = [(p, mode if p == prefix+runner else m, d) for p, m, d in runners]
+                    with self.assertRaisesRegex(PackageError, 'packaged_runner_not_executable'):
+                        verify_members(changed+[manifest], prefix, expected)
+
+    def test_helper_and_install_directory_must_be_protected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = self.bundle(Path(tmp))
+            expected = expected_modules(bundle)
+            prefix = 'usr/share/app/'
+            directory = (prefix, 0o40755, b'')
+            files = [(prefix+p.name, 0o100755, p.read_bytes()) for p in bundle.iterdir()]
+            verify_members(files+[directory], prefix, expected)
+            for dirs in ([], [directory, directory], [(prefix, 0o40775, b'')],
+                         [(prefix, 0o40757, b'')], [(prefix, 0o40700, b'')],
+                         [(prefix, 0o120755, b'elsewhere')]):
+                with self.subTest(dirs=dirs), self.assertRaisesRegex(PackageError, 'unsafe_helper_directory'):
+                    verify_members(files+dirs, prefix, expected)
+            changed = [(p, 0o100775 if p == prefix+'FlClashHelperService' else m, d)
+                       for p, m, d in files]
+            with self.assertRaisesRegex(PackageError, 'packaged_runner_not_executable'):
+                verify_members(changed+[directory], prefix, expected)
+
+    def test_native_only_probe_can_omit_assets_but_release_requires_selected_brand(self):
+        from verify_linux_packages import bundle_fallback
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = self.bundle(Path(tmp))
+            release = {'schema_version': 1, 'flavor': 'brand_b'}
+            self.assertIsNone(bundle_fallback(bundle, {'flavor': 'brand_b'}))
+            with self.assertRaisesRegex(PackageError, 'invalid_bundle_fallback'):
+                bundle_fallback(bundle, release)
+            path = bundle/'data/flutter_assets/flavors/brand_a/assets/fallback.bin'
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'fixture')
+            self.assertEqual(bundle_fallback(bundle, {}), (path.relative_to(bundle).as_posix(), b'fixture'))
+            with self.assertRaisesRegex(PackageError, 'invalid_bundle_fallback'):
+                bundle_fallback(bundle, release)
+
+    def test_selected_fallback_is_unique_regular_readable_and_byte_exact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = self.bundle(Path(tmp))
+            expected = expected_modules(bundle)
+            prefix = 'usr/share/app/'
+            files = [(prefix, 0o40755, b'')]
+            files.extend((prefix+p.name, 0o100755, p.read_bytes()) for p in bundle.iterdir())
+            for brand in ('brand_a', 'brand_b'):
+                data = b'fixture-' + brand.encode()
+                path = f'data/flutter_assets/flavors/{brand}/assets/fallback.bin'
+                wanted = (prefix+path, 0o100644, data)
+                other = (prefix+path.replace(brand, 'other'), 0o100644, data)
+                fallback = (path, data)
+                verify_members(files+[wanted], prefix, expected, fallback=fallback)
+                for bad in ([], [other], [wanted, other], [wanted, wanted],
+                            [wanted, ('./'+prefix+path, 0o100644, data)],
+                            [('usr/share/elsewhere/'+path, 0o100644, data)],
+                            [(prefix+path, 0o100644, data+b' ')],
+                            [(prefix+path, 0o120777, data)], [(prefix+path, 0o100600, data)],
+                            [(prefix+path, 0o100666, data)]):
+                    with self.subTest(brand=brand, bad=bad), self.assertRaisesRegex(
+                            PackageError, 'invalid_packaged_fallback'):
+                        verify_members(files+bad, prefix, expected, fallback=fallback)
+
+    def test_rpm_install_attributes_must_cover_and_match_payload(self):
+        from verify_linux_packages import rpm_helper_modes
+        prefix = 'usr/share/app/'
+        parent = b'/usr/share/app\t16877\troot\n'
+        helper = b'/usr/share/app/FlClashHelperService\t33261\troot\n'
+        for header in (parent, helper, parent+helper+helper, parent+helper+b'bad\n'):
+            with self.subTest(header=header), mock.patch('verify_linux_packages.run') as read:
+                read.return_value.stdout = header
+                with self.assertRaisesRegex(PackageError, 'invalid_rpm_helper_metadata'):
+                    rpm_helper_modes('app.rpm', prefix)
+        with mock.patch('verify_linux_packages.run') as read:
+            read.return_value.stdout = parent+helper.replace(b'33261', b'33277')
+            modes = rpm_helper_modes('app.rpm', prefix)
+        with self.assertRaisesRegex(PackageError, 'invalid_rpm_helper_metadata'):
+            verify_members([(prefix+'FlClashHelperService', 0o100755, b'')], prefix, {}, rpm_modes=modes)
+
+    def test_deb_and_rpm_install_ownership_comes_from_package_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = self.bundle(root)
+            prefix = 'usr/share/app'
+            helper = prefix+'/FlClashHelperService'
+            files = [(prefix, 0o40755, b'')]
+            files.extend((prefix+'/'+p.name, 0o100755, p.read_bytes()) for p in bundle.iterdir())
+            context = dict(arch='amd64', package_app_name='app', product_version='0.0.1', build_number=30)
+            for kind in ('deb', 'rpm'):
+                package = root/('app.'+kind)
+                package.touch()
+                for nonroot in (None, prefix, helper):
+                    def read(args, stdout):
+                        if args[0] == 'dpkg-deb' and args[1] == '--fsys-tarfile':
+                            with tarfile.open(fileobj=stdout, mode='w') as archive:
+                                for name, mode, data in files:
+                                    entry = tarfile.TarInfo('./'+name)
+                                    entry.uid = 1002 if name == nonroot else 0
+                                    entry.type = tarfile.DIRTYPE if name == prefix else tarfile.REGTYPE
+                                    entry.mode = mode & 0o777
+                                    entry.size = len(data)
+                                    archive.addfile(entry, io.BytesIO(data))
+                            return
+                        if args[0] == 'rpm2cpio':
+                            return
+                        field = args[-1] if kind == 'deb' else args[3]
+                        if 'FILENAMES' in field:
+                            data = ''.join(f'/{name}\t{mode}\t{"builder" if name == nonroot else "root"}\n'
+                                           for name, mode, _ in files).encode()
+                        else:
+                            data = {'Version': b'1:0.0.1+30', 'Architecture': b'amd64',
+                                    '%{EPOCH}:%{VERSION}-%{RELEASE}': b'1:0.0.1-30', '%{ARCH}': b'x86_64'}[field]
+                        return subprocess.CompletedProcess(args, 0, stdout=data)
+
+                    payload = files+[('usr/bin/app', 0o120777, b'/usr/share/app/FlClash')]
+                    with self.subTest(kind=kind, nonroot=nonroot), \
+                            mock.patch('verify_linux_packages.run', side_effect=read), \
+                            mock.patch('verify_linux_packages.cpio_members', return_value=payload):
+                        if nonroot is None:
+                            verify(dict(context, targets=[kind]), root, root/'build')
+                        else:
+                            with self.assertRaisesRegex(PackageError, 'invalid_helper_owner'):
+                                verify(dict(context, targets=[kind]), root, root/'build')
+                            audit = json.loads((root/'build/linux-package-audit.json').read_text())
+                            self.assertEqual(audit['error']['code'], 'invalid_helper_owner')
+
+    def test_header_architecture_failure_precedes_payload_and_identifies_format(self):
+        for kind, arch, wrong in [('deb', 'amd64', b'arm64\n'), ('deb', 'arm64', b'amd64\n'),
+                                  ('rpm', 'amd64', b'aarch64')]:
+            with self.subTest(kind=kind, arch=arch), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.bundle(root, arch)
+                package = root/('app.'+kind)
+                package.touch()
+                context = {'arch':arch, 'package_app_name':'app', 'product_version':'0.0.1',
+                           'build_number':30, 'targets':[kind]}
+                metadata = {('dpkg-deb', '-f', package, 'Version'): b'1:0.0.1+30\n',
+                            ('dpkg-deb', '-f', package, 'Architecture'): wrong,
+                            ('rpm', '-qp', '--qf', '%{EPOCH}:%{VERSION}-%{RELEASE}', package): b'1:0.0.1-30.fc42',
+                            ('rpm', '-qp', '--qf', '%{ARCH}', package): wrong}
+                def read(args, stdout):
+                    return subprocess.CompletedProcess(args, 0, stdout=metadata[tuple(args)])
+                code = kind+'_architecture_mismatch'
+                with mock.patch('verify_linux_packages.run', side_effect=read), self.assertRaisesRegex(PackageError, code):
+                    verify(context, root, root/'build')
+                audit = json.loads((root/'build/linux-package-audit.json').read_text())
+                self.assertFalse(audit['passed'])
+                self.assertEqual((audit['stage'], audit['format'], audit['error']['code']), ('metadata', kind, code))
+
     def test_truncated_cpio_and_mutated_native_are_rejected(self):
         with self.assertRaises(PackageError): list(cpio_members(io.BytesIO(b'070701')))
         with self.assertRaisesRegex(PackageError,'bytes_changed'):
@@ -90,6 +291,11 @@ Future<void> main(List<String> args) async {
                     (bundle/'lib').mkdir(parents=True)
                     for name in ('FlClash','FlClashCore','FlClashHelperService','lib/test.so'):
                         shutil.copyfile(self.elf,bundle/name);(bundle/name).chmod(0o700 if '/' not in name else 0o600)
+                    write_manifest(bundle)
+                    fallback = bundle/f'data/flutter_assets/flavors/{brand}/assets/fallback.bin'
+                    fallback.parent.mkdir(parents=True)
+                    fallback.write_bytes(b'fixture-'+brand.encode())
+                    fallback.chmod(0o644)
                     (case/'assets/images').mkdir(parents=True)
                     (case/'assets/images/icon.png').write_bytes(b'public icon')
                     (case/'pubspec.yaml').write_text('name: fl_clash\nversion: 0.9.1+2026101702\ndescription: public fixture\n', encoding='utf-8')
@@ -142,10 +348,12 @@ Future<void> main(List<String> args) async {
                         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                     # Existing success evidence cannot mask a repackaged/changed native binary.
                     (bundle/'FlClashCore').write_bytes(b'\x7fELFchanged')
+                    write_manifest(bundle)
                     with self.assertRaisesRegex(PackageError,'bytes_changed'):
                         verify(context,case/'dist',case/'build')
                     # Legacy fixed version is rejected independently of byte comparisons.
                     shutil.copyfile(self.elf,bundle/'FlClashCore')
+                    write_manifest(bundle)
                     wrong={**context,'build_number':number+1}
                     with self.assertRaisesRegex(PackageError,'version_mismatch'):
                         verify(wrong,case/'dist',case/'build')
@@ -169,11 +377,26 @@ Future<void> main(List<String> args) async {
                     full={**context,'targets':['deb','appimage',*(['rpm'] if self.has_rpm else [])],'schema_version':1,'platform':'linux','flavor':brand,
                           'base_version':'0.9.1','source_revision':'a'*40,'build_tag':'202610230503',
                           'package_prefix':'omo' if brand=='brand_a' else 'ds'}
+                    # Keep every ELF and the decoded digest identical. Each real
+                    # package must still match the exact manifest from the bundle.
+                    manifest = bundle/'manifest.json'
+                    original = manifest.read_bytes()
+                    manifest.write_bytes(original+b' ')
+                    for kind in full['targets']:
+                        with self.subTest(format=kind), self.assertRaisesRegex(PackageError, 'invalid_packaged_manifest'):
+                            verify({**full, 'targets':[kind]}, case/'dist', case/'build')
+                    manifest.write_bytes(original)
+                    fallback.write_bytes(b'changed')
+                    for kind in full['targets']:
+                        with self.subTest(format=kind), self.assertRaisesRegex(PackageError, 'invalid_packaged_fallback'):
+                            verify({**full, 'targets':[kind]}, case/'dist', case/'build')
+                    fallback.write_bytes(b'fixture-'+brand.encode())
                     (case/'build/release-context.json').write_text(json.dumps(full), encoding='utf-8')
                     for action in ('normalize','verify'):
                         result=subprocess.run([sys.executable,str(ROOT/'tool/release_pipeline.py'),action],cwd=case,capture_output=True,text=True)
                         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                     (bundle/'FlClashCore').write_bytes(b'\x7fELFchanged')
+                    write_manifest(bundle)
                     result=subprocess.run([sys.executable,str(ROOT/'tool/release_pipeline.py'),'normalize'],cwd=case,capture_output=True,text=True)
                     self.assertNotEqual(result.returncode,0)
                     self.assertFalse(json.loads((case/'build/release-artifacts.json').read_text(encoding='utf-8'))['passed'])

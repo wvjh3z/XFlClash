@@ -164,7 +164,7 @@ void main() {
     ];
     await t.pumpWidget(MaterialApp(
       builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(2)),
+        data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(2)),
         child: child!,
       ),
       home: Scaffold(body: XbPlanNodesDialog(
@@ -200,6 +200,39 @@ void main() {
     ]) {
       expect(withPlanDeviceHelp(html), contains('设备同时使用<$deviceHelpTag>'));
     }
+  });
+  test('device and node notes cannot steal later rich-text field actions', () {
+    const notes = '<p>设备异常请联系客服</p><p>节点故障请重试</p>'
+        '<p>设备限制说明见下文</p><p>可用节点列表可能变动</p>';
+    expect(withPlanDeviceHelp(notes), notes);
+    const fields = '<p>💻 <b>设备</b>：个人 <b>5 台</b>设备同时使用</p>'
+        '<p>🌐 <b>可用节点</b>　<b>全节点可用</b></p>';
+    final decorated = withPlanDeviceHelp('$notes$fields');
+    expect(decorated, startsWith(notes));
+    expect(decorated, contains('个人 <b>5 台</b>设备同时使用<$deviceHelpTag>'));
+    expect(decorated, contains('<b>全节点可用</b><$planNodesTag>'));
+  });
+  test('adjacent headings do not consume another field as their value', () {
+    const fields = '<div>设备</div><div>节点：手机设备专线</div>';
+    final decorated = withPlanDeviceHelp(fields);
+    expect(decorated, contains('设备<$deviceHelpTag>'));
+    expect(decorated, contains('手机设备专线<$planNodesTag>'));
+  });
+  test('spaced notes do not take actions from adjacent inline label/value spans', () {
+    const notes = '<p>设备 异常请联系客服</p><p>节点 异常请稍候再试</p>'
+        '<p>设备 异常请联系24小时客服</p><p>节点 维护至18:00</p>';
+    expect(withPlanDeviceHelp(notes), notes);
+    const device = '<b>设备</b><span>个人 5 台设备同时使用</span>';
+    const nodes = '<b>可用节点</b><span>全节点可用</span>';
+    final decorated = withPlanDeviceHelp('$notes<p>$device</p><p>$nodes</p>');
+    expect(decorated, startsWith(notes));
+    expect(decorated, contains('$device<$deviceHelpTag>'));
+    expect(decorated, contains('$nodes<$planNodesTag>'));
+  });
+  test('compact counts keep the actions outside inline formatting', () {
+    final decorated = withPlanDeviceHelp('<p>设备<b>5台</b><br>节点数量<b>２０个</b></p>');
+    expect(decorated, contains('设备<b>5台</b><$deviceHelpTag>'));
+    expect(decorated, contains('节点数量<b>２０个</b><$planNodesTag>'));
   });
   testWidgets('inline detail actions stay with the corresponding field', (t) async {
     Future<void> show(bool actions, TargetPlatform platform, bool checkout) async {
@@ -240,11 +273,11 @@ void main() {
       t.view.physicalSize = const Size(320, 600);
       addTearDown(t.view.reset);
       await t.pumpWidget(
-        ProviderScope(
+        const ProviderScope(
           child: MaterialApp(
             home: Scaffold(
               body: XbPlanDetails(
-                plan: const PlanItem(
+                plan: PlanItem(
                   id: 1,
                   name: '示例',
                   description: '<p>💻 <b>设备</b> 个人 5 台设备同时使用</p>',

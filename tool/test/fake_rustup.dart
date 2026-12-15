@@ -14,13 +14,38 @@ void main(List<String> args) {
     return;
   }
   if (args.isNotEmpty && args.first == 'list') {
-    stdout.writeln(File('cmd/core/main.go').absolute.path);
+    // Let Go select files by build constraints in the synthetic module only.
+    // All build commands still use the controlled executable below.
+    final go = config['goList'];
+    if (go is String) {
+      final result = Process.runSync(
+        go,
+        args,
+        environment: const {
+          'GOWORK': 'off',
+          'GOPROXY': 'off',
+          'GOTOOLCHAIN': 'local',
+        },
+        stdoutEncoding: null,
+        stderrEncoding: null,
+      );
+      stdout.add(result.stdout as List<int>);
+      stderr.add(result.stderr as List<int>);
+      exitCode = result.exitCode;
+      return;
+    }
+    // The fixture package can acquire another compilation unit between runs.
+    for (final entry in Directory('cmd/core').listSync(followLinks: false)) {
+      if (entry is File && entry.path.endsWith('.go')) {
+        stdout.writeln(entry.absolute.path);
+      }
+    }
     return;
   }
   if (args.isNotEmpty && args.first == 'build') {
-    File('${control.parent.path}/go-arguments.json').writeAsStringSync(
-      jsonEncode(args),
-    );
+    File(
+      '${control.parent.path}/go-arguments.json',
+    ).writeAsStringSync(jsonEncode(args));
     final output = File(args[args.indexOf('-o') + 1]);
     output.parent.createSync(recursive: true);
     if (config['failBuild'] == true) {
@@ -63,7 +88,8 @@ void main(List<String> args) {
   } else {
     if (config['failBuild'] == true) exit(23);
     final target = args[args.indexOf('--target') + 1];
-    final directory = Directory('target/$target/release')
+    final targetDir = Platform.environment['CARGO_TARGET_DIR'] ?? 'target';
+    final directory = Directory('$targetDir/$target/release')
       ..createSync(recursive: true);
     final suffix = target.contains('windows') ? '.exe' : '';
     File('${directory.path}/helper$suffix').writeAsStringSync('binary:$target');

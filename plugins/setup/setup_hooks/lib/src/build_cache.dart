@@ -26,10 +26,12 @@ class BuildExecution {
 
   // The outer hook must hash runtime and private symbol files, not just
   // directory entries. The inner cache verifies their SHA256 separately.
-  BuildExecution withOutputsAsInputs() => BuildExecution(
+  BuildExecution withOutputsAsInputs({
+    Iterable<String> extraInputs = const [],
+  }) => BuildExecution(
     primaryOutput: primaryOutput,
     rebuilt: rebuilt,
-    inputs: {...inputs, ...outputs}.toList(),
+    inputs: {...inputs, ...outputs, ...extraInputs}.toList(),
     outputs: outputs,
   );
 }

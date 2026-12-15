@@ -97,33 +97,29 @@ class _NodesTabState extends ConsumerState<NodesTab>
   String? _selectedGroup;
   PageStorageBucket _groupScrollStorage = PageStorageBucket();
 
-  /// 待定位到的节点名（传给 XbNodeGroup 滚动居中）；消费后清空（只定位一次）。
-  String? _pendingScrollNode;
+  /// Resolve once per home tap; later selection changes must not move the list.
+  ({String group, String node})? _scrollTarget;
+  int? _handledNonce;
 
-  /// 已处理的定向请求序号（避免重复定位）。
-  int _handledNonce = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _applyTarget();
-  }
-
-  @override
-  void didUpdateWidget(covariant NodesTab oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.targetNonce != _handledNonce) {
-      setState(_applyTarget);
-    }
-  }
-
-  /// 应用首页传入的定向：切到目标分组 + 记录待滚动节点。
-  void _applyTarget() {
+  void _applyTarget(XbNodesAdapter adapter, XbNodesView view, XbGroupSummary entry) {
+    if (_handledNonce == widget.targetNonce) return;
     _handledNonce = widget.targetNonce;
-    if (widget.targetGroup != null) {
-      _selectedGroup = widget.targetGroup;
-      _pendingScrollNode = widget.targetNode;
+    _scrollTarget = null;
+    final group = widget.targetGroup;
+    final node = widget.targetNode;
+    if (group == null) return;
+    if (!view.isGlobal) _selectedGroup = group;
+    if (node == null) return;
+    if (!view.isGlobal || group == entry.name) {
+      _scrollTarget = (group: group, node: node);
+      return;
     }
+
+    // GLOBAL only displays the first hop. Use home's effective selection,
+    // not the optimistic highlight, which can outlive a subscription change.
+    final (group: root, node: member) = adapter.currentSelection(ref, firstHopOnly: true);
+    if (root != entry.name || member == null) return;
+    _scrollTarget = (group: entry.name, node: member);
   }
 
   /// 刷新 = 重拉订阅并解密写入新节点（2-A）。await sync(force) 拿状态码：
@@ -298,7 +294,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
           _releaseReadWait();
           _refreshing = false;
           _selectedGroup = null;
-          _pendingScrollNode = null;
+          _scrollTarget = null;
           _handledNonce = widget.targetNonce;
           _groupScrollStorage = PageStorageBucket();
           ref.read(subscriptionSyncStatusProvider.notifier).clear();
@@ -342,15 +338,15 @@ class _NodesTabState extends ConsumerState<NodesTab>
 
     // The login session already owns the request and its retry. Never enqueue
     // a second forced sync just because the user switched to this tab.
+    final adapter = ref.watch(xbNodesAdapterProvider);
     final progress = XbLoginProgress.nodesPanel(context);
-    if (progress != null) {
+    if (progress != null && !adapter.hasManualRoutes(ref)) {
       return Column(children: [
         const _NodesHeader(),
         Expanded(child: progress),
       ]);
     }
 
-    final adapter = ref.watch(xbNodesAdapterProvider);
     final view = adapter.nodesView(ref);
 
     final policy = view.isGlobal ? XbGroupPolicy.global : XbGroupPolicy.rule;
@@ -358,7 +354,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
     // 无节点时保留空态，刷新状态由顶部按钮表达。
     final entries = view.entryGroups;
     final groups = view.isGlobal ? view.groups : entries;
-    if (groups.isEmpty) {
+    if (groups.isEmpty || !adapter.canUseNodes(ref, listen: true)) {
       final profile = ref.watch(userProfileProvider);
       final phase = ref.watch(nodeReadPhaseProvider);
       if ((phase == NodeReadPhase.waitingForCore || phase == NodeReadPhase.coreUnavailable) &&
@@ -387,7 +383,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
         return _emptyShell(const XbEmptyState(
           icon: Icons.hourglass_empty,
           title: '本机代理内核未就绪',
-          description: '内核就绪后会继续同步线路。',
+          description: '如未自动恢复，请在内核就绪后刷新节点。',
         ));
       }
       if (phase != NodeReadPhase.idle || ref.watch(interfaceUnavailableProvider) ||
@@ -410,6 +406,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
       return _emptyShell(const XbEmptyState(icon: Icons.hourglass_empty,
         title: '线路准备中', description: '正在等待全局策略组。'));
     }
+    _applyTarget(adapter, view, entries.first);
     // Preserve browsing, then use the upstream entry if the selected group disappeared.
     final current = entries.firstWhere(
       (g) => g.name == _selectedGroup,
@@ -420,11 +417,10 @@ class _NodesTabState extends ConsumerState<NodesTab>
     );
 
     // Preserve home-to-node navigation after switching groups.
-    final scrollNode =
-        (current.name == widget.targetGroup &&
-            _pendingScrollNode != null &&
-            current.nodes.any((n) => n.name == _pendingScrollNode))
-        ? _pendingScrollNode
+    final target = _scrollTarget;
+    final scrollNode = target != null && current.name == target.group &&
+            current.nodes.any((n) => n.name == target.node)
+        ? target.node
         : null;
     final revision = ref.read(authStateProvider.notifier).sessionRevision;
     final android = Theme.of(context).platform == TargetPlatform.android;
@@ -445,7 +441,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
           groups: groups,
           policy: policy,
           selected: current.name,
-          targetNonce: _handledNonce,
+          targetNonce: widget.targetNonce,
           toolbarBuilder: singleToolbar
               ? (context, group, strip) => _NodesHeader(
                   onRefresh: _refreshNodes,
@@ -494,7 +490,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
                       scrollToNode: group.name == current.name
                           ? scrollNode
                           : null,
-                      scrollNonce: _handledNonce,
+                      scrollNonce: widget.targetNonce,
                     ),
                   ),
                 ],

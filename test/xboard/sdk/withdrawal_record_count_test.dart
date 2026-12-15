@@ -1,10 +1,17 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:fl_clash/xboard/sdk/xboard_service_impl.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
+import 'package:flutter_xboard_sdk/src/core/auth/memory_token_storage.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../_fixtures/fake_xboard_sdk.dart';
 import 'order_http_fixture.dart';
 
 void main() {
+  const rawEnvelope = {'_preserve_envelope': true};
   for (final (name, payload, expected) in <(String, Map<String, dynamic>, int?)>[
     ('zero', {'data': {'commission_balance': 0, 'balance': 99999}}, 0),
     ('below threshold', {'data': {'commission_balance': 19999}}, 19999),
@@ -19,7 +26,7 @@ void main() {
       final sdk = FakeXBoardSDK()..setupFor(XbScenario.loggedIn);
       final http = OrderFixtureHttp();
       when(() => sdk.httpService).thenReturn(http);
-      when(() => http.getRequest('/api/v1/user/info')).thenAnswer((_) async => payload);
+      when(() => http.getRequest('/api/v1/user/info', extra: rawEnvelope)).thenAnswer((_) async => payload);
       final result = await XboardServiceImpl(sdk: sdk).getWithdrawalBalanceCents();
       expect(result.isSuccess, expected != null);
       expect(result.dataOrNull, expected);
@@ -34,6 +41,48 @@ void main() {
   List<Map<String, Object>> rows(int n) => List.generate(
     n, (i) => {...detail, 'id': i + 1, 'get_amount': 100},
   );
+  for (final (name, markers, valid) in <(String, Map<String, dynamic>, bool)>[
+    ('conflict', {'status': 'success', 'success': false}, false),
+    ('reverse conflict', {'status': 'fail', 'success': true}, false),
+    ('null status', {'status': null}, false),
+    ('status only', {'status': 'success'}, true),
+    ('success only', {'success': true}, true),
+    ('consistent', {'status': 'success', 'success': true}, true),
+  ]) {
+    test('withdrawal preflight checks original HTTP markers: $name', () async {
+      SharedPreferences.setMockInitialValues({});
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final calls = <String>[];
+      server.listen((request) async {
+        await request.drain<void>();
+        calls.add('${request.method} ${request.uri}');
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode({
+          ...markers,
+          'data': request.uri.path.endsWith('/info')
+              ? {'commission_balance': 20000}
+              : {'data': rows(10), 'total': 10},
+        }));
+        await request.response.close();
+      });
+      final instance = sdk.XBoardSDK.instance;
+      await instance.initialize(
+        'http://127.0.0.1:${server.port}',
+        customStorage: MemoryTokenStorage(),
+      );
+      addTearDown(instance.dispose);
+      final service = XboardServiceImpl(sdk: instance);
+      expect((await service.getWithdrawalBalanceCents()).dataOrNull, valid ? 20000 : null);
+      expect((await service.getWithdrawalRecordCount()).dataOrNull, valid ? 10 : null);
+      expect(calls, ['GET /api/v1/user/info', 'GET $path']);
+      if (name == 'conflict') {
+        final ordinary = await instance.httpService.getRequest('/api/v1/user/info');
+        expect(ordinary['success'], isTrue, reason: 'ordinary reads retain their existing normalization');
+      }
+    });
+  }
+
   Map<String, dynamic> withLast(Map<String, Object?> last) => {
     'data': [...rows(9), {...detail, ...last}],
     'total': 10,
@@ -50,6 +99,17 @@ void main() {
     ('ten', {'data': rows(10), 'total': 10}, 10),
     ('more pages', {'data': rows(10), 'total': 27}, 10),
     ('nested', {'data': {'data': rows(9), 'total': 9}}, 9),
+    ('nested conflict', {'data': {'status': 'success', 'success': false, 'data': rows(10)}}, null),
+    ('nested without total', {'data': {'data': rows(10)}}, 10),
+    ('outer total only', {'total': 20, 'data': {'data': rows(10)}}, 10),
+    ('matching totals', {'total': 20, 'data': {'data': rows(10), 'total': 20}}, 10),
+    ('contradictory totals', {'total': 9, 'data': {'data': rows(10), 'total': 10}}, null),
+    ('both fit but disagree', {'total': 11, 'data': {'data': rows(10), 'total': 10}}, null),
+    for (final invalid in <Object?>[null, -1, '10', 10.0, false, 9007199254740992]) ...[
+      ('invalid outer total $invalid', {'total': invalid, 'data': {'data': rows(10), 'total': 10}}, null),
+      ('invalid nested total $invalid', {'total': 10, 'data': {'data': rows(10), 'total': invalid}}, null),
+      ('invalid single total $invalid', {'total': invalid, 'data': rows(10)}, null),
+    ],
     ('missing', {'total': 0}, null),
     ('missing nested data', {'data': {'total': 0}}, null),
     ('not a record', {'data': [...rows(9), null]}, null),
@@ -77,14 +137,14 @@ void main() {
     test('withdrawal and commission ledger agree: $name', () async {
       final http = OrderFixtureHttp();
       final service = serviceFor(http);
-      when(() => http.getRequest(path)).thenAnswer((_) async => payload);
+      when(() => http.getRequest(path, extra: rawEnvelope)).thenAnswer((_) async => payload);
       final result = await service.getWithdrawalRecordCount();
       expect(result.isSuccess, expected != null);
       expect(result.dataOrNull, expected);
       final ledger = await service.getCommissionRecords(pageSize: 10);
       expect(ledger.isSuccess, expected != null);
       expect(ledger.dataOrNull?.length, expected);
-      verify(() => http.getRequest(path)).called(2);
+      verify(() => http.getRequest(path, extra: rawEnvelope)).called(2);
     });
   }
 
@@ -93,7 +153,7 @@ void main() {
     final service = serviceFor(http);
     const second = '/api/v1/user/invite/details?current=2&page_size=20';
     const third = '/api/v1/user/invite/details?current=3&page_size=20';
-    when(() => http.getRequest(second)).thenAnswer((_) async => {
+    when(() => http.getRequest(second, extra: rawEnvelope)).thenAnswer((_) async => {
       'data': {
         'data': [
           {...detail, 'id': '9007199254740991', 'get_amount': '9007199254740990'},
@@ -102,20 +162,20 @@ void main() {
         'total': 22,
       },
     });
-    when(() => http.getRequest(third)).thenAnswer((_) async => {'data': [], 'total': 22});
+    when(() => http.getRequest(third, extra: rawEnvelope)).thenAnswer((_) async => {'data': [], 'total': 22});
     final records = (await service.getCommissionRecords(page: 2)).dataOrNull!;
     expect(records.map((row) => row.id), [9007199254740991, 2]);
     expect(records.map((row) => row.amountCents), [9007199254740990, 1]);
     expect(records.first.createdAt.millisecondsSinceEpoch, 1700000000000);
     expect((await service.getCommissionRecords(page: 3)).dataOrNull, isEmpty);
-    verify(() => http.getRequest(second)).called(1);
-    verify(() => http.getRequest(third)).called(1);
+    verify(() => http.getRequest(second, extra: rawEnvelope)).called(1);
+    verify(() => http.getRequest(third, extra: rawEnvelope)).called(1);
   });
 
   test('withdrawal counts verified payments without requiring ledger-only fields', () async {
     final http = OrderFixtureHttp();
     final service = serviceFor(http);
-    when(() => http.getRequest(path)).thenAnswer((_) async => {
+    when(() => http.getRequest(path, extra: rawEnvelope)).thenAnswer((_) async => {
       'data': [{'id': 1, 'get_amount': 29}],
     });
     expect((await service.getWithdrawalRecordCount()).dataOrNull, 1);
@@ -127,6 +187,6 @@ void main() {
     final service = serviceFor(http);
     expect((await service.getCommissionRecords(page: 0)).isSuccess, isFalse);
     expect((await service.getCommissionRecords(pageSize: 0)).isSuccess, isFalse);
-    verifyNever(() => http.getRequest(any()));
+    verifyNever(() => http.getRequest(any(), extra: rawEnvelope));
   });
 }

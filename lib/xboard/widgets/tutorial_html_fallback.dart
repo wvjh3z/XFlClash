@@ -1,6 +1,8 @@
 /// Linux fallback until a stable native inline WebView is selected for Linux.
 library;
 
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -143,6 +145,41 @@ class TutorialHtmlFallback extends StatelessWidget {
   }
 }
 
+final _dataScheme = RegExp(r'^data:', caseSensitive: false);
+final _rasterData = RegExp(
+  r'^data:image/(png|jpe?g|gif|webp|avif|bmp);base64,',
+  caseSensitive: false,
+);
+
+/// Linux has no WebView data loader. Keep this local to image sources; general
+/// links must never be allowed to open data URIs.
+Uint8List? decodeTutorialImageData(String source) {
+  const maxBytes = 4 * 1024 * 1024;
+  final match = _rasterData.firstMatch(source);
+  if (match == null || source.length - match.end > (maxBytes + 2) ~/ 3 * 4) {
+    return null;
+  }
+  try {
+    final bytes = base64.decoder.convert(source, match.end);
+    if (bytes.length < 12 || bytes.length > maxBytes) return null;
+    // Let Flutter validate the full file, but don't pass disguised content or
+    // an unrelated codec through an allowlisted MIME type.
+    final header = String.fromCharCodes(bytes, 0, 12);
+    final matches = switch (match[1]!.toLowerCase()) {
+      'png' => header.startsWith('\x89PNG\r\n\x1a\n'),
+      'jpg' || 'jpeg' => header.startsWith('\xff\xd8\xff'),
+      'gif' => header.startsWith('GIF87a') || header.startsWith('GIF89a'),
+      'webp' => header.startsWith('RIFF') && header.endsWith('WEBP'),
+      'avif' => header.startsWith('ftypavif', 4) || header.startsWith('ftypavis', 4),
+      'bmp' => header.startsWith('BM'),
+      _ => false,
+    };
+    return matches ? bytes : null;
+  } on FormatException {
+    return null;
+  }
+}
+
 class _DirectImage extends StatefulWidget {
   const _DirectImage({required this.src, required this.base});
   final String src;
@@ -168,18 +205,26 @@ class _DirectImageState extends State<_DirectImage> {
 
   void _load() {
     _dio?.close(force: true);
-    final uri = resolveHtmlLink(widget.src, base: widget.base);
+    _dio = null;
+    final src = widget.src.trim();
+    if (_dataScheme.hasMatch(src)) {
+      _bytes = Future.value(decodeTutorialImageData(src));
+      return;
+    }
+    final uri = resolveHtmlLink(src, base: widget.base);
+    if (uri == null || !(uri.isScheme('http') || uri.isScheme('https'))) {
+      _bytes = Future.value(null);
+      return;
+    }
     final dio = _dio = buildReleasedIsolatedDio(
       timeout: const Duration(seconds: 10),
     );
-    _bytes = uri != null && (uri.isScheme('http') || uri.isScheme('https'))
-        ? dio
-              .get<List<int>>(
-                uri.toString(),
-                options: Options(responseType: ResponseType.bytes),
-              )
-              .then((r) => r.data == null ? null : Uint8List.fromList(r.data!))
-        : Future.value(null);
+    _bytes = dio
+        .get<List<int>>(
+          uri.toString(),
+          options: Options(responseType: ResponseType.bytes),
+        )
+        .then((r) => r.data == null ? null : Uint8List.fromList(r.data!));
   }
 
   @override
@@ -191,9 +236,16 @@ class _DirectImageState extends State<_DirectImage> {
   @override
   Widget build(BuildContext context) => FutureBuilder<Uint8List?>(
     future: _bytes,
-    builder: (context, snapshot) => snapshot.data != null
-        ? Image.memory(
-            snapshot.data!,
+    builder: (context, snapshot) => snapshot.connectionState == ConnectionState.done && snapshot.data != null
+        ? Image(
+            image: _dio == null
+                ? ResizeImage(
+                    MemoryImage(snapshot.data!),
+                    width: 2048,
+                    height: 2048,
+                    policy: ResizeImagePolicy.fit,
+                  )
+                : MemoryImage(snapshot.data!),
             fit: BoxFit.contain,
             errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined),
           )

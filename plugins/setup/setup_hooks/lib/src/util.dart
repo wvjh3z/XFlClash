@@ -154,7 +154,10 @@ void writeCoreManifest({required String path, required String coreSha256}) {
 
   final manifest = File(path);
   final content = '${jsonEncode({'coreSha256': coreSha256})}\n';
-  if (manifest.existsSync() && manifest.readAsStringSync() == content) {
+  // The canonical JSON is ASCII. Compare byte-for-byte, even if a damaged
+  // manifest contains malformed UTF-8 or an extra byte-order mark.
+  if (manifest.existsSync() &&
+      manifest.readAsStringSync(encoding: latin1) == content) {
     return;
   }
   ensureDir(manifest.parent.path);

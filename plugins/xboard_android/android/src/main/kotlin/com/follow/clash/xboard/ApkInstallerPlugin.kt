@@ -23,8 +23,9 @@ class ApkInstallerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
-        channel = MethodChannel(binding.binaryMessenger, "com.follow.clash/apk_installer")
-        channel?.setMethodCallHandler(this)
+        val installer = MethodChannel(binding.binaryMessenger, "com.follow.clash/apk_installer")
+        channel = installer
+        installer.setMethodCallHandler(this)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -34,21 +35,22 @@ class ApkInstallerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
-        when (call.method) {
-            "installApk" -> {
-                val path = call.argument<String>("path")
-                if (path == null) {
-                    result.error("INVALID_PATH", "APK path is null", null)
-                    return
-                }
-                try {
-                    installApk(path)
-                    result.success(true)
-                } catch (e: Exception) {
-                    result.error("INSTALL_FAILED", e.message, e.stackTraceToString())
-                }
-            }
-            else -> result.notImplemented()
+        // Keep dispatch visible as String.equals in the final DEX, independent
+        // of how Kotlin/R8 lowers or renames Intrinsics.areEqual.
+        if (!"installApk".equals(call.method)) {
+            result.notImplemented()
+            return
+        }
+        val path = call.argument<String>("path")
+        if (path == null) {
+            result.error("INVALID_PATH", "APK path is null", null)
+            return
+        }
+        try {
+            installApk(path)
+            result.success(true)
+        } catch (e: Exception) {
+            result.error("INSTALL_FAILED", e.message, e.stackTraceToString())
         }
     }
 

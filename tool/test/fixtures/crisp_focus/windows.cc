@@ -34,6 +34,24 @@ int main() {
       reinterpret_cast<FlutterDesktopPluginRegistrarRef>(&registrar));
   flutter::MethodChannel<Value> channel(
       &registrar, "xboard/desktop", &flutter::StandardMethodCodec::GetInstance());
+  flutter::MethodChannel<Value> startup(
+      &registrar, "xboard/desktop/startup", &flutter::StandardMethodCodec::GetInstance());
+  auto signal = [&](const char* method) {
+    bool ok = false;
+    startup.InvokeMethod(method, nullptr,
+        std::make_unique<flutter::MethodResultFunctions<Value>>(
+            [&](const Value*) { ok = true; }, nullptr, nullptr));
+    return ok;
+  };
+  CHECK(registrar.DispatchActivation(main_window));
+  CHECK(registrar.activations() == 0);
+  CHECK(signal("listen"));
+  CHECK(registrar.activations() == 1);
+  CHECK(registrar.DispatchActivation(main_window));
+  CHECK(registrar.activations() == 2);
+  CHECK(signal("cancel"));
+  CHECK(!registrar.DispatchActivation(main_window));
+  CHECK(registrar.activations() == 2);
   // The main-window guard lives in the plugin callback, not BorrowedWindow.
   // Missing replies, NotImplemented and unexpected errors must fail negatives.
   auto focus = [&](int64_t handle, bool expected) {

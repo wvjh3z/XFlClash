@@ -12,6 +12,7 @@ import 'package:flutter_xboard_sdk/src/core/http/http_service.dart';
 import 'package:mocktail/mocktail.dart';
 
 import '../../_fixtures/fake_xboard_sdk.dart';
+import 'order_http_fixture.dart';
 
 const _quote = ConfirmedOrderQuote(
   planId: 7,
@@ -20,9 +21,14 @@ const _quote = ConfirmedOrderQuote(
   catalogCents: 1000, estimatedCents: 1000,
 );
 const _fetch = '/api/v1/user/order/fetch';
+const _subscribe = '/api/v1/user/getSubscribe';
+const _subscriptionExtra = {...orderReadEnvelope, '_skip_retry': true};
 String _detail(String no) => '/api/v1/user/order/detail?trade_no=$no';
 
 Map<String, dynamic> _success(Object? data) => {'success': true, 'data': data};
+Map<String, dynamic> _subscription(int planId) => _success({
+  'plan_id': planId, 'transfer_enable': 100, 'expired_at': null,
+});
 
 Map<String, dynamic> _wireOrder({
   Object? no = 'OLD',
@@ -81,7 +87,19 @@ class _Harness {
       ),
     );
     when(() => instance.httpService).thenReturn(http);
-    when(() => http.getRequest(any())).thenAnswer((invocation) {
+    when(() => http.postRequest(
+      '/api/v1/user/coupon/check',
+      const {'code': 'SALE', 'plan_id': 7, 'period': 'month_price'},
+      extra: const {'_preserve_envelope': true, '_skip_retry': true},
+    )).thenAnswer((_) async {
+      if (!_Http.inActiveScope) throw StateError('coupon outside active order scope');
+      return _success({'code': 'SALE', 'type': 1, 'value': 200, 'ended_at': 4102444800});
+    });
+    when(() => http.getRequest(_subscribe, extra: _subscriptionExtra)).thenAnswer((_) {
+      if (!_Http.inActiveScope) throw StateError('subscription outside active order scope');
+      return subscriptionRead();
+    });
+    when(() => http.getRequest(any(), extra: orderReadEnvelope)).thenAnswer((invocation) {
       if (!_Http.inActiveScope) throw StateError('request outside active order scope');
       final path = invocation.positionalArguments.single as String;
       if (path == '/api/v1/user/plan/fetch?id=7') {
@@ -126,6 +144,7 @@ class _Harness {
   bool active = true;
   Future<Map<String, dynamic>> Function(Map<String, dynamic>) catalogRead =
       (value) async => value;
+  Future<Map<String, dynamic>> Function() subscriptionRead = () async => _subscription(7);
   Future<Map<String, dynamic>> Function() fetch = () async => _success([]);
   Future<Map<String, dynamic>> Function(String) detail = (path) async =>
       throw StateError('Unexpected detail request');
@@ -191,10 +210,10 @@ void main() {
         operations++;
         return Future.delayed(hop, () => result);
       }
-      when(h.apis.subscriptionApi.getSubscription).thenAnswer((_) {
+      h.subscriptionRead = () {
         subscriptions++;
-        return readOrWrite(const sdk.SubscriptionModel(planId: 5, transferEnable: 100));
-      });
+        return readOrWrite(_subscription(5));
+      };
       h.catalogRead = (raw) => readOrWrite(raw);
       h.fetch = () => readOrWrite(_success([
         if (replace) _wireOrder(plan: 5, status: cancelled ? 2 : 0),
@@ -245,24 +264,60 @@ void main() {
     test('completed sibling read cannot authorize a write: $stop', () async {
       final h = _Harness();
       final list = Completer<Map<String, dynamic>>();
-      final sub = Completer<sdk.SubscriptionModel>();
-      when(h.apis.subscriptionApi.getSubscription).thenAnswer((_) => sub.future);
+      final sub = Completer<Map<String, dynamic>>();
+      h.subscriptionRead = () => sub.future;
       h.fetch = () => list.future;
       final stages = <ConfirmedOrderStage>[];
       final pending = h.submit(quote: subscriptionQuote(), onStage: stages.add);
       await Future<void>.delayed(Duration.zero);
-      verify(h.apis.subscriptionApi.getSubscription).called(1);
+      verify(() => h.http.getRequest(_subscribe, extra: _subscriptionExtra)).called(1);
       expect(h.calls, ['fetch']);
       list.complete(stop == 'orders' ? {'success': false} : _success([]));
       await Future<void>.delayed(Duration.zero);
       h.noWrite();
       if (stop == 'session') h.revision++;
-      sub.complete(sdk.SubscriptionModel(planId: stop == 'subscription' ? 6 : 5, transferEnable: 100));
+      sub.complete(_subscription(stop == 'subscription' ? 6 : 5));
       final result = await pending;
       expect(result.dataOrNull, isNull);
       if (stop != 'session') expect(result.isSuccess, isFalse);
       expect(stages, [ConfirmedOrderStage.checking]);
       h.noWrite();
+    });
+  }
+
+  for (final data in [
+    {'plan_id': 5.5, 'transfer_enable': 100, 'expired_at': null},
+    {'plan_id': 5, 'transfer_enable': 100.5, 'expired_at': null},
+    {'plan_id': 5, 'transfer_enable': 100},
+  ]) {
+    test('incomplete or truncated subscription cannot authorize a save: $data', () async {
+      final h = _Harness()..subscriptionRead = (() async => _success(data));
+      expect((await h.submit(quote: subscriptionQuote())).errorOrNull, isA<XbBusiness>());
+      h.noWrite();
+    });
+  }
+
+  for (final bytes in [null, 0]) {
+    test('new account needs an explicit zero quota, got $bytes', () async {
+      final h = _Harness();
+      h.subscriptionRead = () async => _success({
+        'plan_id': null, 'transfer_enable': bytes, 'expired_at': 0,
+      });
+      h.create = () async => 'NEW';
+      h.detail = (_) async => _success(_wireOrder(no: 'NEW'));
+      final result = await h.submit(quote: ConfirmedOrderQuote(
+        planId: 7, planName: 'current', period: XbPlanPeriod.monthly,
+        catalogCents: 1000, estimatedCents: 1000,
+        expectedSubscription: ConfirmedOrderSubscription(
+          planId: null, totalBytes: 0, expiredAt: DateTime.fromMillisecondsSinceEpoch(0),
+        ),
+      ));
+      if (bytes == null) {
+        expect(result.errorOrNull, isA<XbBusiness>());
+        h.noWrite();
+      } else {
+        expect(result.dataOrNull, 'NEW');
+      }
     });
   }
 
@@ -330,8 +385,6 @@ void main() {
   for (final price in [null, 0]) {
     test('reset offer distinguishes absent and zero without using renew flag: $price', () async {
       final h = _Harness()..existing(_wireOrder(plan: 8))..resetPrice = price;
-      when(h.apis.subscriptionApi.getSubscription).thenAnswer((_) async =>
-          const sdk.SubscriptionModel(planId: 7, transferEnable: 100));
       h.cancel = () async { h.existing(_wireOrder(plan: 8, status: 2)); return true; };
       h.create = () async { h.detail = (_) async => _success(_wireOrder(no: 'NEW', period: 'reset_price', amount: 0)); return 'NEW'; };
       final result = await h.submit(quote: ConfirmedOrderQuote(planId: 7, planName: 'reset',
@@ -344,8 +397,6 @@ void main() {
   for (final enabled in [true, false]) {
     test('verify renewal after dialog, before replacing old order ($enabled)', () async {
       final h = _Harness()..existing(_wireOrder(plan: 8));
-      when(h.apis.subscriptionApi.getSubscription).thenAnswer((_) async =>
-          const sdk.SubscriptionModel(planId: 7, transferEnable: 100));
       h.accept = () async { h.renewable = enabled; return true; };
       h.cancel = () async { h.existing(_wireOrder(plan: 8, status: 2)); return true; };
       h.create = () async { h.detail = (_) async => _success(_wireOrder(no: 'NEW')); return 'NEW'; };
@@ -584,9 +635,7 @@ void main() {
     test('subscription changed ${afterCancel ? 'after cancel' : 'in dialog'} blocks save', () async {
       final h = _Harness()..existing(_wireOrder(plan: 5));
       var plan = 5;
-      when(h.apis.subscriptionApi.getSubscription).thenAnswer(
-        (_) async => sdk.SubscriptionModel(planId: plan, transferEnable: 100),
-      );
+      h.subscriptionRead = () async => _subscription(plan);
       h.accept = () async {
         if (!afterCancel) plan = 6;
         return true;

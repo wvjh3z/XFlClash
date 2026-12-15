@@ -1,7 +1,6 @@
-"""Verify selected encrypted fallback in final APKs or desktop Flutter bundles.
+"""Verify selected encrypted fallback in APKs, desktop bundles and final Linux packages.
 
-Desktop bundles are the inputs packaged into EXE/DMG/DEB/AppImage; this check
-does not claim to unpack every installer format. No secrets appear in reports.
+Windows and macOS checks cover bundle inputs. No secrets appear in reports.
 """
 import argparse
 import hashlib
@@ -50,7 +49,7 @@ def restore_pubspec_asset_block(original, current, flavor):
     return current[:now.start()] + before[0] + current[now.end():]
 
 
-def verify(root, flavor, platform, *, packages=(), build_root=None):
+def verify(root, flavor, platform, *, packages=(), build_root=None, linux_context=None):
     root = Path(root).resolve()
     if flavor not in ('brand_a','brand_b') or platform not in ('android','windows','macos','linux'):
         raise ValueError('invalid_fallback_target')
@@ -93,6 +92,21 @@ def verify(root, flavor, platform, *, packages=(), build_root=None):
         if fallbacks != [wanted] or wanted.is_symlink() or not wanted.resolve().is_relative_to(assets) or wanted.read_bytes() != expected:
             raise ValueError('bundle_fallback_missing_mixed_or_changed')
         checked.append('desktop_flutter_bundle')
+        if platform == 'linux' and (packages or linux_context is not None):
+            import subprocess
+            import tarfile
+            from verify_linux_packages import PackageError, verify_package_fallback
+            if not packages or not linux_context or linux_context.get('flavor') != flavor:
+                raise ValueError('invalid_linux_fallback_target')
+            arch = {'amd64': 'x64', 'arm64': 'arm64'}[linux_context['arch']]
+            if assets != (build/'linux'/arch/'release/bundle/data/flutter_assets').resolve():
+                raise ValueError('linux_fallback_bundle_architecture_mismatch')
+            for package in map(Path, packages):
+                try:
+                    verify_package_fallback(package, linux_context, expected)
+                except (PackageError, subprocess.SubprocessError, tarfile.TarError) as error:
+                    raise ValueError('linux_fallback_missing_mixed_or_changed') from error
+                checked.append(package.name)
     return {'passed':True,'flavor':flavor,'platform':platform,'checked':checked,
             'fallback_sha256':hashlib.sha256(expected).hexdigest()}
 
@@ -107,7 +121,9 @@ def main():
     write_json(evidence,{'passed':False})
     c=read_context(args.context)
     packages=verified_files(c,args.dist,Path('build/release-artifacts.json'))
-    report=verify(Path.cwd(),c['flavor'],c['platform'],packages=packages if c['platform']=='android' else ())
+    report=verify(Path.cwd(),c['flavor'],c['platform'],
+                  packages=packages if c['platform'] in ('android','linux') else (),
+                  linux_context=c if c['platform']=='linux' else None)
     write_json(evidence,report)
     print('Selected fallback matches the packaged Flutter assets')
 

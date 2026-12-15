@@ -2,6 +2,10 @@ part of '../action.dart';
 
 enum _SetupTaskResult { completed, handoffToCoreRestart, failed }
 
+/// Installed only by a client that owns profile/account associations.
+typedef ProfileStartGuard = Future<bool> Function(int id, {required bool initializing});
+final profileStartGuardProvider = Provider<ProfileStartGuard?>((_) => null);
+
 typedef _SetupInputs = (
   SetupState,
   PatchClashConfig,
@@ -17,6 +21,7 @@ typedef BuiltProfile = ({
 });
 
 class _RunRequest {
+  final int? profileId;
   final bool running;
   final bool initialize;
 
@@ -25,6 +30,7 @@ class _RunRequest {
   final DateTime? previousStartTime;
 
   const _RunRequest({
+    required this.profileId,
     required this.running,
     required this.initialize,
     required this.resume,
@@ -51,12 +57,35 @@ class SetupAction extends _$SetupAction {
   final _setupScheduler = SerialTaskScheduler();
   final _listenerScheduler = SerialTaskScheduler();
   _RunRequest? _latestRunRequest;
+  _RunRequest? _pendingInitialStart;
+  Completer<bool>? _cancelStartCheck;
   Future<void>? _initialRun;
   DateTime? _startTime;
   DateTime? _runTimeMovedAt;
   var _resumeOnRestart = false;
+  int _runTransitions = 0;
+  bool _listenerUnconfirmed = false;
+  int _suspendRevision = 0;
+
+  // Runtime is optimistic. Neither a cleared runtime nor an idle platform
+  // service excludes a start still queued ahead of the user's stop.
+  bool get profileRunSettled =>
+      _runTransitions == 0 &&
+      _startTime == null &&
+      !_resumeOnRestart &&
+      !_listenerUnconfirmed;
+
+  Future<T> _trackRun<T>(Future<T> Function() action) async {
+    _runTransitions++;
+    try {
+      return await action();
+    } finally {
+      _runTransitions--;
+    }
+  }
   ({String digest, Set<String> names})? _outboundNames;
   _SetupInputs? _appliedInputs;
+  StreamController<int>? _reusedProfiles;
   var _lastPushDuration = Duration.zero;
   var _pendingForceApply = false;
 
@@ -107,12 +136,14 @@ class SetupAction extends _$SetupAction {
     }
   }
 
-  void _setLocalRunning(bool running) {
+  void _setLocalRunning(bool running, {bool preserveApply = false}) {
     _stopRuntimeTicker();
     if (!running) {
       _startTime = null;
-      debouncer.cancel(FunctionTag.applyProfile);
-      _pendingForceApply = false;
+      if (!preserveApply) {
+        debouncer.cancel(FunctionTag.applyProfile);
+        _pendingForceApply = false;
+      }
       _updateRunTime();
       return;
     }
@@ -184,7 +215,7 @@ class SetupAction extends _$SetupAction {
     }
   }
 
-  Future<void> _restoreStatus() async {
+  Future<void> _restoreStatus() => _trackRun(() async {
     final startTime = await serviceStartTime();
     final running = startTime?.isBeforeNow ?? false;
     final digest = running ? await preferences.getAppliedConfigMd5() : null;
@@ -200,9 +231,17 @@ class SetupAction extends _$SetupAction {
     } else {
       await globalState.safeRun(() => applyProfile(force: true));
     }
-  }
+  });
 
-  bool get wantsRunning => ref.read(isStartProvider) || _resumeOnRestart;
+  bool get wantsRunning {
+    if (ref.read(isStartProvider) || _resumeOnRestart) return true;
+    // TUN authorization can hand the initial apply to the restart worker
+    // before preload runs. Carry only the same request and profile across.
+    final pending = _pendingInitialStart;
+    return pending != null &&
+        _isCurrent(pending) &&
+        ref.read(currentProfileIdProvider) == pending.profileId;
+  }
 
   /// The lost session gets no stop; work begun for the old run stops counting.
   void onCoreLost() {
@@ -230,8 +269,10 @@ class SetupAction extends _$SetupAction {
     bool running, {
     required bool initialize,
     bool resume = false,
-  }) {
+  }) => _trackRun(() {
+    final guarded = ref.read(profileStartGuardProvider) != null;
     final request = _RunRequest(
+      profileId: running && guarded ? ref.read(currentProfileIdProvider) : null,
       running: running,
       initialize: initialize,
       resume: resume,
@@ -239,22 +280,39 @@ class SetupAction extends _$SetupAction {
     );
     _latestRunRequest = request;
     _resumeOnRestart = false;
-    _setLocalRunning(running);
+    if (!running) {
+      // Interrupt only the guard. Core calls already in flight still own the
+      // listener scheduler until they return, including any late start ack.
+      _cancelStartCheck?.complete(false);
+      _cancelStartCheck = null;
+    }
+    // A guarded start is still just a request. Publishing it would turn on
+    // the desktop proxy before we know which account owns the profile.
+    // A disconnected brand client must still apply a pending profile update:
+    // the next guarded start requires that exact snapshot.
+    if (!running || !guarded) {
+      _setLocalRunning(running, preserveApply: guarded);
+    }
     final task = running ? _start(request) : _stop(request);
     if (initialize || _initialRun != null && !ref.read(initProvider)) {
       // The caller reports the outcome. Bootstrap waits for the transition to settle.
       _initialRun = task.then<void>((_) {}, onError: (Object _) {});
     }
     return task;
-  }
+  });
 
   Future<bool> _start(_RunRequest request) async {
     if (request.initialize) {
       var applied = false;
+      var allowed = true;
+      if (request.profileId != null) _pendingInitialStart = request;
       try {
         applied = await applyProfile(
           force: !request.resume,
-          preloadInvoke: () => _startCoreRunning(request),
+          preloadInvoke: () async {
+            if (_isCurrent(request)) _pendingInitialStart = null;
+            allowed = await _startCoreRunning(request);
+          },
         );
       } catch (error) {
         if (_isCurrent(request)) {
@@ -263,15 +321,24 @@ class SetupAction extends _$SetupAction {
             level: BannerLevel.error,
           );
         }
+      } finally {
+        if (identical(_pendingInitialStart, request)) _pendingInitialStart = null;
       }
-      if (!applied && _isCurrent(request)) {
+      if (!allowed && !request.resume) {
+        _rollbackRunning(request, preserveApply: true);
+        return false;
+      }
+      if ((!applied || !allowed) && _isCurrent(request)) {
         await globalState.safeRun(() => setRunning(false));
       }
-      return applied;
+      return applied && allowed;
     }
 
     try {
-      await _startCoreRunning(request);
+      if (!await _startCoreRunning(request)) {
+        _rollbackRunning(request, preserveApply: true);
+        return false;
+      }
     } catch (_) {
       _rollbackRunning(request);
       rethrow;
@@ -283,13 +350,14 @@ class SetupAction extends _$SetupAction {
     return true;
   }
 
-  Future<void> _startCoreRunning(_RunRequest request) async {
+  Future<bool> _startCoreRunning(_RunRequest request) async {
     try {
-      await _setCoreRunning(request);
+      return await _setCoreRunning(request);
     } catch (error) {
       if (_isCurrent(request) || !_isUnanswered(error)) {
         rethrow;
       }
+      return true;
     }
   }
 
@@ -317,30 +385,105 @@ class SetupAction extends _$SetupAction {
     return true;
   }
 
-  Future<void> _setCoreRunning(_RunRequest request) {
+  Future<bool> _setCoreRunning(_RunRequest request) {
     return _listenerScheduler.run(() async {
-      if (!_isCurrent(request) ||
-          request.running && ref.read(suspendProvider) ||
-          ref.read(safeModeProvider)) {
-        return;
+      if (!_isCurrent(request)) return true;
+      final guardedStart = request.running && ref.read(profileStartGuardProvider) != null;
+      if (!guardedStart &&
+          (request.running && ref.read(suspendProvider) || ref.read(safeModeProvider))) {
+        return true;
       }
-      await _setListening(request.running);
+      final accepted = await _setListening(request.running, request: request);
+      if (!accepted && !request.resume && ref.mounted && _isCurrent(request)) {
+        // A stop queued behind an earlier start may have been superseded by
+        // this request. A rejection must not leave the old listener running.
+        await _stopPriorListener(request);
+      }
+      return accepted;
     });
   }
 
-  Future<void> _setListening(bool running) async {
+  /// Always called inside the listener scheduler, never enqueue behind self.
+  Future<void> _stopPriorListener(_RunRequest? intent) async {
+    if (!_listenerUnconfirmed && ref.read(runningVpnOptionsProvider) == null) return;
+    try {
+      await _setListening(false);
+    } catch (error) {
+      if (ref.mounted && identical(intent, _latestRunRequest) && !_isUnanswered(error)) {
+        // An explicit stop refusal leaves the prior run active and stoppable.
+        _setLocalRunning(true);
+      }
+      rethrow;
+    }
+  }
+
+  Future<bool> _setListening(bool running, {_RunRequest? request}) async {
+    final guard = running ? ref.read(profileStartGuardProvider) : null;
+    final intent = request ?? _latestRunRequest;
+    final revision = _suspendRevision;
+    final id = guard == null || request != null
+        ? request?.profileId
+        : ref.read(currentProfileIdProvider);
     final vpnOptions = await ref.read(vpnOptionsProvider.future);
+    if (guard != null) {
+      bool current() => ref.mounted &&
+          identical(_latestRunRequest, intent) &&
+          ref.read(currentProfileIdProvider) == id &&
+          (request != null || ref.read(isStartProvider));
+      if (id == null || !current()) return false;
+      var allowed = false;
+      final cancelled = _cancelStartCheck = Completer<bool>();
+      try {
+        allowed = await Future.any([
+          guard(id, initializing: request?.initialize ?? false),
+          cancelled.future,
+        ]).timeout(const Duration(seconds: 5));
+      } catch (_) {
+        // A failed check is a denial only for the still-current network.
+      } finally {
+        _cancelStartCheck = null;
+      }
+      if (request == null && revision != _suspendRevision) return true;
+      if (!allowed || !current()) return false;
+      final suspended = ref.read(suspendProvider);
+      if (suspended && system.isDesktop) {
+        ref.read(proxyResumePermitProvider.notifier).setAllowed(false);
+      }
+      if (request != null) _setLocalRunning(true);
+      if (ref.read(safeModeProvider)) return true;
+      if (suspended) {
+        // A tray stop and the debounced park may both have been superseded.
+        // Keep the approved run parked, but retire any older listener.
+        if (system.isDesktop && request != null) await _stopPriorListener(intent);
+        return true;
+      }
+    }
+    // A user start may have waited for its profile while the network changed.
+    // Its listener belongs to the network at dispatch, not at request time.
+    final dispatchRevision = _suspendRevision;
     try {
       await setCoreRunning(running);
     } catch (error) {
       if (_isUnanswered(error)) {
+        // A transport timeout is not a stop acknowledgement. An Android
+        // service refusal is resolved separately by the native state check.
+        if (isUnansweredCoreError(error)) _listenerUnconfirmed = true;
         ref.read(runningVpnOptionsProvider.notifier).value = null;
       }
       rethrow;
     }
+    _listenerUnconfirmed = false;
     ref.read(runningVpnOptionsProvider.notifier).value = running
         ? vpnOptions
         : null;
+    if (guard != null &&
+        system.isDesktop &&
+        dispatchRevision == _suspendRevision &&
+        identical(intent, _latestRunRequest) &&
+        !ref.read(suspendProvider)) {
+      ref.read(proxyResumePermitProvider.notifier).setAllowed(true);
+    }
+    return true;
   }
 
   bool _isUnanswered(Object error) =>
@@ -349,13 +492,38 @@ class SetupAction extends _$SetupAction {
 
   /// An excluded SSID parks the listener without ending the run.
   void syncSuspend() {
+    final guarded = system.isDesktop && ref.read(profileStartGuardProvider) != null;
+    final run = _latestRunRequest;
+    if (guarded) {
+      _suspendRevision++;
+      if (ref.read(suspendProvider)) {
+        // Block synchronously, even if debounce coalesces park and resume.
+        ref.read(proxyResumePermitProvider.notifier).setAllowed(false);
+      }
+      if (!ref.read(isStartProvider)) {
+        // A pending user start samples the SSID itself after approval.
+        debouncer.cancel(FunctionTag.suspend);
+        return;
+      }
+    }
+    final revision = _suspendRevision;
     debouncer.call(FunctionTag.suspend, () {
       return _listenerScheduler.run(() async {
+        if (guarded && (revision != _suspendRevision || !identical(run, _latestRunRequest))) return;
         if (!ref.read(isStartProvider) || ref.read(safeModeProvider)) {
           return;
         }
         try {
-          await _setListening(!ref.read(suspendProvider));
+          final intent = _latestRunRequest;
+          final accepted = await _setListening(!ref.read(suspendProvider));
+          if (!accepted && ref.mounted && identical(intent, _latestRunRequest)) {
+            // Debouncing can coalesce park/resume before the old listener
+            // ever stopped. Do not report disconnected until it really did.
+            await _stopPriorListener(intent);
+            if (ref.mounted && identical(intent, _latestRunRequest)) {
+              _setLocalRunning(false, preserveApply: true);
+            }
+          }
         } catch (error) {
           if (!_isUnanswered(error)) {
             rethrow;
@@ -365,20 +533,28 @@ class SetupAction extends _$SetupAction {
     });
   }
 
-  Future<void> restartVpn() async {
+  Future<void> restartVpn() => _trackRun(() async {
     if (!ref.read(isStartProvider)) {
       return;
     }
     await setRunning(false);
     await setRunning(true);
-  }
+  });
 
-  void _rollbackRunning(_RunRequest request) {
-    if (!_isCurrent(request)) {
+  void _rollbackRunning(_RunRequest request, {bool preserveApply = false}) {
+    if (!ref.mounted || !_isCurrent(request)) {
+      return;
+    }
+    if (request.running && ref.read(profileStartGuardProvider) != null &&
+        ref.read(runningVpnOptionsProvider) != null) {
+      _setLocalRunning(true);
       return;
     }
     _startTime = request.previousStartTime;
-    _setLocalRunning(!request.running);
+    _setLocalRunning(
+      !request.running,
+      preserveApply: preserveApply || ref.read(profileStartGuardProvider) != null,
+    );
   }
 
   bool _isCurrent(_RunRequest request) => identical(_latestRunRequest, request);
@@ -470,6 +646,36 @@ class SetupAction extends _$SetupAction {
       return;
     }
     applyProfileDebounce(silence: true);
+  }
+
+  // An unchanged YAML digest updates the profile snapshot without requesting
+  // new groups. Only active readiness observers need this notification.
+  Stream<int> get reusedProfiles {
+    if (_reusedProfiles == null) {
+      final controller = StreamController<int>.broadcast();
+      _reusedProfiles = controller;
+      ref.onDispose(() {
+        _reusedProfiles = null;
+        unawaited(controller.close());
+      });
+    }
+    return _reusedProfiles!.stream;
+  }
+
+  /// Login readiness concerns the applied profile, not hot settings such as
+  /// mode. Never substitute this narrower check for editor/restart decisions.
+  Future<bool> profileApplied(int profileId) async {
+    final applied = _appliedInputs?.$1;
+    if (applied == null || applied.profileId != profileId) return false;
+    try {
+      final selected = await ref.read(setupStateProvider(profileId).future);
+      return ref.mounted &&
+          ref.read(currentProfileIdProvider) == profileId &&
+          identical(_appliedInputs?.$1, applied) &&
+          selected == applied;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Whether the Core runs what the current profile and settings make now.
@@ -873,6 +1079,7 @@ class SetupAction extends _$SetupAction {
       _appliedInputs = inputs;
       globalState.lastConfigCounts = realProfile.counts;
       await preloadInvoke?.call();
+      if (inputs?.$1.profileId case final id?) _reusedProfiles?.add(id);
       return _SetupTaskResult.completed;
     }
     // Go answers a config it rejects by running its built-in default, which

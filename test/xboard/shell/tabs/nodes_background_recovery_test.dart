@@ -23,6 +23,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mocktail/mocktail.dart';
+import '../_node_profile_stub.dart';
 
 class _Service extends Mock implements XboardService {}
 class _Sync extends Mock implements XboardSubscriptionService {}
@@ -83,6 +84,7 @@ void main() {
           now: 'recovered-node', all: [Proxy(name: 'recovered-node', type: 'ss')]);
         container = ProviderContainer(overrides: [
           authStateProvider.overrideWith(_Auth.new),
+          confirmedNodeProfile,
           xboardServiceProvider.overrideWithValue(service),
           subscriptionServiceProvider.overrideWithValue(sync),
           proxiesTabStateProvider.overrideWith((ref) => const ProxiesTabState(

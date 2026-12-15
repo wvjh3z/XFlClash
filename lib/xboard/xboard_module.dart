@@ -31,7 +31,7 @@ import 'config/xboard_config.dart';
 import 'l10n/content_language.dart';
 import 'models/bootstrap_payload.dart';
 import 'providers/auth_state_provider.dart';
-import 'providers/catalog_read_cache.dart' show shopPanelScopeProvider;
+import 'providers/catalog_read_cache.dart' show refreshPanelCandidates;
 import 'providers/network_recovery_provider.dart';
 import 'providers/sentry_reporting_preference_provider.dart';
 import 'providers/xboard_providers.dart';
@@ -511,15 +511,10 @@ class XboardModule {
       container
           .read(injectedTokenStorageProvider.notifier)
           .set(resolvedTokenStorage);
-      // 冷启动登录态恢复（v0.1 欠账补齐）：有持久化 token → 标记 authenticated，
-      // 驱动 T2「已登录冷启动」自动同步订阅（接线层 listen authState 触发）。永不抛。
+      // SDK 初始化已恢复会话。由 notifier 校验 SDK 内存凭据和 revision，
+      // 避免再次读盘失败导致 UI 与 SDK 身份分裂、漏触发 T2。
       try {
-        final hasToken = (await resolvedTokenStorage.readToken()) != null;
-        if (hasToken) {
-          await container
-              .read(authStateProvider.notifier)
-              .completeAuthentication();
-        }
+        await container.read(authStateProvider.notifier).completeAuthentication();
       } catch (e, s) {
         _reportSwallowed('auth restore failed', e, s);
       }
@@ -567,7 +562,7 @@ class XboardModule {
           instance.httpService.resetEndpointHealth;
       recoveryRace.onApiCandidatesChanged = () {
         instance.httpService.endpointCandidatesChanged();
-        container.invalidate(shopPanelScopeProvider);
+        refreshPanelCandidates(container, recoveryRace);
       };
       _raceController!.beginApiInitialization();
       _raceController!.seedEndpoints(

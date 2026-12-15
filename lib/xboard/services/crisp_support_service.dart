@@ -280,8 +280,11 @@ class CrispSupportService {
       } finally {
         await events?.cancel();
         final driver = _driver;
-        if (!opened && current() && driver is DesktopCrispChatDriver) {
-          await driver.dismissFailedOpen();
+        // A caller can expire without a reset (e.g. failed guest login).
+        // The serialized open still owns the loading window until it returns;
+        // a newer service generation leaves closure to the queued reset.
+        if (!opened && generation == _generation && driver is DesktopCrispChatDriver) {
+          await driver.dismissFailedOpen(cancelled: !current());
         }
       }
     });

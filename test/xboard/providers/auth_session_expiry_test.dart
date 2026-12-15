@@ -197,6 +197,44 @@ void main() {
     expect(f.cleanedOwners, isEmpty);
   });
 
+  test('同 Token 重存立即使旧会话失效，重新建立后只接受新世代', () async {
+    await f.signInA();
+    final old = f.auth.sessionRevision;
+    final owner = f.auth.displayCacheOwner;
+    expect(f.auth.isSessionCurrent(old), isTrue);
+    final previous = f.snapshot;
+    f.saveB(value: f.token!);
+    f.changes.add(sdk.AuthSessionChange(
+      previous: previous,
+      current: f.snapshot,
+      reason: sdk.AuthSessionChangeReason.signedIn,
+    ));
+    expect(f.auth.isSessionCurrent(old), isFalse);
+    await _flush();
+    expect(f.state, AuthState.authenticated);
+    expect(f.auth.sessionRevision, old);
+    expect(f.auth.displayCacheOwner, owner);
+    expect(f.auth.isSessionCurrent(old), isFalse);
+    expect(f.cleanedOwners, isEmpty);
+    expect(await f.auth.completeAuthentication(), isTrue);
+    expect(f.auth.displayCacheOwner, owner);
+    expect(f.auth.isSessionCurrent(old), isFalse);
+    expect(f.auth.isSessionCurrent(f.auth.sessionRevision), isTrue);
+    expect(f.cleanedOwners, hasLength(1));
+  });
+
+  test('SDK 快照不可读或未认证时不能继续使用旧会话', () async {
+    await f.signInA();
+    final revision = f.auth.sessionRevision;
+    f.snapshot = sdk.AuthSessionSnapshot(
+      revision: f.snapshot.revision,
+      state: sdk.AuthState.unauthenticated,
+    );
+    expect(f.auth.isSessionCurrent(revision), isFalse);
+    when(() => f.instance.authSession).thenThrow(StateError('SDK disposed'));
+    expect(f.auth.isSessionCurrent(revision), isFalse);
+  });
+
   test('冷恢复保留A归属，SDK已清Token后一次统一退出与提示', () async {
     await f.signInA();
     final revision = f.auth.sessionRevision;

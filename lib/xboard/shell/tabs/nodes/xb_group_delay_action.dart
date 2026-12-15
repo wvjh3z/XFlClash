@@ -4,9 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../ui/icons/icons.dart' show AppGlyphs;
+import '../../../providers/auth_state_provider.dart';
 import '../../../widgets/xb_components.dart' show XbSpinner;
 import '../../../widgets/xb_theme.dart' show XbTokens;
 import '../../../widgets/xb_feedback.dart' show xbToast;
+import '../../adapters/xb_group_tabs.dart' show xbGroupCoreConnected;
 import '../../adapters/xb_nodes_adapter.dart';
 import 'xb_node_capsule_action.dart';
 
@@ -16,6 +18,66 @@ final _cooldown = ValueNotifier<Stopwatch?>(null);
 int _remaining() {
   final clock = _cooldown.value;
   return clock == null ? 0 : (60 - clock.elapsed.inSeconds).clamp(0, 60);
+}
+
+typedef _Progress = ({int done, int total});
+
+// The pager replaces its toolbar when group names/order change. Keep the
+// original group's action alive until completion, independently of its views.
+final _groupDelay = NotifierProvider.autoDispose.family<_GroupDelay, _Progress?, String>(
+  _GroupDelay.new,
+);
+
+class _GroupDelay extends Notifier<_Progress?> {
+  _GroupDelay(this.name);
+
+  final String name;
+  XbDelaySession? _active;
+
+  @override
+  _Progress? build() {
+    ref.watch(authStateProvider);
+    ref.watch(xbGroupCoreConnected);
+    ref.onDispose(() {
+      _active?.close();
+      _active = null;
+    });
+    return null;
+  }
+
+  Future<void> run(WidgetRef view, int total, XbDelaySession session) async {
+    final hold = ref.keepAlive();
+    final auth = ref.read(authStateProvider.notifier);
+    final revision = auth.sessionRevision;
+    final authenticated = ref.read(authStateProvider) == AuthState.authenticated;
+    _active = session;
+    bool current() => identical(_active, session) && session.current &&
+        auth.sessionRevision == revision &&
+        (!authenticated || auth.isSessionCurrent(revision));
+
+    state = (done: 0, total: total);
+    try {
+      await ref.read(xbNodesAdapterProvider).testGroupDelay(
+        view,
+        name,
+        onProgress: (done, total) {
+          if (current()) state = (done: done, total: total);
+        },
+      );
+    } catch (_) {
+      // Preserve the existing group action's error/cooldown policy.
+    } finally {
+      // A replacement may already be running under the same group name.
+      if (identical(_active, session)) {
+        final completed = current();
+        session.close();
+        _active = null;
+        state = null;
+        if (completed) _cooldown.value = Stopwatch()..start();
+      }
+      hold.close();
+    }
+  }
 }
 
 /// The same group test and cooldown for the Android toolbar and desktop text action.
@@ -34,8 +96,6 @@ class XbGroupDelayAction extends ConsumerStatefulWidget {
 }
 
 class _XbGroupDelayActionState extends ConsumerState<XbGroupDelayAction> {
-  // The toolbar survives a group switch. Keep progress with its originating group.
-  final _running = <String, ({int done, int total})>{};
   Timer? _ticker;
   int _seconds = 0;
 
@@ -70,10 +130,10 @@ class _XbGroupDelayActionState extends ConsumerState<XbGroupDelayAction> {
     super.dispose();
   }
 
-  Future<void> _test() async {
+  void _test() {
     final group = widget.group;
-    final progress = _running[group.name];
-    if (progress != null) {
+    final delay = _groupDelay(group.name);
+    if (ref.read(delay) != null) {
       if (widget.compact) {
         xbToast(context, '测速中，请稍候');
       }
@@ -83,36 +143,19 @@ class _XbGroupDelayActionState extends ConsumerState<XbGroupDelayAction> {
       xbToast(context, '延迟刚刚测试过，请勿频繁测试，您可以点击单个节点进行测试延迟');
       return;
     }
-    if (group.nodes.isEmpty) return;
+    if (group.nodes.isEmpty || !ref.read(xbNodesAdapterProvider).canUseNodes(ref)) return;
     final session = XbDelaySession.start(ProviderScope.containerOf(context, listen: false));
     if (session == null) {
       xbToast(context, '代理内核未连接，请稍后再试');
       return;
     }
-    setState(() => _running[group.name] = (done: 0, total: group.nodes.length));
-    try {
-      await ref.read(xbNodesAdapterProvider).testGroupDelay(
-        ref,
-        group.name,
-        onProgress: (done, total) {
-          if (!mounted) return;
-          setState(() => _running[group.name] = (done: done, total: total));
-        },
-      );
-    } catch (_) {
-      // Preserve the existing group action's error/cooldown policy.
-    } finally {
-      // Leaving a tab keeps the cooldown; losing the Core cancels the batch.
-      session.close();
-      if (session.current) _cooldown.value = Stopwatch()..start();
-      if (mounted) setState(() => _running.remove(group.name));
-    }
+    unawaited(ref.read(delay.notifier).run(ref, group.nodes.length, session));
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final progress = _running[widget.group.name];
+    final progress = ref.watch(_groupDelay(widget.group.name));
     final testing = progress != null;
     final cooling = !testing && _seconds > 0;
     const idle = '测延迟';

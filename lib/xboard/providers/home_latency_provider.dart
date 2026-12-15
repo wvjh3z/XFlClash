@@ -43,10 +43,14 @@ class HomeLatencyState {
 /// 首页延迟 Notifier：测速开始/结束驱动速度卡显示。
 class HomeLatencyNotifier extends Notifier<HomeLatencyState> {
   int _generation = 0;
+  ProviderSubscription<String?>? _selection;
 
   @override
   HomeLatencyState build() {
-    ref.onDispose(() => _generation++);
+    ref.onDispose(() {
+      _generation++;
+      _selection = null;
+    });
     ref.listen(isStartProvider, (_, _) => reset());
     ref.listen(verifiedRouteEpochProvider, (_, _) => reset());
     ref.listen(coreStatusProvider, (_, next) {
@@ -65,15 +69,42 @@ class HomeLatencyNotifier extends Notifier<HomeLatencyState> {
     return const HomeLatencyState();
   }
 
-  bool isCurrent(int generation) => ref.mounted && generation == _generation;
+  bool isCurrent(int generation) {
+    if (!ref.mounted || generation != _generation) return false;
+    // Flush a pending route invalidation before accepting a fast Core reply.
+    _selection?.read();
+    return generation == _generation;
+  }
 
   void finish(int generation, int? ms) {
     if (isCurrent(generation)) setResult(ms);
   }
 
   /// 开始测速：置 measuring=true（保留上次 ms，避免闪烁；UI 可据 measuring 显示转圈）。
-  int startMeasuring() {
-    state = HomeLatencyState(ms: state.ms, measuring: true, attempted: true);
+  int startMeasuring({Provider<String?>? route, String? explicitNode}) {
+    // The optimistic selection can roll back after all three rounds finish.
+    // A failed attempt also belongs to this selection: don't retry it on
+    // rebuild, but let the restored node get a fresh sample after rollback.
+    final current = route == null ? null : ref.read(route);
+    // Reading the route may have invalidated the previous sample. Flush that
+    // rebuild before installing the next listener.
+    final previousMs = state.ms;
+    if (route != null) {
+      _releaseSelection();
+      var pending = explicitNode != null && explicitNode.isNotEmpty && explicitNode != current;
+      _selection = ref.listen(route, (previous, next) {
+        if (previous == next) return;
+        if (pending && next == explicitNode) {
+          pending = false; // Our own delayed optimistic write, not a rollback.
+          return;
+        }
+        // A paused route can flush as Home first watches us during build.
+        // Invalidation retires the ticket synchronously via onDispose and
+        // lets Riverpod rebuild the empty state without a widget-time write.
+        ref.invalidateSelf();
+      });
+    }
+    state = HomeLatencyState(ms: previousMs, measuring: true, attempted: true);
     return ++_generation;
   }
 
@@ -88,7 +119,13 @@ class HomeLatencyNotifier extends Notifier<HomeLatencyState> {
   /// 重置（如断开连接 / 退登）。
   void reset() {
     _generation++;
+    _releaseSelection();
     state = const HomeLatencyState();
+  }
+
+  void _releaseSelection() {
+    _selection?.close();
+    _selection = null;
   }
 }
 

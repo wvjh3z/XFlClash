@@ -52,8 +52,15 @@ void main() {
       () async {
         final first = await start(brands[0]);
         expect(await next(first.lines), 'ready');
+        Future<void> expectDuplicate(StreamIterator<String> lines) async {
+          if (Platform.isLinux && brands[0] == brands[1]) {
+            expect(await next(lines), 'notified');
+            expect(await next(first.lines), 'activated');
+          }
+          expect(await next(lines), 'occupied');
+        }
         final second = await start(brands[1]);
-        expect(await next(second.lines), 'occupied');
+        await expectDuplicate(second.lines);
         expect(await second.process.exitCode, 0);
         expect(
           await File('${temp.path}/initialization').readAsString(),
@@ -61,7 +68,7 @@ void main() {
         );
         // A failed contender must not delete/recreate the lock inode.
         final third = await start(brands[1]);
-        expect(await next(third.lines), 'occupied');
+        await expectDuplicate(third.lines);
         first.process.stdin.writeln('release');
         expect(await next(first.lines), 'released');
         expect(await first.process.exitCode, 0);
@@ -156,8 +163,7 @@ void main() {
         'onSilentLaunchKnown?.call(config.appSettingProps.silentLaunch)',
         'await bootGuard.evaluate(',
         'await database.profilesDao.query()',
-        'await window?.init(version, config.windowProps, '
-            'sizes: XboardConfig.current.desktopWindowSizes);',
+        'await window?.init(version, config.windowProps, sizes: XboardConfig.current.desktopWindowSizes);',
       ]);
       // xb_startup_silent_entry_test exercises the callback routing itself.
       inOrder(main, [
@@ -175,8 +181,12 @@ void main() {
     () {
       final main = File('lib/main.dart').readAsStringSync();
       expect(main, isNot(contains('runWebViewTitleBarWidget')));
-      final gate = main.indexOf('!await xbDataDirectoryLock.acquire()');
+      final gate = main.indexOf('if (!acquired) exit(0);');
       expect(gate, greaterThan(0));
+      final registration = main.indexOf('await claimWindowsDataDirectory(xbDataDirectoryLock, launch)');
+      expect(main, contains('launch.showPlaceholder('));
+      expect(registration, greaterThan(main.indexOf('launch.showPlaceholder(')));
+      expect(registration, lessThan(gate));
       for (final initialization in [
         'await XboardModule.initializeMonitoringEarly',
         'CommittedPreferencesStore(',
@@ -186,10 +196,10 @@ void main() {
       ]) {
         expect(main.indexOf(initialization), greaterThan(gate));
       }
-      expect(
-        main,
-        contains('system.isDesktop && !await xbDataDirectoryLock.acquire()'),
-      );
+      final linux = main.indexOf('await claimLinuxDataDirectory(xbDataDirectoryLock, launch)');
+      expect(linux, greaterThan(registration));
+      expect(linux, lessThan(gate));
+      expect(main.substring(registration, gate), contains('await xbDataDirectoryLock.acquire()'));
       final bootstrap = File('lib/bootstrap.dart').readAsStringSync();
       expect(
         bootstrap,

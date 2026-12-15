@@ -13,6 +13,22 @@ class ProfileSyncCancelled implements Exception {
   const ProfileSyncCancelled();
 }
 
+/// A reserved write can outlive its Ref. Before discarding the backup, check
+/// whether the ending session must keep this Profile after a failed stop.
+class ReservedProfileOwner extends ProfileRecoveryOwner {
+  const ReservedProfileOwner(super.flavor, super.ownerHash, this.retainOnCancel);
+
+  final Future<bool> Function(int profileId) retainOnCancel;
+}
+
+/// A live port already confirmed this specific ID was stopped or not selected
+/// during the same owner cleanup. The deferred delete may outlive that Ref.
+class DeactivatedProfileOwner extends ProfileRecoveryOwner {
+  const DeactivatedProfileOwner(super.flavor, super.ownerHash, this.profileId);
+
+  final int profileId;
+}
+
 /// Core disconnected before validation or activation. Keep any committed
 /// row and retry with the reserved ID only after the same session is ready.
 class ProfileValidationDeferred implements Exception {

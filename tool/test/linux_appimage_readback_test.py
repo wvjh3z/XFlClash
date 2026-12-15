@@ -34,6 +34,15 @@ def desktop_entry(app):
     return f'[Desktop Entry]\nType=Application\nName=Fixture\nExec=AppRun %u\nIcon={app}\n'.encode()
 
 
+def core_manifest(core):
+    return ('{"coreSha256":"' + hashlib.sha256(core).hexdigest() + '"}\n').encode()
+
+
+def write_core(bundle, data):
+    (bundle/'FlClashCore').write_bytes(data)
+    (bundle/'manifest.json').write_bytes(core_manifest(data))
+
+
 def fixture_context(brand, arch):
     app, prefix = ('omofly', 'omo') if brand == 'brand_a' else ('daishu', 'ds')
     return context('linux', arch, flavor=brand, package_prefix=prefix, package_app_name=app,
@@ -87,10 +96,13 @@ class LauncherReadbackTests(unittest.TestCase):
                     desktop = app + '.desktop'
                     package = Path(tmp)/'fixture.AppImage'
                     package.write_bytes(runtime_header(machine) + b'hsqs' + bytes(92))
-                    files = {'FlClash': b'\x7fELFpublic', 'AppRun': checker.APPIMAGE_APPRUN,
-                             desktop: desktop_entry(app)}
-                    expected = {'FlClash': hashlib.sha256(files['FlClash']).hexdigest()}
-                    modes = {'FlClash': '-rwxr-xr-x', 'AppRun': '-rwxr-xr-x', desktop: '-rw-r--r--'}
+                    files = {name: b'\x7fELF'+name.encode() for name in
+                             ('FlClash', 'FlClashCore', 'FlClashHelperService')}
+                    files['manifest.json'] = core_manifest(files['FlClashCore'])
+                    expected = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+                    files.update({'AppRun': checker.APPIMAGE_APPRUN, desktop: desktop_entry(app)})
+                    modes = {name: '-rw-r--r--' if name in (desktop, 'manifest.json') else '-rwxr-xr-x'
+                             for name in files}
 
                     def reader(args, stdout):
                         self.assertEqual(args[:4], ['unsquashfs', '-offset', '128', '-no-wildcards'])
@@ -106,16 +118,27 @@ class LauncherReadbackTests(unittest.TestCase):
 
                     with mock.patch.object(checker, 'run', side_effect=reader):
                         self.assertEqual(checker.verify_appimage(package, expected, arch, app), 128)
-                        for name in ('FlClash', 'AppRun', desktop):
-                            for mode in ('lrwxrwxrwx', None, *(['-rw-r--r--'] if name != desktop else [])):
+                        for name in files:
+                            for mode in ('lrwxrwxrwx', None, *(['-rw-r--r--', '-rwx------', '-rwxrwxrwx']
+                                    if name not in (desktop, 'manifest.json') else
+                                    ['-rw-------', '-rw-rw-rw-'] if name == 'manifest.json' else [])):
                                 changed = dict(modes)
+                                code = 'invalid_appimage_launcher'
+                                if name == 'manifest.json':
+                                    code = 'invalid_packaged_manifest'
+                                elif name in ('FlClashCore', 'FlClashHelperService') and mode and mode.startswith('-'):
+                                    code = 'packaged_runner_not_executable'
                                 if mode is None:
                                     del changed[name]
                                 else:
                                     changed[name] = mode
                                 with mock.patch.dict(modes, changed, clear=True), self.assertRaisesRegex(
-                                        checker.PackageError, 'invalid_appimage_launcher'):
+                                        checker.PackageError, code):
                                     checker.verify_appimage(package, expected, arch, app)
+                        for bad in (b'{}', core_manifest(b'wrong'), files['manifest.json'] + b' '):
+                            with mock.patch.dict(files, {'manifest.json': bad}), self.assertRaisesRegex(
+                                    checker.PackageError, 'invalid_packaged_manifest'):
+                                checker.verify_appimage(package, expected, arch, app)
                         for original, wrong in ((b'FlClash', app.encode()), (b' "$@"', b''),
                                                 (b'XBOARD_APPIMAGE_ROOT', b'WRONG_ROOT'),
                                                 (b'XBOARD_APPIMAGE_ORIGINAL_LD_SET', b'WRONG_LD')):
@@ -144,6 +167,13 @@ class RealSquashFSReadbackTests(unittest.TestCase):
         bundle.mkdir(parents=True);(root/'dist').mkdir()
         for name in ('FlClash','FlClashCore','FlClashHelperService'):
             (bundle/name).write_bytes(b'\x7fELF'+(brand+arch+name).encode());(bundle/name).chmod(0o755)
+        (bundle/'manifest.json').write_bytes(core_manifest((bundle/'FlClashCore').read_bytes()))
+        relative = f'flavors/{brand}/assets/fallback.bin'
+        for base in (root, bundle/'data/flutter_assets'):
+            asset = base/relative
+            asset.parent.mkdir(parents=True)
+            asset.write_bytes(b'public-fixture-'+brand.encode())
+            asset.chmod(0o644)
         c=fixture_context(brand,arch)
         app=c['package_app_name']
         appdir=root/(app+'.AppDir')
@@ -168,7 +198,7 @@ class RealSquashFSReadbackTests(unittest.TestCase):
                     records=checker.verify(c,root/'dist',root/'build')
                     self.assertEqual(records,[{'format':'appimage','modules':3}])
                     self.assertTrue(json.loads((root/'build/linux-package-audit.json').read_text())['passed'])
-                    (bundle/'FlClashCore').write_bytes(b'\x7fELFchanged')
+                    write_core(bundle,b'\x7fELFchanged')
                     with self.assertRaisesRegex(checker.PackageError,'packaged_native_bytes_changed:FlClashCore'):
                         checker.verify(c,root/'dist',root/'build')
                     error=json.loads((root/'build/linux-package-audit.json').read_text())
@@ -196,6 +226,51 @@ class RealSquashFSReadbackTests(unittest.TestCase):
                 self.assertEqual(audit['stage'], 'appimage_readback')
                 self.assertEqual(audit['error']['code'], 'invalid_appimage_launcher')
 
+    def test_independent_fallback_check_binds_architecture_without_native_audit(self):
+        from check_fallback_assets import verify
+        root, bundle, _, package, c = self.fixture('brand_b', 'arm64')
+        (bundle/'manifest.json').unlink()
+        (bundle/'FlClashCore').unlink()
+        report = verify(root, 'brand_b', 'linux', packages=[package], linux_context=c)
+        self.assertIn(package.name, report['checked'])
+        self.assertFalse((root/'build/linux-package-audit.json').exists())
+        with self.assertRaisesRegex(ValueError, 'bundle_architecture_mismatch'):
+            verify(root, 'brand_b', 'linux', packages=[package], linux_context=dict(c, arch='amd64'))
+        package.write_bytes(runtime_header(62) + package.read_bytes()[128:])
+        with self.assertRaisesRegex(ValueError, 'linux_fallback_missing_mixed_or_changed'):
+            verify(root, 'brand_b', 'linux', packages=[package], linux_context=c)
+
+    def test_real_squashfs_rejects_missing_mixed_linked_unreadable_or_changed_fallback(self):
+        root, bundle, payload, package, c = self.fixture('brand_b', 'arm64')
+        appdir = root/(c['package_app_name']+'.AppDir')
+        path = 'data/flutter_assets/flavors/brand_b/assets/fallback.bin'
+        wanted = appdir/path
+        other = appdir/path.replace('brand_b', 'brand_a')
+        other.parent.mkdir(parents=True)
+        for variant in ('missing', 'changed', 'wrong-brand', 'mixed', 'linked', 'mixed-link', 'unreadable'):
+            with self.subTest(variant=variant):
+                wanted.unlink(missing_ok=True)
+                other.unlink(missing_ok=True)
+                if variant in ('wrong-brand', 'mixed', 'linked'):
+                    shutil.copy2(bundle/path, other)
+                if variant == 'linked':
+                    wanted.symlink_to(other)
+                elif variant not in ('missing', 'wrong-brand'):
+                    shutil.copy2(bundle/path, wanted)
+                    if variant == 'changed':
+                        wanted.write_bytes(b'changed')
+                    if variant == 'mixed-link':
+                        other.symlink_to(wanted)
+                    if variant == 'unreadable':
+                        wanted.chmod(0o600)
+                subprocess.run(['mksquashfs', str(appdir), str(payload), '-noappend', '-quiet', '-processors', '1'],
+                               check=True, capture_output=True, timeout=30)
+                package.write_bytes(runtime_header(183)+payload.read_bytes())
+                with self.assertRaisesRegex(checker.PackageError, 'invalid_packaged_fallback'):
+                    checker.verify(c, root/'dist', root/'build')
+                audit = json.loads((root/'build/linux-package-audit.json').read_text())
+                self.assertEqual(audit['error']['code'], 'invalid_packaged_fallback')
+
     def test_formal_normalize_verify_and_upload_stop_with_diagnostic(self):
         root,bundle,payload,package,c=self.fixture('brand_a','amd64')
         c['targets']=['deb','appimage']
@@ -203,8 +278,9 @@ class RealSquashFSReadbackTests(unittest.TestCase):
         control.chmod(0o755)
         (control/'control').write_text('Package: fixture\nVersion: 1:0.0.1+30\nArchitecture: amd64\n'
             'Maintainer: Fixture <fixture@example.invalid>\nDescription: public readback fixture\n',encoding='utf-8')
-        shutil.copytree(bundle,debroot/'usr/share'/c['package_app_name'])
-        subprocess.run(['dpkg-deb','--build',str(debroot),str(root/'dist/fixture.deb')],
+        install = shutil.copytree(bundle,debroot/'usr/share'/c['package_app_name'])
+        install.chmod(0o755)
+        subprocess.run(['dpkg-deb','--build','--root-owner-group',str(debroot),str(root/'dist/fixture.deb')],
                        check=True,capture_output=True,timeout=30)
         (root/'build/release-context.json').write_text(json.dumps(c),encoding='utf-8')
         command=[sys.executable,str(ROOT/'tool/release_pipeline.py')]
@@ -212,7 +288,28 @@ class RealSquashFSReadbackTests(unittest.TestCase):
         self.assertEqual(good.returncode,0,good.stdout+good.stderr)
         manifest=root/'build/release-artifacts.json'
         valid_manifest=manifest.read_bytes()
-        (bundle/'FlClashCore').write_bytes(b'\x7fELFmodified')
+        fallback_command = [sys.executable, str(ROOT/'tool/check_fallback_assets.py')]
+        evidence = root/'build/fallback-assets-evidence.json'
+        result = subprocess.run(fallback_command, cwd=root, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        checked = json.loads(evidence.read_text())['checked']
+        deb = next((root/'dist').glob('*.deb'))
+        original = deb.read_bytes()
+        (install/'data/flutter_assets/flavors/brand_a/assets/fallback.bin').unlink()
+        subprocess.run(['dpkg-deb', '--build', '--root-owner-group', str(debroot), str(deb)],
+                       check=True, capture_output=True, timeout=30)
+        # Generate a matching inventory so a stale package hash cannot mask the missing asset.
+        release_pipeline.normalize(c, root/'dist', manifest)
+        result = subprocess.run(fallback_command, cwd=root, capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(json.loads(evidence.read_text())['passed'])
+        result = subprocess.run(command+['verify'], cwd=root, capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'invalid_packaged_fallback', result.stderr)
+        self.assertFalse(json.loads(manifest.read_text())['passed'])
+        self.assertCountEqual(checked, ['desktop_flutter_bundle', *(p.name for p in (root/'dist').iterdir())])
+        deb.write_bytes(original)
+        write_core(bundle,b'\x7fELFmodified')
         for action in ('normalize','verify','upload'):
             manifest.write_bytes(valid_manifest)
             result=subprocess.run(command+[action],cwd=root,capture_output=True,text=True,timeout=30)

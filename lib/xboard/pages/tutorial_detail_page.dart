@@ -77,7 +77,6 @@ class TutorialDetailPage extends ConsumerWidget {
                 id,
                 ref.read(authStateProvider.notifier).sessionRevision,
                 ref.watch(shopPanelScopeProvider),
-                ref.watch(apiEndpointProvider),
               )),
               id: id,
             )
@@ -98,11 +97,17 @@ class _DetailBody extends ConsumerStatefulWidget {
 }
 
 class _DetailBodyState extends ConsumerState<_DetailBody> {
-  XbTutorialDetail? _last;
-  Widget? _article;
+  _Article? _article;
+  String? _endpoint;
+  bool _requiresIpPlan = false;
   @override
   Widget build(BuildContext context) {
     final id = widget.id;
+    final endpoint = ref.watch(apiEndpointProvider);
+    if (_endpoint != endpoint) {
+      _endpoint = endpoint;
+      _article = null;
+    }
     final async = ref.watch(tutorialDetailProvider(id));
     xbListenForPendingReadRecovery(context, ref,
       state: () => ref.read(tutorialDetailProvider(id)),
@@ -110,12 +115,47 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
       current: () => _article == null && widget.id == id,
       retry: () => ref.invalidate(tutorialDetailProvider(id)),
     );
-    if (async is AsyncData<XbTutorialDetail> && !identical(_last, async.value)) {
-      _last = async.value;
-      _article = _last!.body.trim().isEmpty ? null : _Article(id: id, detail: _last!);
+    if (async is AsyncData<XbTutorialDetail>) {
+      final next = async.value;
+      final previous = _article?.detail;
+      // Revalidating a snapshot produces a new model even for the same document.
+      // Keep the mounted reader (including its download) until a reader input changes.
+      if (previous == null || previous.body != next.body ||
+          previous.resourceBase != next.resourceBase ||
+          previous.requiresIpPlan != next.requiresIpPlan) {
+        _article = next.body.trim().isEmpty ? null : _Article(id: id, detail: next);
+      }
     } else if (async.hasError && !xbIsRecoverableReadError(async.error)) {
       _article = null;
-      _last = null;
+    }
+    final detail = _article?.detail;
+    // Keep observing access to the initiating article during a mirror gap.
+    _requiresIpPlan = detail?.requiresIpPlan ?? (async.isLoading && _requiresIpPlan);
+    final denied = _requiresIpPlan && !ref.watch(ipTutorialPlanAccessProvider);
+    final revision = ref.read(authStateProvider.notifier).sessionRevision;
+    final panel = ref.read(shopPanelScopeProvider);
+    return TutorialDownloadHost(
+      endpoint: endpoint,
+      document: denied ? null : detail,
+      pending: !denied && async.isLoading,
+      // Provider changes can precede the next frame (including a manifest
+      // selecting another endpoint just before a fast probe completes).
+      canLaunch: () =>
+          mounted &&
+          detail != null &&
+          ref.read(authStateProvider) == AuthState.authenticated &&
+          ref.read(authStateProvider.notifier).sessionRevision == revision &&
+          ref.read(shopPanelScopeProvider) == panel &&
+          ref.read(apiEndpointProvider) == endpoint &&
+          identical(ref.read(tutorialDetailProvider(id)), async) &&
+          (!detail.requiresIpPlan || ref.read(ipTutorialPlanAccessProvider)),
+      child: _content(id, async, denied: denied && detail != null),
+    );
+  }
+
+  Widget _content(int id, AsyncValue<XbTutorialDetail> async, {required bool denied}) {
+    if (denied) {
+      return const XbEmptyState(icon: Icons.lock_outline, title: '当前套餐无法查看这篇教程');
     }
     final article = _article;
     if (article != null) {
@@ -148,46 +188,56 @@ class _Article extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-        if (detail.requiresIpPlan && !ref.watch(ipTutorialPlanAccessProvider)) {
-          return const XbEmptyState(icon: Icons.lock_outline, title: '当前套餐无法查看这篇教程');
-        }
-        final resourceBase =
-            tutorialResourceBase(detail.resourceBase) ??
-            tutorialResourceBase(ref.read(apiEndpointProvider)) ??
-            Uri.parse('https://invalid.example/');
-        final revision = ref.read(authStateProvider.notifier).sessionRevision;
-        final content = TutorialReaderContent(
-          articleId: id,
-          html: buildTutorialHtml(
-            detail.body,
-            resourceBase: resourceBase,
-            isDark: Theme.of(context).brightness == Brightness.dark,
-          ),
-          resourceBase: resourceBase,
-          openTutorial: (nextId) async {
-            if (!context.mounted ||
-                ref.read(authStateProvider) != AuthState.authenticated ||
-                ref.read(authStateProvider.notifier).sessionRevision !=
-                    revision) {
-              return;
-            }
-            await xbPush(
-              context,
-              TutorialDetailPage(id: nextId),
-              brandColor: xbBrandColor(),
-            );
-          },
-        );
-        return KeyedSubtree(
-          key: ValueKey((
-            id,
-            revision,
-            identityHashCode(detail),
-            Theme.of(context).brightness,
-          )),
-          child: ref.watch(tutorialReaderBuilderProvider)(context, content),
-        );
+    final resourceBase =
+        tutorialResourceBase(detail.resourceBase) ??
+        tutorialResourceBase(ref.read(apiEndpointProvider)) ??
+        Uri.parse('https://invalid.example/');
+    final revision = ref.read(authStateProvider.notifier).sessionRevision;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return _Document(
+      key: ValueKey((id, revision, ObjectKey(detail), dark)),
+      id: id,
+      body: detail.body,
+      resourceBase: resourceBase,
+      dark: dark,
+      revision: revision,
+    );
   }
+}
+
+// Generate the HTML (including its random CSP nonce) once per mounted document.
+// Refreshing an identical snapshot must not invalidate an in-flight download.
+class _Document extends ConsumerStatefulWidget {
+  const _Document({
+    required super.key, required this.id, required this.body,
+    required this.resourceBase, required this.dark, required this.revision,
+  });
+  final int id;
+  final String body;
+  final Uri resourceBase;
+  final bool dark;
+  final int revision;
+
+  @override
+  ConsumerState<_Document> createState() => _DocumentState();
+}
+
+class _DocumentState extends ConsumerState<_Document> {
+  late final _content = TutorialReaderContent(
+    articleId: widget.id,
+    html: buildTutorialHtml(widget.body, resourceBase: widget.resourceBase, isDark: widget.dark),
+    resourceBase: widget.resourceBase,
+    openTutorial: (nextId) async {
+      if (!mounted || ref.read(authStateProvider) != AuthState.authenticated ||
+          ref.read(authStateProvider.notifier).sessionRevision != widget.revision) {
+        return;
+      }
+      await xbPush(context, TutorialDetailPage(id: nextId), brandColor: xbBrandColor());
+    },
+  );
+
+  @override
+  Widget build(BuildContext context) => ref.watch(tutorialReaderBuilderProvider)(context, _content);
 }
 
 /// 只在等待正文时使用；收到正文后由阅读器显示文章自己的标题和排版。

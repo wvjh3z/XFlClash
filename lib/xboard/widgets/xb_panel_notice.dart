@@ -59,7 +59,18 @@ class _FailedProbe extends StatefulWidget {
 class _FailedProbeState extends State<_FailedProbe> {
   Timer? _expiry;
   bool _expired = false;
-  bool _busy = false;
+  Object? _owner;
+  bool get _busy => _owner != null;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Kept-alive tabs share a route. Returning must not revive an old probe.
+    if (!TickerMode.valuesOf(context).enabled ||
+        ModalRoute.isCurrentOf(context) == false) {
+      _owner = null;
+    }
+  }
 
   @override
   void initState() {
@@ -79,15 +90,16 @@ class _FailedProbeState extends State<_FailedProbe> {
   }
 
   Future<void> _check() async {
-    if (_busy) return;
+    if (_busy || !TickerMode.valuesOf(context).enabled) return;
     final route = ModalRoute.of(context);
-    setState(() => _busy = true);
+    final owner = Object();
+    setState(() => _owner = owner);
     try {
       await widget.race.recheckApi(
-        current: () => mounted && route?.isCurrent != false,
+        current: () => mounted && _owner == owner && route?.isCurrent != false,
       );
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && _owner == owner) setState(() => _owner = null);
     }
   }
 

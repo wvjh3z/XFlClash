@@ -168,7 +168,7 @@ B+ 保留 [lib/main.dart](../../lib/main.dart) 的 `main()` 为唯一正式入�
 
 商店默认展示最短可售周期，结算才优先年付，手选优先。待支付旧单必须明确确认替换，重新核价、确认旧单已取消才创建新单；未知状态/周期不能当待付/月付。展示快照不作为报价或交易资格。零元无渠道限制见 UB-GAP-24。
 
-**首页提醒与续费入口（2026-11-04 接入，2026-11-22 下调入口阈值）**：品牌自有[流量提醒](../../lib/xboard/shell/tabs/home/xb_traffic_notice.dart)、[共享卡片](../../lib/xboard/widgets/xb_plan_notice_card.dart)及[套餐导航](../../lib/xboard/navigation/plan_navigation.dart)复用F24账号资料；首页按原始用量区分 80/95/100 档。加载中或可恢复错误时可显示同归属的上次资料，但重置按钮禁用；展示提醒不等于允许下单。“我的”旧提醒移除，首页续费改为定位商店中的当前套餐，不直接下单；重置点击时重读当前账号与 80% 门槛，打开确认弹窗而非直接下单；弹窗绑定原会话/服务和订阅，过滤迟到加载及下单结果，源码预检见[重置页记录](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/reset-traffic-session-20261104/README.md)，回归见[reset_traffic_session_test](../../test/xboard/pages/reset_traffic_session_test.dart)。契约见[首页套餐与流量提醒](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONTRACTS.md#首页套餐与流量提醒)。回归见[提醒与周期](../../test/xboard/shell/tabs/xb_traffic_notice_test.dart)、[真实Shell导航](../../test/xboard/shell/home_plan_navigation_test.dart)，无底座接缝；实际预检和待出包边界统一见STATUS。
+**首页提醒与续费入口（2026-11-04 接入，2026-11-22 下调入口阈值）**：品牌自有[流量提醒](../../lib/xboard/shell/tabs/home/xb_traffic_notice.dart)、[共享卡片](../../lib/xboard/widgets/xb_plan_notice_card.dart)及[套餐导航](../../lib/xboard/navigation/plan_navigation.dart)复用F24账号资料；首页按原始用量区分 90/95/100 档（2026-12-14 起）。加载中或可恢复错误时可显示同归属的上次资料，但重置按钮禁用；展示提醒不等于允许下单。“我的”旧提醒移除，首页续费改为定位商店中的当前套餐，不直接下单；重置点击时重读当前账号与 90% 门槛，并核对当前会话的套餐拒绝状态，打开确认弹窗而非直接下单；弹窗绑定原会话/服务和订阅，过滤迟到加载及下单结果，源码预检见[重置页记录](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/reset-traffic-session-20261104/README.md)，回归见[reset_traffic_session_test](../../test/xboard/pages/reset_traffic_session_test.dart)。契约见[首页套餐与流量提醒](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONTRACTS.md#首页套餐与流量提醒)。回归见[提醒与周期](../../test/xboard/shell/tabs/xb_traffic_notice_test.dart)、[真实Shell导航](../../test/xboard/shell/home_plan_navigation_test.dart)，无底座接缝；实际预检和待出包边界统一见STATUS。
 
 **历史关联**：UB-GAP-06 用于追溯旧辅助入口，不是当前待接线项。零元单无支付渠道的现行边界见 UB-GAP-24。
 
@@ -497,17 +497,23 @@ P01—P07对应系统入口、原版依赖与品牌差异。四个正式平台�
 
 ## 模块迁移后的运行时文件基线
 
-2026-12-14，客户端 `3083c52d` 加桌面策略调整，对照 `deba70d80d2af509171f9c6465de9d14719f0399`。上游既有改删文件 91 个（含长行滚动测试适配），其中手写运行时文件 **23 个**。这是下次升级的比较起点，不是修改授权或文件数量上限。登记、构建期变换与行为验收仍分别核对，见[逐项审计及迁移结果](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/seam-review-20261214/README.md#处理后复核)。
+2026-12-15，R68 和 R96 在 R49–R66 的基线上新增两个运行时文件，当前合计 **29 个**。`lib/providers/state/proxies.dart` 的代理许可须与 `SetupAction` 对照：离开排除 Wi-Fi 不得仅凭运行计时恢复系统代理，旧回执不能解锁新请求。`lib/providers/database.dart` 的 `Profiles.commitFileRefresh` 须与 `RiverpodProfileSyncPort` 一起核验：同步与手选任一顺序都保留新元数据和最新选择，数据库提交至流回读之间的窗口不能漏测。升级时分别运行 `setup_action_test.dart` 与 `riverpod_profile_sync_port_selection_test.dart`。
+
+R49–R66 继续沿用下述 27 个运行时文件。升级时在 `setup.dart` 复查已排队的启停、恢复与传输超时不能提前放行清理；对照 `bootstrap.dart` 的品牌启动校验，实测首页、托盘、自动启动和 Flutter 磁贴。启动拒绝必须保留已排队的配置应用，SSID 连续变化不能留下运行中的旧监听；停止不等待启动归属校验。Android 独立原生启动与 Flutter 接管分别验收。
+
+2026-12-15，R30–R48 在下方历史比较起点上新增两个上游运行时文件，手写运行时文件合计 **27 个**。新增 `lib/providers/actions/setup.dart` 只读检查已应用 Profile，`android/app/src/main/kotlin/com/follow/clash/plugins/ServicePlugin.kt` 只读确认同一停机意图下的原生状态。`lib/providers/actions/proxies.dart` 增加分组发布代次校验；`lib/main.dart` 在 Linux 目录锁冲突时补显式唤起。升级须保留手工连接、切模式不误判、拒停保留配置、迟到分组不覆盖新配置及无会话总线的静默唤起对照。原表的跨版本变动频次仍按原 25 个文件解释。
+
+2026-12-14，客户端 `bda8f5b6` 加 R1–R12 复核修复，对照 `deba70d80d2af509171f9c6465de9d14719f0399`。上游既有改删文件 93 个（含长行滚动测试适配），其中手写运行时文件 **25 个**。这是下次升级的比较起点，不是修改授权或文件数量上限。登记、构建期变换与行为验收仍分别核对，见[逐项审计及迁移结果](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/seam-review-20261214/README.md#处理后复核)。
 
 按 `7fd417fb` → `be847366` → `deba70d8` 的上游同路径变动分组。先复核连续两轮变动的 12 个文件，重点看启动顺序、状态发布、窗口行为、编辑器和内核兼容。路径重叠不代表发生过冲突。
 
 | 优先复核组 | 路径（花括号展开） |
 |---|---|
 | 连续两轮变动（12） | `core/protocol.go`、`lib/{application,bootstrap,main}.dart`、`lib/common/{constant,window}.dart`、`lib/database/database.dart`、`lib/manager/window_manager.dart`、`lib/models/clash_config.dart`、`lib/pages/editor.dart`、`lib/providers/actions/proxies.dart`、`lib/ui/scaffold/scaffold.dart` |
-| 仅最近一轮变动（10） | `lib/common/{link,protocol,proxy,tray}.dart`、`lib/core/desktop/{helper_client,launcher,lifecycle}.dart`、`lib/providers/config.dart`、`plugins/rust_api/rust/src/proxy/windows.rs`、`plugins/rust_api/rust/src/tray/macos/status.rs` |
+| 仅最近一轮变动（12） | `lib/common/{link,protocol,proxy,tray}.dart`、`lib/core/desktop/{helper_client,launcher,lifecycle}.dart`、`lib/providers/config.dart`、`plugins/rust_api/rust/src/proxy/windows.rs`、`plugins/rust_api/rust/src/tray/macos/status.rs`、`plugins/rust_api/rust/src/window/{mod,windows/mod}.rs` |
 | 最近一轮未变动（1） | `lib/common/path.dart` |
 
-CodeForge 插件已恢复上游。长行回归保留原宽度下限，按布局结果最多等六帧。升级时检查插件是否仍仅从键盘调用 `FindController.show/hide`，以 `test/xboard/config/editor_shortcuts_test.dart` 分别验证查找、替换、Escape、鼠标按钮、剪贴板和输入法。窗口复核保存尺寸优先、最小尺寸先于定位；托盘复核菜单和实际快捷键注册一致。跨平台符号夹具要同时携带 `tool/cmake/xboard_sentry_targets.cmake`。
+Windows 复核 Rust 正式信号订阅前的同线程激活交接；Linux 核对 `activate-window` 替换，macOS 核对重开及终止通知移交。CodeForge 插件已恢复上游。长行回归保留原宽度下限，按布局结果最多等六帧。升级时检查插件是否仍仅从键盘调用 `FindController.show/hide`，以 `test/xboard/config/editor_shortcuts_test.dart` 分别验证查找、替换、Escape、鼠标按钮、剪贴板和输入法。窗口复核保存尺寸优先、最小尺寸先于定位；托盘复核菜单和实际快捷键注册一致。跨平台符号夹具要同时携带 `tool/cmake/xboard_sentry_targets.cmake`。
 
 在客户端根目录复算现有改删路径。升级时替换为**新真实上游**，先查全量差异中的新增路径、删除和改名，再按职责与上表逐项对照。即使数量相同也要核对进出项；文件移入自有插件后，仍需验证下方 `MODULE-` 定位对应的能力。
 

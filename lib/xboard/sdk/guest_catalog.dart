@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show HttpStatus;
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' show PlanModel;
@@ -14,6 +15,29 @@ import '../services/xboard_release_dio.dart';
 /// Public plan reads have no dependency on the authenticated account catalog.
 abstract interface class XboardGuestCatalogControl {
   Future<XbResult<List<PlanItem>>> getGuestCatalog();
+}
+
+// A pool replacement may run after getUri but before Dio delegates to the
+// network adapter. Validate again at that boundary, not just at method entry.
+class _CatalogAdapter implements HttpClientAdapter {
+  _CatalogAdapter(this._inner, this._current);
+  final HttpClientAdapter _inner;
+  final bool Function() _current;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? stream,
+    Future<void>? cancelFuture,
+  ) {
+    if (!_current()) {
+      throw DioException(requestOptions: options, type: DioExceptionType.cancel);
+    }
+    return _inner.fetch(options, stream, cancelFuture);
+  }
+
+  @override
+  void close({bool force = false}) => _inner.close(force: force);
 }
 
 const _guestPath = ['api', 'v1', 'guest', 'plan', 'fetch'];
@@ -34,11 +58,13 @@ const _priceFields = [
 Future<XbResult<List<PlanItem>>> loadGuestCatalog(
   String? brandApiBase,
   PlanItem Function(PlanModel) mapPlan, {
+  bool Function(String)? isApiCandidate,
   HttpClientAdapter? testTransport,
   Duration timeout = const Duration(seconds: 5),
 }) async {
   final url = _catalogUrl(brandApiBase);
-  if (url == null) {
+  bool current() => isApiCandidate == null || brandApiBase != null && isApiCandidate(brandApiBase);
+  if (url == null || !current()) {
     return const XbFailure(XbUnexpected('guestCatalog', '商店服务地址不可用'));
   }
   final dio = buildReleasedIsolatedDio(timeout: timeout);
@@ -47,6 +73,9 @@ Future<XbResult<List<PlanItem>>> loadGuestCatalog(
     if (testTransport != null) {
       dio.httpClientAdapter.close(force: true);
       dio.httpClientAdapter = testTransport;
+    }
+    if (isApiCandidate != null) {
+      dio.httpClientAdapter = _CatalogAdapter(dio.httpClientAdapter, current);
     }
     dio.options.followRedirects = false;
     dio.options.headers['Accept'] = 'application/json';
@@ -58,6 +87,9 @@ Future<XbResult<List<PlanItem>>> loadGuestCatalog(
       sendTimeout: timeout,
       receiveTimeout: timeout,
     ).timeout(timeout);
+    if (!current()) {
+      return const XbFailure(XbNetwork(XbNetworkKind.cancelled, '商店服务地址不可用'));
+    }
     if (response.statusCode != HttpStatus.ok) {
       return XbFailure(
         XbServer(response.statusCode ?? 0, '加载公开套餐失败'),
@@ -73,6 +105,7 @@ Future<XbResult<List<PlanItem>>> loadGuestCatalog(
       DioExceptionType.connectionTimeout ||
       DioExceptionType.sendTimeout ||
       DioExceptionType.receiveTimeout => XbNetworkKind.timeout,
+      DioExceptionType.cancel => XbNetworkKind.cancelled,
       _ => XbNetworkKind.connectionFailed,
     };
     return XbFailure(XbNetwork(kind, '加载公开套餐失败'));

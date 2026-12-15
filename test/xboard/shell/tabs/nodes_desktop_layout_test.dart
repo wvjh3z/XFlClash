@@ -9,6 +9,7 @@ import 'package:fl_clash/models/models.dart' show ProxiesTabState, Group, Proxy;
 import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/nodes_tab.dart';
+import '../_node_profile_stub.dart';
 
 class _FakeAuth extends AuthStateNotifier {
   _FakeAuth(this._initial);
@@ -46,6 +47,7 @@ Future<void> pumpDesktopNodes(WidgetTester tester) async {
   final state = _twoNodeTab();
   final overrides = [
     authStateProvider.overrideWith(() => _FakeAuth(AuthState.authenticated)),
+    confirmedNodeProfile,
     proxiesTabStateProvider.overrideWith((ref) => state),
   ];
   for (final g in state.groups) {

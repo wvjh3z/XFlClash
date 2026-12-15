@@ -28,6 +28,7 @@ import 'package:fl_clash/xboard/util/subscription_cache.dart';
 import 'package:mocktail/mocktail.dart';
 
 import 'package:fl_clash/xboard/config/bootstrap_constants.dart';
+import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/data/xboard_database.dart';
 import 'package:fl_clash/xboard/models/xb_domain_error.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
@@ -140,6 +141,7 @@ class _FakePort implements ProfileSyncPort {
   @override
   int? selectedProfileId;
   final List<int> deactivatedIds = [];
+  Future<void> Function(int id)? onDeactivate;
 
   ProfileRecoveryOwner? savedOwner, deletedOwner;
 
@@ -191,6 +193,7 @@ class _FakePort implements ProfileSyncPort {
   @override
   Future<void> deactivateProfile(int profileId) async {
     deactivatedIds.add(profileId);
+    await onDeactivate?.call(profileId);
   }
 
   @override
@@ -410,6 +413,29 @@ void main() {
       verify(service.getSubscribeUrl).called(1);
     });
   }
+
+  test('production Core-ready listeners may outlive the subscription Ref', () async {
+    final frame = Completer<void>();
+    final c = ProviderContainer(overrides: [
+      xboardDatabaseProvider.overrideWithValue(db),
+      xboardServiceProvider.overrideWithValue(service),
+    ]);
+    c.read(subscriptionFirstFrameProvider.notifier).waitForApplication(frame.future);
+    c.read(injectedTokenStorageProvider.notifier).set(FakeTokenStorage(initialToken: 'tokA'));
+    final sync = c.read(subscriptionServiceProvider);
+    final flight = sync.sync(force: true);
+    c.read(initProvider.notifier).value = true;
+    c.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+    // Both the unawaited production listener and an explicit wake join the flight.
+    final wake = sync.onCoreReady();
+    final recovery = sync.recoverNetwork(1);
+    c.dispose();
+    frame.complete();
+    expect(await flight, XbSyncOutcome.skipped);
+    await Future.wait([wake, recovery]);
+    await sync.onCoreReady();
+    verifyNever(service.getSubscribeUrl);
+  });
 
   for (final cache in ['owned', 'absent', 'stale index', 'other owner']) {
     test('first frame, download and Core readiness with $cache local configuration', () async {
@@ -1240,6 +1266,30 @@ void main() {
       expect((await db.allRows()).single.userIdHash, _hash(nextOwner));
     });
   }
+
+  test('disposed cleanup waiter skips refresh without reading its Ref', () async {
+    final gate = Completer<void>();
+    final cleanup = db.profileMutations.runCleanup(
+      XboardConfig.current.flavorId, _hash('tokA'), () => gate.future,
+    );
+    final c = ProviderContainer(overrides: [
+      xboardDatabaseProvider.overrideWithValue(db),
+      xboardServiceProvider.overrideWithValue(service),
+    ]);
+    c.read(subscriptionFirstFrameProvider.notifier).waitForApplication(Future<void>.value());
+    c.read(injectedTokenStorageProvider.notifier).set(FakeTokenStorage(initialToken: 'tokA'));
+    final sync = c.read(subscriptionServiceProvider);
+    expect(await sync.sync(), XbSyncOutcome.refreshQueued);
+    c.dispose();
+    try {
+      expect(await sync.sync(force: true), XbSyncOutcome.skipped);
+    } finally {
+      gate.complete();
+      await cleanup;
+    }
+    await pumpEventQueue();
+    verifyNever(service.getSubscribeUrl);
+  });
 
   test('keeps duplicate until post-write account confirmation and cleans without a new download', () async {
     final owner = _hash('tokA');
@@ -2077,6 +2127,154 @@ void main() {
       await pending;
       expect(await result, !fail);
       expect((await db.allRows()).isNotEmpty, fail);
+    });
+  }
+
+  test('busy logout retains failed stops and deletes other owned records only', () async {
+    final old = sut(encWith(_StubAdapter((_) async => _plain(cipher))));
+    final owner = _hash('tokA');
+    port.profiles.addAll({
+      1: 'selected', 2: 'duplicate', 3: 'other', 4: 'manual', 5: 'other flavor',
+      6: 'another failed stop', 7: 'failed delete',
+    });
+    port.selectedProfileId = 1;
+    await db.putIndex(profileId: 1, flavorId: 'brandA', userIdHash: owner);
+    await seedLegacyDuplicate(db, 2, 'brandA', owner);
+    await db.putIndex(profileId: 3, flavorId: 'brandA', userIdHash: _hash('tokB'));
+    await db.putIndex(profileId: 5, flavorId: 'brandB', userIdHash: owner);
+    await seedLegacyDuplicate(db, 6, 'brandA', owner);
+    await seedLegacyDuplicate(db, 7, 'brandA', owner);
+    final first = StateError('failed stop');
+    port.onDeactivate = (id) async {
+      if (id == 1) throw first;
+      if (id == 6) throw StateError('second failed stop');
+    };
+    port.failingDeletes.add(7);
+    final release = Completer<void>();
+    final pending = db.profileMutations.run('brandA', owner, () async {
+      await release.future;
+      // The write already holding the lane may reserve another ID after stop.
+      await seedLegacyDuplicate(db, 8, 'brandA', owner);
+      port.profiles[8] = 'late reservation';
+    });
+    final logout = old.clearForSessionOwner(owner);
+    await expectLater(logout.timeout(const Duration(seconds: 2)), throwsA(same(first)));
+    expect(port.deactivatedIds, [1, 2, 6, 7]);
+    expect(port.deletedIds, isEmpty);
+    expect(old.clearForSessionOwner(owner), same(logout));
+    release.complete();
+    await pending;
+    expect(await old.deferredSessionCleanup, isFalse);
+    expect(port.deletedIds, [2, 7, 8]);
+    expect(port.selectedProfileId, 1);
+    expect(port.profiles.keys, unorderedEquals([1, 3, 4, 5, 6, 7]));
+    expect((await db.allRows()).map((row) => row.profileId), unorderedEquals([1, 3, 5, 6, 7]));
+  });
+
+  for (final (withStop, reassigned) in [
+    for (final withStop in [false, true])
+      for (final reassigned in [false, true]) (withStop, reassigned),
+  ]) {
+    final phase = withStop ? 'after stop' : 'without logout';
+    test('cancelled writer rechecks ownership $phase; reassigned=$reassigned', () async {
+      final owner = _hash('tokA');
+      await db.putIndex(profileId: 1, flavorId: 'brandA', userIdHash: owner);
+      port.profiles[1] = 'selected';
+      port.selectedProfileId = 1;
+      final started = port.fileStarted = Completer<void>();
+      final write = port.fileGate = Completer<void>();
+      final stopping = Completer<void>(), stop = Completer<void>();
+      port.onDeactivate = (_) {
+        stopping.complete();
+        return stop.future;
+      };
+      final enc = encWith(_StubAdapter((_) async => _plain(cipher)));
+      final old = sut(enc);
+      final flight = old.sync();
+      await started.future;
+      old.dispose();
+      final ending = withStop ? sut(enc) : null;
+      final logout = ending?.clearForSessionOwner(owner);
+      if (withStop) {
+        await stopping.future;
+        write.complete();
+        await pumpEventQueue();
+      }
+      await db.deleteByProfileId(1);
+      if (reassigned) {
+        await db.putIndex(profileId: 1, flavorId: 'brandA', userIdHash: _hash('tokB'));
+      }
+      port.profiles[1] = reassigned ? 'other' : 'manual';
+      if (!withStop) write.complete();
+      stop.complete();
+      await logout;
+      expect(await flight, XbSyncOutcome.skipped);
+      if (ending != null) expect(await ending.deferredSessionCleanup, isTrue);
+      expect(port.deletedIds, isEmpty);
+      expect(port.profiles[1], reassigned ? 'other' : 'manual');
+      expect((await db.allRows()).map((row) => row.userIdHash), [if (reassigned) _hash('tokB')]);
+    });
+  }
+
+  for (final (brand, replace) in [
+    for (final brand in ['brand_a', 'brand_b'])
+      for (final replace in [false, true]) (brand, replace),
+  ]) {
+    final label = replace ? '$brand replacement service' : brand;
+    test('$label failed stop protects a cancelled write until same-owner login', () async {
+      final owner = _hash('tokA');
+      await db.putIndex(profileId: 1, flavorId: brand, userIdHash: owner);
+      await seedLegacyDuplicate(db, 2, brand, owner);
+      port.profiles.addAll({1: 'selected', 2: 'duplicate'});
+      port.selectedProfileId = 1;
+      final started = port.fileStarted = Completer<void>();
+      final write = port.fileGate = Completer<void>();
+      final stopping = Completer<void>(), stop = Completer<void>();
+      port.onDeactivate = (id) async {
+        if (id != 1) return;
+        stopping.complete();
+        await stop.future;
+        throw StateError('failed stop');
+      };
+      final enc = encWith(_StubAdapter((_) async => _plain(cipher)));
+      final old = sut(enc, flavorId: brand);
+      final flight = old.sync();
+      await started.future;
+      if (replace) old.dispose();
+      final ending = replace ? sut(enc, flavorId: brand) : old;
+      final logout = expectLater(ending.clearForSessionOwner(owner), throwsStateError);
+      await stopping.future;
+      port.fileStarted = null;
+      port.fileGate = null;
+      write.complete();
+      await pumpEventQueue();
+      expect(port.deletedIds, isEmpty);
+      final applied = Completer<XbSyncOutcome>();
+      final next = sut(enc, flavorId: brand, onOutcome: (outcome, _) {
+        if (outcome != XbSyncOutcome.refreshQueued) applied.complete(outcome);
+      });
+      expect(await next.sync(), XbSyncOutcome.refreshQueued);
+      expect(port.fileCalls, 1);
+      stop.complete();
+      await logout;
+      expect(await flight, XbSyncOutcome.skipped);
+      expect(await ending.deferredSessionCleanup, isFalse);
+      expect(await applied.future.timeout(const Duration(seconds: 2)), XbSyncOutcome.ok);
+      await expectLater(ending.clearForSessionOwner(owner), throwsStateError);
+      expect(port.deletedIds, [2]);
+      expect(port.profiles.keys, [1]);
+      expect(port.profiles[1], startsWith('file:'));
+      expect((await db.allRows()).single.profileId, 1);
+      // The failed stop must not protect a later session's cancelled write.
+      final again = port.fileStarted = Completer<void>();
+      final release = port.fileGate = Completer<void>();
+      final later = next.sync();
+      await again.future;
+      next.dispose();
+      release.complete();
+      expect(await later, XbSyncOutcome.skipped);
+      expect(port.deletedIds, [2, 1]);
+      expect(await db.allRows(), isEmpty);
     });
   }
 

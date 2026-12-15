@@ -271,7 +271,10 @@ class _ResetTrafficPageState extends ConsumerState<ResetTrafficPage> {
           });
       }
     });
-    final subscription = profile == null ? null : _matchingSubscription(profile);
+    final subscription =
+        profile == null || ref.watch(nodeSubscriptionProvider).blocksTrafficReset
+        ? null
+        : _matchingSubscription(profile);
     final profileRefreshing = profile?.isLoading ?? false;
     final staleAccount = _ownerCurrent && profile != null && xbIsRecoverableReadError(profile.error);
     if (!profileRefreshing && !staleAccount) _lastMatching = subscription;
@@ -725,6 +728,7 @@ class _ResetTrafficPageState extends ConsumerState<ResetTrafficPage> {
     bool subscriptionCurrent() {
       final profile = ref.read(userProfileProvider);
       return !profile.isLoading &&
+          !ref.read(nodeSubscriptionProvider).blocksTrafficReset &&
           _matchingSubscription(profile) == displayedSubscription &&
           _offerAvailable(displayedSubscription, DateTime.now()) &&
           expectedSubscription.matches(

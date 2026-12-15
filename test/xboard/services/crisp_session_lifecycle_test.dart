@@ -3,13 +3,17 @@ import 'dart:io';
 
 import 'package:crisp_chat/crisp_chat.dart';
 import 'package:desktop_webview_window/desktop_webview_window.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart' show MaterialApp, Scaffold, Size;
 import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
+import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/services/crisp_chat_driver.dart';
 import 'package:fl_clash/xboard/services/crisp_support_service.dart';
+import 'package:fl_clash/xboard/shell/tabs/mine/mine_tab.dart';
 
 class FakeDriver implements CrispChatDriver {
   final calls = <String>[];
@@ -996,6 +1000,140 @@ void main() {
       expect(h.revealCalls, 1);
     },
   );
+
+  for (final reset in [false, true]) {
+    test('late guest session after failed login closes only its window (reset=$reset)', () async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final auth = container.read(authStateProvider.notifier);
+      final revision = auth.sessionRevision;
+      final first = DesktopWindowHarness();
+      final next = DesktopWindowHarness();
+      addTearDown(first.dispose);
+      addTearDown(next.dispose);
+      final reading = Completer<void>();
+      final reply = Completer<String>();
+      when(() => first.window.evaluateJavaScript(any(that: contains('__xbCrispSession'))))
+          .thenAnswer((_) {
+        reading.complete();
+        return reply.future;
+      });
+      var creates = 0;
+      final desktop = DesktopCrispChatDriver(
+        available: () async => true,
+        create: (config) async {
+          expect(config.openHidden, isFalse);
+          return ++creates == 1 ? first.window : next.window;
+        },
+        isWindowsOverride: false,
+      );
+      await CrispSupportService.setDriverForTest(desktop);
+      final opening = CrispSupportService.openPrepared(
+        CrispSupportService.prepare(null),
+        isCurrent: () => auth.sessionRevision == revision,
+      );
+      await reading.future.timeout(const Duration(seconds: 5));
+      auth.failAuthentication(auth.startAuthenticating());
+      expect(container.read(authStateProvider), AuthState.unauthenticated);
+      expect(auth.sessionRevision, isNot(revision));
+      final resetting = reset ? CrispSupportService.reset() : null;
+      final queued = reset ? CrispSupportService.openWithResult() : null;
+      reply.complete('old-session');
+      expect((await opening).failure, CrispChatFailure.cancelled);
+      await resetting;
+      expect(first.revealCalls, 0);
+      expect(first.closeCalls, 1);
+      expect(first.closed.isCompleted, isTrue);
+      await first.waitForPageRemoval();
+      expect((await (queued ?? CrispSupportService.openWithResult())).opened, isTrue);
+      expect(creates, 2);
+      expect(next.revealCalls, 1);
+      expect(next.closeCalls, 0);
+      expect(await desktop.sessionId(), 'new-session');
+    });
+  }
+
+  testWidgets('resizing Mine during refocus keeps the revealed chat until reset', (tester) async {
+    CrispSupportService.externalBrowserOverride = false;
+    addTearDown(() => CrispSupportService.externalBrowserOverride = null);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1100, 1000);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      const ProviderScope(child: MaterialApp(home: Scaffold(body: MineTab()))),
+    );
+    final entry = find.text('在线客服');
+    await tester.ensureVisible(entry);
+    late final DesktopWindowHarness first;
+    late final DesktopWindowHarness next;
+    late final Completer<void> foreground;
+    late final Future<CrispOpenResult> reuse;
+    var creates = 0;
+    await tester.runAsync(() async {
+      first = DesktopWindowHarness();
+      next = DesktopWindowHarness();
+      foreground = Completer<void>();
+      final focusing = Completer<void>();
+      await CrispSupportService.setDriverForTest(DesktopCrispChatDriver(
+        isWindowsOverride: false,
+        available: () async => true,
+        create: (_) async => ++creates == 1 ? first.window : next.window,
+        focusWindow: (_) {
+          focusing.complete();
+          return foreground.future;
+        },
+      ));
+      expect((await CrispSupportService.openWithResult()).opened, isTrue);
+      expect(first.revealCalls, 1);
+      await tester.tap(entry);
+      await focusing.future.timeout(const Duration(seconds: 5));
+      // Join the real row's in-flight operation before disposing that row.
+      reuse = CrispSupportService.openWithResult();
+    });
+    addTearDown(first.dispose);
+    addTearDown(next.dispose);
+    await tester.pump();
+    final oldEntry = tester.element(find.text('正在打开客服…'));
+    tester.view.physicalSize = const Size(800, 1000);
+    await tester.pump();
+    expect(oldEntry.mounted, isFalse);
+    expect(entry, findsOneWidget);
+    await tester.runAsync(() async {
+      foreground.complete();
+      expect((await reuse).failure, CrispChatFailure.cancelled);
+      expect(first.closeCalls, 0);
+      expect(first.revealCalls, 1);
+      expect(creates, 1);
+      await CrispSupportService.reset();
+      expect(first.closeCalls, 1);
+      expect((await CrispSupportService.openWithResult()).opened, isTrue);
+      expect(creates, 2);
+      expect(next.revealCalls, 1);
+      expect(next.closeCalls, 0);
+    });
+    expect(tester.takeException(), isNull);
+  });
+
+  test('lost caller during first reveal still retires the new window', () async {
+    final h = DesktopWindowHarness();
+    addTearDown(h.dispose);
+    final revealing = Completer<void>();
+    final reply = Completer<String>();
+    when(() => h.window.evaluateJavaScript(any(that: contains('chat:show'))))
+        .thenAnswer((_) {
+      revealing.complete();
+      return reply.future;
+    });
+    var current = true;
+    await CrispSupportService.setDriverForTest(desktopFor(h));
+    final opening = CrispSupportService.openWithResult(isCurrent: () => current);
+    await revealing.future.timeout(const Duration(seconds: 5));
+    current = false;
+    reply.complete('ok');
+    expect((await opening).failure, CrispChatFailure.cancelled);
+    expect(h.closeCalls, 1);
+    await h.waitForPageRemoval();
+  });
 
   test('failed context never reveals the desktop chat', () async {
     final h = DesktopWindowHarness()..writeReply = 'failed';

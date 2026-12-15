@@ -42,9 +42,10 @@ String resolveErrorText(
     case XbUnauthorized():
       return '登录已过期，请重新登录';
     case XbRateLimit(:final retryAfterMinutes):
-      return retryAfterMinutes != null
+      final retry = retryAfterMinutes != null
           ? '请求过于频繁，请 $retryAfterMinutes 分钟后重试'
           : '请求过于频繁，请稍后重试';
+      return error.oldOrderCancelled ? '${XbRateLimit.cancelledOrderNotice}$retry' : retry;
     case XbBusiness(:final kind):
       // generic / validationFailed：后端 message 最精准（含未建模的业务限制原文）→ 优先透传，
       // 但中文环境下把常见后端英文校验提示翻成中文（密码长度/邮箱格式等），避免中文 app 漏英文。

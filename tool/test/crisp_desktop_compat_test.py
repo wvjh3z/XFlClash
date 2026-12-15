@@ -69,7 +69,8 @@ class CrispCompatibilityTests(unittest.TestCase):
         self.assertIn('focusWindow ?? XboardDesktop.focusBorrowedWindow', driver)
         bridge = text(PLUGIN/'lib/xboard_desktop.dart')
         self.assertIn("MethodChannel('xboard/desktop')", bridge)
-        self.assertIn("invokeMethod<bool>('focusBorrowedWindow', handle)", bridge)
+        self.assertRegex(bridge, r"invokeMethod<bool>\(\s*'focusBorrowedWindow',\s*handle,?\s*\)")
+        self.assertIn("MethodChannel('xboard/desktop/startup')", bridge)
         manifest = text(PLUGIN/'pubspec.yaml')
         self.assertIn('name: xboard_desktop', manifest.splitlines())
         for host, plugin_class, source, registration in (
@@ -84,6 +85,9 @@ class CrispCompatibilityTests(unittest.TestCase):
                 self.assertRegex(manifest, rf'(?m)^      {host}:\n        pluginClass: {plugin_class}$')
                 native = text(PLUGIN/source)
                 self.assertIn('"xboard/desktop"', native)
+                self.assertIn('"xboard/desktop/startup"', native)
+                self.assertIn('"listen"', native)
+                self.assertIn('"cancel"', native)
                 self.assertIn('"focusBorrowedWindow"', native)
                 if host == 'macos':
                     generated = text(ROOT/'macos/Flutter/GeneratedPluginRegistrant.swift')
@@ -108,6 +112,22 @@ class CrispCompatibilityTests(unittest.TestCase):
                     else:
                         call = f'{registration}(registry->GetRegistrarForPlugin("{plugin_class}"));'
                 self.assertIn(''.join(call.split()), ''.join(generated.split()))
+
+    def test_startup_signal_names_match_the_owning_host(self):
+        def source(name):
+            return (ROOT / name).read_text(encoding='utf-8')
+        windows = source('plugins/rust_api/rust/src/window/windows/mod.rs')
+        self.assertIn('if !emit(WindowSignal::Activate)', windows)
+        self.assertIn(r'"xboard.desktop.startup.activate\0"', windows)
+        self.assertIn('L"xboard.desktop.startup.activate"',
+                      source('plugins/xboard_desktop/windows/xboard_desktop_plugin_c_api.cpp'))
+        for path in ('linux/runner/my_application.cc', 'plugins/rust_api/rust/src/window/linux.rs',
+                     'plugins/xboard_desktop/linux/xboard_desktop_plugin.cc'):
+            self.assertIn('"activate-window"', source(path))
+        for path in ('macos/Runner/AppDelegate.swift', 'plugins/rust_api/rust/src/window/macos/mod.rs',
+                     'plugins/xboard_desktop/macos/xboard_desktop/Sources/xboard_desktop/XboardDesktopPlugin.swift'):
+            self.assertIn('"FlClashApplicationReopen"', source(path))
+            self.assertIn('"FlClashApplicationShouldTerminate"', source(path))
 
     def test_repository_text_is_explicit_utf8_under_legacy_locale(self):
         original = Path.read_text

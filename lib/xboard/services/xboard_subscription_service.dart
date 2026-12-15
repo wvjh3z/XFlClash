@@ -28,6 +28,7 @@ import '../models/bootstrap_payload.dart';
 import '../models/xb_domain_error.dart';
 import '../models/xb_result.dart';
 import '../sdk/xboard_service.dart';
+import '../storage/profile_mutation_queue.dart';
 import '../util/pii_mask.dart';
 import 'encrypted_subscription_service.dart';
 import 'profile_sync_port.dart';
@@ -78,6 +79,8 @@ final class _ValidationCandidate {
   final bool vpnActive;
   final void Function(String)? recordWinner;
 }
+
+enum LoginProfileKind { unconfirmed, manual, subscription }
 
 class XboardSubscriptionService {
   XboardSubscriptionService({
@@ -196,10 +199,12 @@ class XboardSubscriptionService {
   }
 
   Future<void> onCoreReady() async {
-    if (!_canValidateAtStartup) return;
+    if (_disposed || !_canValidateAtStartup) return;
     final pending = _inFlight;
     if (pending != null) await pending.future;
-    if (!_canValidateAtStartup || _inFlight != null || _disposed) return;
+    // Both readiness callbacks read the provider Ref, which may have been
+    // disposed while this notification waited for the previous flight.
+    if (_disposed || _inFlight != null || !_canValidateAtStartup) return;
     final startup = _startupRequest;
     if (startup != null) {
       if (!_isCurrent(startup.revision)) {
@@ -314,6 +319,7 @@ class XboardSubscriptionService {
 
   /// R7 主同步（single-flight + force 队列，§ A）。
   Future<XbSyncOutcome> sync({bool force = false}) {
+    if (_disposed || _loggingOut) return Future.value(XbSyncOutcome.skipped);
     if (force && _service is XboardDisplayReads) {
       (_service as XboardDisplayReads).endLoginRead();
     }
@@ -412,8 +418,8 @@ class XboardSubscriptionService {
             do {
               outcome = await _runFollowUp(pending.owner, revision);
             } while (_forcedRefresh == _ForcedRefresh.queued);
-          } else if (outcome == XbSyncOutcome.ok && pending.winnerHost != null &&
-              pending.vpnActive == _vpnActive()) {
+          } else if (outcome == XbSyncOutcome.ok && _isCurrent(revision) &&
+              pending.winnerHost != null && pending.vpnActive == _vpnActive()) {
             pending.recordWinner?.call(pending.winnerHost!);
           }
           return outcome;
@@ -548,6 +554,29 @@ class XboardSubscriptionService {
   void _beginFreshRound() {
     _clearCandidate();
     _retryAttempt = 0;
+  }
+
+  /// Login can reuse a local profile before the background refresh finishes.
+  /// An index reservation alone is not a committed profile.
+  Future<LoginProfileKind> loginProfileKind(int revision, int profileId, String sessionOwner) async {
+    bool current() => _isCurrent(revision) && _port.selectedProfileId == profileId;
+    if (!current()) return LoginProfileKind.unconfirmed;
+    final token = await _tokenStorage.readToken();
+    if (!current() || token == null || token.isEmpty ||
+        userIdHashFromToken(token, length: 64) != sessionOwner) {
+      return LoginProfileKind.unconfirmed;
+    }
+    final written = await _port.hasWrittenProfile(profileId);
+    if (!current()) return LoginProfileKind.unconfirmed;
+    // An index owned by a different account or brand is never a manual profile.
+    final index = (await _db.allRows()).where((row) => row.profileId == profileId).firstOrNull;
+    if (!current()) return LoginProfileKind.unconfirmed;
+    if (index == null && (written || _port.currentProfileIds().contains(profileId))) {
+      return LoginProfileKind.manual;
+    }
+    return written && index?.flavorId == _flavorId && index?.userIdHash == userIdHashFromToken(token)
+        ? LoginProfileKind.subscription
+        : LoginProfileKind.unconfirmed;
   }
 
   /// Unknown is not missing. Let Core readiness (or an explicit refresh)
@@ -728,7 +757,18 @@ class XboardSubscriptionService {
           _stage = 'write_apply_profile';
           final newId = await _port.putFileProfile(
             profileId: existingId,
-            recoveryOwner: ProfileRecoveryOwner(_flavorId, ownerHash),
+            recoveryOwner: ReservedProfileOwner(_flavorId, ownerHash, (id) async {
+              final stop = _db.profileMutations.stopFor(_flavorId, ownerHash);
+              if (stop == null || !(await stop).failures.containsKey(id)) return false;
+              final owned = await _db.findProfileIds(
+                flavorId: _flavorId,
+                userIdHash: ownerHash,
+              );
+              if (!owned.contains(id)) {
+                throw StateError('Profile reservation changed before recovery');
+              }
+              return true;
+            }),
             yamlBytes: candidate.bytes,
             label: '我的套餐',
             // Once the write starts it owns the mutation lane. A forced refresh
@@ -824,6 +864,7 @@ class XboardSubscriptionService {
     } else if (identical(_candidate, candidate)) {
       _clearCandidate();
     }
+    if (!_isCurrent(revision)) return writeOutcome;
     if (writeOutcome == XbSyncOutcome.coreUnavailable && !_canValidateAtStartup) {
       return XbSyncOutcome.waitingForCore;
     }
@@ -860,15 +901,13 @@ class XboardSubscriptionService {
   }
 
   Future<void> _clearSessionOwner(String ownerHash) async {
-    final deferred = _db.profileMutations.isBusy(_flavorId, ownerHash);
-    final stop = deferred
-        ? _deactivateSessionOwner(ownerHash)
-        : Future<void>.value();
-    final cleanup = _db.profileMutations.runCleanup(_flavorId, ownerHash, () async {
-      await stop;
-      await _clearSessionOwnerNow(ownerHash);
-    });
-    if (!deferred) return cleanup;
+    final (:stop, :cleanup) = _db.profileMutations.runSessionCleanup(
+      _flavorId,
+      ownerHash,
+      deactivate: () => _deactivateSessionOwner(ownerHash),
+      clear: (stops) => _clearSessionOwnerNow(ownerHash, stops),
+    );
+    if (stop == null) return cleanup;
     // Do not hold logout UI behind an uninterruptible file/core operation.
     // The queued cleanup precedes subsequent same-owner writes, even after the
     // provider is disposed. Its errors are observed and ownership is retained.
@@ -885,30 +924,53 @@ class XboardSubscriptionService {
     );
     // Preserve logout's immediate stop of the selected owned VPN Profile.
     // Only destructive disk cleanup waits for the persistence lane.
-    await stop;
-  }
-
-  Future<void> _deactivateSessionOwner(String ownerHash) async {
-    final ids = await _db.findProfileIds(
-      flavorId: _flavorId,
-      userIdHash: ownerHash,
-    );
-    for (final id in ids) {
-      await _port.deactivateProfile(id);
+    final failures = (await stop).failures;
+    if (failures.isNotEmpty) {
+      final (error, stack) = failures.values.first;
+      Error.throwWithStackTrace(error, stack);
     }
   }
 
-  Future<void> _clearSessionOwnerNow(String ownerHash) async {
+  Future<ProfileStopResults> _deactivateSessionOwner(String ownerHash) async {
     final ids = await _db.findProfileIds(
       flavorId: _flavorId,
       userIdHash: ownerHash,
     );
-    final failures = <int>[];
+    final stops = ProfileStopResults();
     for (final id in ids) {
+      try {
+        await _port.deactivateProfile(id);
+        stops.confirmed.add(id);
+      } catch (error, stack) {
+        stops.failures[id] = (error, stack);
+        SentryBootstrap.captureException(
+          error,
+          stackTrace: stack,
+          where: 'subscription session deactivation',
+        );
+      }
+    }
+    return stops;
+  }
+
+  ProfileRecoveryOwner _deletionOwner(String owner, int id, ProfileStopResults? stops) =>
+      stops?.confirmed.contains(id) == true
+          ? DeactivatedProfileOwner(_flavorId, owner, id)
+          : ProfileRecoveryOwner(_flavorId, owner);
+
+  Future<void> _clearSessionOwnerNow(String ownerHash, ProfileStopResults stops) async {
+    // Re-read inside the lane: a prior write may have reserved another ID.
+    final ids = await _db.findProfileIds(
+      flavorId: _flavorId,
+      userIdHash: ownerHash,
+    );
+    final failures = stops.failures.keys.toList();
+    for (final id in ids) {
+      if (stops.failures.containsKey(id)) continue;
       try {
         await _port.deleteProfile(
           id,
-          recoveryOwner: ProfileRecoveryOwner(_flavorId, ownerHash),
+          recoveryOwner: _deletionOwner(ownerHash, id, stops),
         );
         await _db.deleteByProfileId(id);
       } catch (e, s) {
@@ -1027,9 +1089,17 @@ class XboardSubscriptionService {
   }
 
   Future<void> _discardProfile(int profileId, String ownerHash) async {
+    final stop = _db.profileMutations.stopFor(_flavorId, ownerHash);
+    final stops = stop == null ? null : await stop;
+    if (stops?.failures.containsKey(profileId) == true) return;
+    // The write or stop may have outlived the reservation, even without logout.
+    final owned = await _db.findProfileIds(flavorId: _flavorId, userIdHash: ownerHash);
+    if (!owned.contains(profileId)) return;
+    // Logout started during the read. Its queued cleanup now owns deletion.
+    if (stop == null && _db.profileMutations.stopFor(_flavorId, ownerHash) != null) return;
     await _port.deleteProfile(
       profileId,
-      recoveryOwner: ProfileRecoveryOwner(_flavorId, ownerHash),
+      recoveryOwner: _deletionOwner(ownerHash, profileId, stops),
     );
     await _db.deleteByProfileId(profileId);
   }

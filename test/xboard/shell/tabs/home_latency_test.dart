@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:fl_clash/providers/state.dart' show selectedMapProvider;
 import 'package:fl_clash/xboard/shell/tabs/home/home_latency_provider.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_speed_card.dart';
 import 'package:fl_clash/xboard/shell/adapters/xb_traffic_adapter.dart';
@@ -26,7 +27,9 @@ void main() {
     });
 
     test('startMeasuring → measuring=true，保留上次 ms', () {
-      final c = ProviderContainer();
+      final c = ProviderContainer(overrides: [
+        selectedMapProvider.overrideWith((_) => const <String, String>{}),
+      ]);
       addTearDown(c.dispose);
       final n = c.read(homeLatencyProvider.notifier);
       n.setResult(120);

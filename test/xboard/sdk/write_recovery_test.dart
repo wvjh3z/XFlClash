@@ -23,7 +23,7 @@ void main() {
     apis = instance.setupFor(XbScenario.loggedIn);
     http = OrderFixtureHttp();
     when(() => instance.httpService).thenReturn(http);
-    when(() => http.getRequest(orderDetailPath('T')))
+    when(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope))
         .thenAnswer((_) async => orderWireDetail());
     service = XboardServiceImpl(sdk: instance);
   });
@@ -39,7 +39,7 @@ void main() {
             () => apis.orderApi.cancelOrder('T'),
           ).thenThrow(sdk.NetworkException('lost response'));
           var reads = 0;
-          when(() => http.getRequest(orderDetailPath('T'))).thenAnswer(
+          when(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope)).thenAnswer(
             (_) async => orderWireDetail(status: reads++ == 0 ? 0 : status),
           );
           final result = operation == 'checkout'
@@ -62,7 +62,7 @@ void main() {
           } else {
             verify(() => apis.orderApi.cancelOrder('T')).called(1);
           }
-          verify(() => http.getRequest(orderDetailPath('T'))).called(2);
+          verify(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope)).called(2);
         },
       );
     }
@@ -103,7 +103,7 @@ void main() {
       (await service.cancelOrder('T') as XbFailure).error,
       isA<XbBusiness>(),
     );
-    verify(() => http.getRequest(orderDetailPath('T'))).called(1);
+    verify(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope)).called(1);
   });
   test('checkout and cancellation cannot overlap while reconciling', () async {
     final detail = Completer<Map<String, dynamic>>();
@@ -112,7 +112,7 @@ void main() {
       () => apis.orderApi.checkoutOrder('T', 'pay'),
     ).thenThrow(sdk.NetworkException('lost'));
     var reads = 0;
-    when(() => http.getRequest(orderDetailPath('T'))).thenAnswer((_) {
+    when(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope)).thenAnswer((_) {
       if (reads++ == 0) return Future.value(orderWireDetail());
       began.complete();
       return detail.future;
@@ -136,7 +136,7 @@ void main() {
         () => apis.orderApi.cancelOrder('T'),
       ).thenThrow(sdk.NetworkException('lost'));
       var reads = 0;
-      when(() => http.getRequest(orderDetailPath('T'))).thenAnswer((_) {
+      when(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope)).thenAnswer((_) {
         if (reads++ == 0) return Future.value(orderWireDetail());
         began.complete();
         return detail.future;
@@ -174,14 +174,14 @@ void main() {
         () => apis.orderApi.cancelOrder('T'),
       ).thenThrow(sdk.NetworkException('lost'));
       var reads = 0;
-      when(() => http.getRequest(orderDetailPath('T'))).thenAnswer(
+      when(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope)).thenAnswer(
         (_) async => reads++ % 2 == 0 ? orderWireDetail() : invalid,
       );
       expect((await service.checkout('T', 'pay')).errorOrNull, isA<XbUnconfirmed>());
       expect((await service.cancelOrder('T')).errorOrNull, isA<XbUnconfirmed>());
       verify(() => apis.orderApi.checkoutOrder('T', 'pay')).called(1);
       verify(() => apis.orderApi.cancelOrder('T')).called(1);
-      verify(() => http.getRequest(orderDetailPath('T'))).called(4);
+      verify(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope)).called(4);
     });
   }
   test(
@@ -229,7 +229,7 @@ void main() {
       ).thenThrow(sdk.ApiException('rejected', status));
       final result = await service.cancelOrder('T');
       expect((result as XbFailure).error, isNot(isA<XbUnconfirmed>()));
-      verify(() => http.getRequest(orderDetailPath('T'))).called(1);
+      verify(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope)).called(1);
     });
   }
   for (final transfer in [false, true]) {

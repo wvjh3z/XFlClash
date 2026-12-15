@@ -43,7 +43,10 @@ class XbHomeQuota extends ConsumerWidget {
     final expiry = ref.watch(
       subscriptionExpiryProvider(hasPlan ? sub.expiredAt : null),
     );
-    final level = valid && !expiry.expired
+    final level =
+        valid &&
+            !expiry.expired &&
+            !ref.watch(nodeSubscriptionProvider).blocksTrafficReset
         ? trafficNoticeLevel(sub.usedBytes, sub.totalBytes)
         : null;
     final account = stale || sub == null ? null : onTapAccount;

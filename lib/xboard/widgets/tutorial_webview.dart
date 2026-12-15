@@ -20,7 +20,8 @@ import '../services/xboard_release_dio.dart';
 import 'tutorial_html_fallback.dart';
 import 'tutorial_download_dialog.dart';
 import '../models/tutorial_package.dart';
-import 'xb_theme.dart' show xbShowDialog;
+import '../models/xb_tutorial.dart';
+import 'xb_theme.dart' show xbDialogRoute;
 import 'xb_feedback.dart' show xbBrandColor, xbRefreshFailure;
 import 'xb_components.dart';
 import 'xb_network_read_recovery.dart';
@@ -28,6 +29,115 @@ import 'xb_network_read_recovery.dart';
 final tutorialBrowserProvider = Provider<Future<bool> Function(Uri)>(
   (_) => (uri) => launchUrl(uri, mode: LaunchMode.externalApplication),
 );
+
+/// A successful manifest can itself switch the API mirror. Recreate the
+/// endpoint-specific article without cancelling that same page's download.
+class TutorialDownloadHost extends StatefulWidget {
+  const TutorialDownloadHost({
+    super.key,
+    required this.endpoint,
+    required this.document,
+    required this.pending,
+    required this.canLaunch,
+    required this.child,
+  });
+  final String endpoint;
+  final XbTutorialDetail? document;
+  final bool pending;
+  final bool Function() canLaunch;
+  final Widget child;
+
+  @override
+  State<TutorialDownloadHost> createState() => _TutorialDownloadHostState();
+}
+
+class _TutorialDownloadHostState extends State<TutorialDownloadHost> {
+  final owner = _DownloadOwner();
+
+  @override
+  void didUpdateWidget(TutorialDownloadHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (owner.route == null) return;
+    final next = widget.document;
+    final original = owner.document;
+    // The raw body determines the official package slots; the resource base
+    // and fresh CSP nonce belong to the reader, not the download intent.
+    if (original == null ||
+        (next != null &&
+            (next.id != original.id ||
+                next.body != original.body ||
+                next.requiresIpPlan != original.requiresIpPlan))) {
+      owner.close();
+      return;
+    }
+    if (widget.endpoint != oldWidget.endpoint ||
+        next?.resourceBase != oldWidget.document?.resourceBase) {
+      owner.reader = null;
+    }
+    if (next == null && !widget.pending) {
+      owner.close();
+    } else if (widget.pending) {
+      unawaited(owner.pause());
+    } else {
+      owner.resume();
+    }
+  }
+
+  XbTutorialDetail? get document => widget.document;
+
+  bool get ready => mounted && owner.reader != null && !widget.pending &&
+      widget.document != null && widget.canLaunch();
+
+  @override
+  Widget build(BuildContext context) =>
+      KeyedSubtree(key: ValueKey(widget.endpoint), child: widget.child);
+
+  @override
+  void dispose() {
+    owner.close();
+    super.dispose();
+  }
+}
+
+class _DownloadOwner {
+  _TutorialWebViewState? reader;
+  DialogRoute<void>? route;
+  XbTutorialDetail? document;
+  Completer<void>? _pending;
+  Timer? _deadline;
+
+  // The detail GET has no page-level deadline. Bound the handoff even if
+  // neither a reader nor an error ever arrives, and wake waiters on dismissal.
+  Future<void> pause() {
+    _deadline ??= Timer(const Duration(seconds: 30), close);
+    return (_pending ??= Completer<void>()).future;
+  }
+
+  void resume() {
+    _deadline?.cancel();
+    _deadline = null;
+    _pending?.complete();
+    _pending = null;
+  }
+
+  void clear() {
+    reader = null;
+    route = null;
+    document = null;
+    resume();
+  }
+
+  void close() {
+    final old = route;
+    clear();
+    if (old == null) return;
+    // Replacement/disposal can run during build. Never pop a newer dialog.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (old.isActive) old.navigator?.removeRoute(old);
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+}
 
 class TutorialWebView extends ConsumerStatefulWidget {
   const TutorialWebView({
@@ -55,6 +165,7 @@ class _TutorialWebViewState extends ConsumerState<TutorialWebView> {
   bool _resourceFailed = false;
   bool _retryOnRecovery = false;
   int _generation = 0;
+  _DownloadOwner? _download;
   int _progress = 0;
   Key _nativeKey = UniqueKey();
   Timer? _loadDeadline;
@@ -74,6 +185,13 @@ class _TutorialWebViewState extends ConsumerState<TutorialWebView> {
     PlatformInAppWebViewController.debugLoggingSettings.enabled = false;
     PlatformWebViewEnvironment.debugLoggingSettings.enabled = false;
     if (_supported) unawaited(_initialize());
+    // A mirror replacement can hand an in-progress dialog to this reader.
+    // Subsequent ordinary document replacement must retire it as usual.
+    final owner = context.findAncestorStateOfType<_TutorialDownloadHostState>()?.owner;
+    if (owner != null && owner.route != null && owner.reader == null) {
+      _download = owner;
+      owner.reader = this;
+    }
   }
 
   @override
@@ -86,14 +204,21 @@ class _TutorialWebViewState extends ConsumerState<TutorialWebView> {
             oldWidget.resourceBase != widget.resourceBase ||
             oldWidget.articleUrl != widget.articleUrl ||
             oldWidget.onOpenTutorial != widget.onOpenTutorial)) {
-      ++_generation;
+      _nextGeneration();
     }
   }
 
   bool _current(int generation) => mounted && generation == _generation;
 
+  int _nextGeneration() {
+    final owner = _download;
+    _download = null;
+    if (owner != null && owner.reader == this) owner.close();
+    return ++_generation;
+  }
+
   Future<void> _initialize() async {
-    final generation = ++_generation;
+    final generation = _nextGeneration();
     WebViewEnvironment? environment;
     Directory? profile;
     try {
@@ -157,14 +282,14 @@ class _TutorialWebViewState extends ConsumerState<TutorialWebView> {
       });
       _loadDeadline = Timer(const Duration(seconds: 20), () {
         if (_current(generation) && _progress < 100) {
-          ++_generation;
+          _nextGeneration();
           _retryOnRecovery = true;
           setState(() => _error = '教程阅读器加载超时，请重试。');
         }
       });
     } catch (_) {
       final current = _current(generation);
-      if (current) ++_generation;
+      if (current) _nextGeneration();
       await _release(environment, profile);
       if (mounted && current) {
         setState(() => _error = '无法打开教程阅读器，请重试。');
@@ -199,7 +324,7 @@ class _TutorialWebViewState extends ConsumerState<TutorialWebView> {
     _loadDeadline?.cancel();
     final environment = _environment;
     final profile = _profile;
-    ++_generation;
+    _nextGeneration();
     setState(() {
       _environment = null;
       _profile = null;
@@ -223,11 +348,33 @@ class _TutorialWebViewState extends ConsumerState<TutorialWebView> {
     if (uri == null || uri.userInfo.isNotEmpty) return false;
     if (uri.toString().startsWith(TutorialPackage.linkPrefix)) {
       if (ModalRoute.of(context)?.isCurrent != true) return false;
+      final host = context.findAncestorStateOfType<_TutorialDownloadHostState>();
+      final owner = host?.owner ?? _download ?? _DownloadOwner();
+      if (owner.route != null) return false;
       final slot = uri.toString().substring(TutorialPackage.linkPrefix.length);
-      await xbShowDialog<void>(context: context, brandColor: xbBrandColor(), builder: (_) =>
-          TutorialDownloadDialog(package: TutorialPackage.values.where((p) => p.slot == slot).firstOrNull,
-              ownerActive: () => _current(generation)));
-      return true;
+      late final DialogRoute<void> route;
+      route = xbDialogRoute<void>(
+        context: context,
+        brandColor: xbBrandColor(),
+        builder: (_) => TutorialDownloadDialog(
+          package: TutorialPackage.values.where((p) => p.slot == slot).firstOrNull,
+          ownerActive: () => identical(owner.route, route),
+          waitForReader: host == null ? null : () {
+            if (!identical(owner.route, route) || host.ready) return null;
+            return owner.pause();
+          },
+        ),
+      );
+      _download = owner;
+      owner.document = host?.document;
+      owner.reader = this;
+      owner.route = route;
+      try {
+        await Navigator.of(context, rootNavigator: true).push(route);
+        return identical(owner.route, route);
+      } finally {
+        if (identical(owner.route, route)) owner.clear();
+      }
     }
     if (uri.host == widget.resourceBase.host &&
         uri.scheme == widget.resourceBase.scheme &&
@@ -267,7 +414,7 @@ class _TutorialWebViewState extends ConsumerState<TutorialWebView> {
   @override
   void dispose() {
     _loadDeadline?.cancel();
-    ++_generation;
+    _nextGeneration();
     unawaited(_release(_environment, _profile));
     super.dispose();
   }

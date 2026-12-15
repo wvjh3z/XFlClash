@@ -157,12 +157,15 @@ void main() {
         }
       }
       expect(await result, isNull);
-      final pending = XbExitIpProbe(
-        dio: Dio()..httpClientAdapter = _Requests(),
-      );
+      final stalled = _Requests();
+      final pending = XbExitIpProbe(dio: Dio()..httpClientAdapter = stalled);
       final wait = pending.run();
+      await stalled.ready.future.timeout(const Duration(seconds: 2));
       pending.cancel();
-      expect(await wait, isNull);
+      expect(await wait.timeout(const Duration(milliseconds: 500)), isNull);
+      await Future<void>.delayed(Duration.zero);
+      expect(stalled.closed, 1);
+      expect(stalled.cancelled, unorderedEquals(stalled.pending.keys));
       expect(await pending.run(), isNull);
     },
   );

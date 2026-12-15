@@ -50,8 +50,12 @@ typedef _OrderRead = ({
 });
 
 class OrderPaymentPage extends ConsumerStatefulWidget {
-  const OrderPaymentPage({super.key, required this.tradeNo});
+  const OrderPaymentPage({super.key, required this.tradeNo, this.onCancelled, this.onCheckoutPaid});
   final String tradeNo;
+
+  /// The originating list can still own the order after this route is popped.
+  final VoidCallback? onCancelled;
+  final VoidCallback? onCheckoutPaid;
 
   @override
   ConsumerState<OrderPaymentPage> createState() => _OrderPaymentPageState();
@@ -83,23 +87,41 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   bool _autoChecking = false;
   Future<_OrderRead>? _orderRead;
   int _contextVersion = 0;
+  late int _sessionRevision;
   int _readVersion = 0;
   int _loadAttempt = 0;
+  int _resumeVersion = 0;
   bool _checking = false;
   bool _checkFailed = false;
   bool _requiresNetworkCheck = false;
   bool _completionTriggered = false;
-  bool _launchingPayment = false;
-  bool _returnedDuringLaunch = false;
+  bool _pendingStatusCheck = false;
+  bool _confirmingCancellation = false;
   bool _redirectNeedsCheck = false;
   bool _checkingReturn = false;
   bool _foreground = true;
+  ModalRoute<dynamic>? _shellRoute;
+  FocusScopeNode? _shellScope;
   ProviderSubscription<AuthState>? _authSubscription;
   ProviderSubscription<XboardService>? _serviceSubscription;
   bool _hasChecked = false;
   bool get _checkingStatus => _autoChecking || _checking || _checkingReturn;
+  bool get _sameSession => mounted &&
+      ref.read(authStateProvider.notifier).sessionRevision == _sessionRevision;
+  bool get _currentSession => _sameSession &&
+      ref.read(authStateProvider) == AuthState.authenticated;
+  bool get _canCheckOrder => _currentSession && _foreground &&
+      !ref.read(isOfflineProvider) && _detail != null &&
+      !_isTerminal(_detail!.summary.status);
+  bool get _canCheckVisibleOrder => _canCheckOrder && !_confirmingCancellation &&
+      _shellRoute?.isCurrent != false && ModalRoute.isCurrentOf(context) != false &&
+      TickerMode.valuesOf(context).enabled;
+  // An in-flight check already covers a repeated recovery signal, even if a
+  // dialog now covers the route. Writes still need their own post-submit read.
+  bool get _needsRecoveryCheck =>
+      _paying || _cancelling || (_requiresNetworkCheck && !_checkingStatus);
 
-  bool get _actionsBusy => submitting || _loading ||
+  bool get _actionsBusy => !_currentSession || submitting || _pendingStatusCheck || _loading ||
       _methodsReloading || ref.read(isOfflineProvider);
   bool get _canMutate =>
       !_actionsBusy && !_checkingStatus && !_requiresNetworkCheck && !_redirectNeedsCheck && !_checkFailed &&
@@ -112,6 +134,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   @override
   void initState() {
     super.initState();
+    _sessionRevision = ref.read(authStateProvider.notifier).sessionRevision;
     _mobileScroll = sheetScrollController(context);
     WidgetsBinding.instance.addObserver(this);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
@@ -132,8 +155,24 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // xbPush uses the shell's content Navigator, xbShowDialog uses the root.
+    // Dismissing a root dialog changes the shell route's focus scope without
+    // changing the inner route. Focus only wakes the check; both routes gate it.
+    _shellRoute = ModalRoute.of(Navigator.of(context).context);
+    final host = _shellRoute?.subtreeContext;
+    final scope = host == null ? null : FocusScope.of(host, createDependency: false);
+    if (identical(scope, _shellScope)) return;
+    _shellScope?.removeListener(_flushPendingCheck);
+    _shellScope = scope;
+    _shellScope?.addListener(_flushPendingCheck);
+  }
+
+  @override
   void dispose() {
     ++_contextVersion;
+    _shellScope?.removeListener(_flushPendingCheck);
     WidgetsBinding.instance.removeObserver(this);
     _authSubscription?.close();
     _serviceSubscription?.close();
@@ -155,24 +194,47 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_foreground && state == AppLifecycleState.resumed) return;
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
       _pollTimer?.cancel();
       return;
     }
-    if (ref.read(isOfflineProvider)) return;
-    if (ModalRoute.of(context)?.isCurrent == false) return;
-    if (_detail != null && !_isTerminal(_detail!.summary.status)) {
-      if (_launchingPayment) {
-        _returnedDuringLaunch = true;
-      } else if (!submitting && !_checking) {
-        unawaited(_checkOnReturn());
-      }
-      _maybeStartPolling();
+    ++_resumeVersion;
+    // A read started before this trip to the background cannot verify it.
+    // Keep writes locked until one fresh check covers all queued returns.
+    if (_checkingStatus || !_canCheckVisibleOrder) {
+      _queueStatusCheck();
+      return;
+    }
+    _requestVisibleCheck();
+  }
+
+  void _queueStatusCheck() {
+    if (!_pendingStatusCheck && _canCheckOrder) {
+      _pollTimer?.cancel();
+      setState(() => _pendingStatusCheck = true);
     }
   }
 
+  void _requestVisibleCheck() {
+    if (!_canCheckVisibleOrder) return;
+    if (submitting) {
+      // One intent per order. A redirect arriving after a recovery or return
+      // is no longer actionable, even if an earlier poll reports pending.
+      _queueStatusCheck();
+    } else if (!_checking && !_checkingReturn) {
+      // A queued post-submit check must still supersede a pre-submit poll.
+      unawaited(_checkOnReturn());
+    }
+  }
+
+  void _flushPendingCheck() {
+    if (mounted && _pendingStatusCheck && !submitting) _requestVisibleCheck();
+  }
+
   void _resetContext({Object? error}) {
+    _sessionRevision = ref.read(authStateProvider.notifier).sessionRevision;
     _channelRead = null;
     _initialRead = null;
     ++_contextVersion;
@@ -200,15 +262,15 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       _checkFailed = false;
       _requiresNetworkCheck = false;
       _completionTriggered = false;
-      _launchingPayment = false;
-      _returnedDuringLaunch = false;
+      _pendingStatusCheck = false;
+      _confirmingCancellation = false;
       _redirectNeedsCheck = false;
       _checkingReturn = false;
     });
   }
 
   bool _isCurrentRead(_OrderRead read) =>
-      mounted &&
+      _sameSession &&
       read.contextVersion == _contextVersion &&
       read.readVersion == _readVersion &&
       read.tradeNo == widget.tradeNo &&
@@ -294,6 +356,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
 
   Future<void> _loadInitialDetail({required bool retry}) async {
     final attempt = ++_loadAttempt;
+    final resumeVersion = _resumeVersion;
     setState(() {
       _loading = true;
       _retrying = retry;
@@ -308,6 +371,12 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       };
       setState(() {
         _detail = detail == null ? null : _acceptedDetail(detail);
+        // A return before the first detail exists cannot queue a visible check.
+        // Only a live, nonterminal result needs one; failures keep normal retry.
+        if (resumeVersion != _resumeVersion && _detail != null &&
+            !_isTerminal(_detail!.summary.status)) {
+          _pendingStatusCheck = true;
+        }
         _loading = false;
         _retrying = false;
         _loadError = null;
@@ -340,6 +409,8 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   Future<void> _readMethods() async {
     if (ref.read(isOfflineProvider)) {
       setState(() {
+        _methods = const [];
+        _selectedMethodId = null;
         _methodsError = true;
         _methodsFailure = const XbNetwork(XbNetworkKind.connectionFailed, '当前离线');
       });
@@ -355,7 +426,11 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
     final label = _retryLabel.currentContext;
     final restoreFocus = label != null && Focus.of(label).hasPrimaryFocus;
     if (restoreFocus) _methodsFocus.requestFocus();
-    setState(() => _methodsReloading = true);
+    setState(() {
+      _methods = const [];
+      _selectedMethodId = null;
+      _methodsReloading = true;
+    });
     try {
       final mRes = await ref.read(xboardServiceProvider).getPaymentMethods();
       if (!mounted || owner != _contextVersion) return;
@@ -400,6 +475,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       if (read.result case XbSuccess(:final data) when data != null) {
         setState(() {
           _detail = _acceptedDetail(data);
+          if (_isTerminal(_detail!.summary.status)) _pendingStatusCheck = false;
           _hasChecked = true;
           _checkFailed = false;
           _requiresNetworkCheck = ref.read(isOfflineProvider);
@@ -432,11 +508,16 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
 
   /// 提交操作完成后，丢弃操作前的响应，等待它结束再查最新状态。
   Future<XbResult<OrderDetail?>?> _refreshAfterMutation() async {
+    // Let the queued return check own this read once runSubmit releases.
+    // A confirmed cancellation still performs its normal terminal verification.
+    if (submitting && _pendingStatusCheck && !_isTerminal(_detail?.summary.status)) return null;
     final owner = _contextVersion;
     ++_readVersion;
     final previous = _orderRead;
     if (previous != null) await previous;
-    if (!mounted || owner != _contextVersion) return null;
+    if (!_currentSession || owner != _contextVersion) return null;
+    if (_checkingReturn && !_canCheckVisibleOrder) return null;
+    _pendingStatusCheck = false;
     return _refreshStatus();
   }
 
@@ -445,7 +526,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
     final owner = _contextVersion;
     setState(() => _checkingReturn = true);
     try {
-      if (_redirectNeedsCheck || submitting) {
+      if (_redirectNeedsCheck || _pendingStatusCheck) {
         await _refreshAfterMutation();
       } else {
         await _refreshStatus();
@@ -455,8 +536,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
         setState(() => _checkingReturn = false);
       }
     }
-    if (mounted && owner == _contextVersion && _foreground &&
-        ModalRoute.of(context)?.isCurrent != false &&
+    if (owner == _contextVersion && !_pendingStatusCheck && _canCheckVisibleOrder &&
         _detail?.summary.status == XbOrderStatus.pending &&
         xbIsRecoverableReadError(_methodsFailure)) {
       await _reloadMethods();
@@ -503,15 +583,15 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
     final status = _detail?.summary.status;
     if (status == null) return;
     final shouldPoll =
-        _foreground &&
+        _foreground && !_pendingStatusCheck &&
         !ref.read(isOfflineProvider) && (_statusFailure == null || xbIsRecoverableReadError(_statusFailure)) &&
         (status == XbOrderStatus.pending && _paymentAttempted || status == XbOrderStatus.processing);
     if (shouldPoll && (_pollTimer == null || !_pollTimer!.isActive)) {
       _pollTimer = Timer.periodic(_kPollInterval, (_) {
-        if (!_loading && !_autoChecking && ModalRoute.of(context)?.isCurrent != false &&
+        if (!_loading && !_autoChecking && _canCheckVisibleOrder &&
             (!submitting || _paying) && !_methodsReloading &&
             !_checking && !_checkingReturn &&
-            !ref.read(isOfflineProvider) && _orderRead == null) {
+            _orderRead == null) {
           unawaited(_pollOnce());
         }
       });
@@ -538,6 +618,10 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   @override
   Widget build(BuildContext context) {
     final offline = ref.watch(isOfflineProvider);
+    // A route may have covered this order between recovery and lock release.
+    if (_pendingStatusCheck && !submitting && !_checkingReturn && !_checking && _canCheckVisibleOrder) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _flushPendingCheck());
+    }
     ref.listen(isOfflineProvider, (_, next) {
       if (next) {
         _pollTimer?.cancel();
@@ -553,13 +637,25 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
     });
     xbListenForReadRecovery(context, ref, () async {
       final owner = _contextVersion;
-      bool current() => mounted && owner == _contextVersion && _foreground &&
-          ref.read(authStateProvider) == AuthState.authenticated && !ref.read(isOfflineProvider);
-      if (!current() || submitting) return;
+      bool current() => _currentSession && owner == _contextVersion && _foreground &&
+          !ref.read(isOfflineProvider);
+      if (!current()) return;
+      if (_confirmingCancellation || _shellRoute?.isCurrent == false) {
+        if (_needsRecoveryCheck) _queueStatusCheck();
+        return;
+      }
+      if (submitting || _pendingStatusCheck) {
+        // The lock may still belong to a previous order.
+        if (_pendingStatusCheck || _needsRecoveryCheck) {
+          _requestVisibleCheck();
+        }
+        return;
+      }
       final initial = _initialRead;
       final channel = _channelRead;
       final detail = _orderRead;
-      await recoverCommerceRead(context: context, current: current,
+      await recoverCommerceRead(context: context,
+        current: () => current() && _shellRoute?.isCurrent != false,
         pending: Future.wait<void>([
           ?initial,
           ?channel,
@@ -585,13 +681,18 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
               if (mounted && owner == _contextVersion) setState(() => _checking = false);
             }
           }
-          if (!context.mounted || !current() || ModalRoute.of(context)?.isCurrent == false) return;
+          if (!context.mounted || !current() || _shellRoute?.isCurrent == false ||
+              ModalRoute.of(context)?.isCurrent == false) {
+            return;
+          }
           if (_detail?.summary.status == XbOrderStatus.pending &&
               xbIsRecoverableReadError(_methodsFailure)) {
             await _reloadMethods();
           }
           if (current()) _maybeStartPolling();
         });
+    }, onCovered: () {
+      if (_needsRecoveryCheck) _queueStatusCheck();
     });
     // 按页面实际可用宽度排布，桌面侧栏与嵌套 Navigator 已占用的空间不参与双栏判断。
     return LayoutBuilder(
@@ -809,13 +910,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
 
   int _selectedFeeCents(int netCents) {
     final method = _methods.where((m) => m.id == _selectedMethodId).firstOrNull;
-    // Xboard checkout 对零元订单不计费，否则比例费与固定费合计后舍入到分。
-    if (netCents <= 0 || method == null) return 0;
-    final fixedYuan = method.feeFixedYuan ?? 0;
-    final percent = method.feePercent ?? 0;
-    if (!fixedYuan.isFinite || !percent.isFinite) return 0;
-    final fixedCents = (fixedYuan * 100).round();
-    return (netCents * (percent / 100) + fixedCents).round();
+    return method?.feeCents(netCents) ?? 0;
   }
 
   String _channelFeeText(int netCents, PaymentMethodItem method) {
@@ -1019,10 +1114,14 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       setState(() { _paying = true; _paymentAttempted = true; });
       _maybeStartPolling();
       try {
+        final onCheckoutPaid = widget.onCheckoutPaid;
         final result = await ref
             .read(xboardServiceProvider)
             .checkout(widget.tradeNo, method);
-        if (!mounted || owner != _contextVersion ||
+        // The list checks its own session before re-reading. Only a verified
+        // detail, never this receipt, can trigger the subscription refresh.
+        if (result case XbSuccess(data: CheckoutPaid())) onCheckoutPaid?.call();
+        if (!_currentSession || owner != _contextVersion ||
             _detail?.summary.status != XbOrderStatus.pending) {
           return;
         }
@@ -1041,13 +1140,13 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       } finally {
         if (mounted && owner == _contextVersion) setState(() => _paying = false);
       }
-    });
+    }).whenComplete(_flushPendingCheck);
   }
 
   bool get _canPresentPayment =>
-      _foreground && ModalRoute.isCurrentOf(context) != false &&
+      _canCheckVisibleOrder && !_pendingStatusCheck &&
       _detail?.summary.status == XbOrderStatus.pending &&
-      !_checkFailed && !_requiresNetworkCheck && !ref.read(isOfflineProvider);
+      !_checkFailed && !_requiresNetworkCheck;
 
   Future<void> _openExternalPayment(CheckoutRedirect redirect) async {
     final uri = redirect.destination;
@@ -1056,9 +1155,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       return;
     }
     final owner = _contextVersion;
-    bool current() => mounted && owner == _contextVersion;
-    _launchingPayment = true;
-    _returnedDuringLaunch = false;
+    bool current() => _currentSession && owner == _contextVersion;
     var opened = false;
     try {
       // On mobile, package visibility can hide installed handlers from
@@ -1069,20 +1166,15 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       }
     } on Exception {
       // Being able to resolve a URL does not guarantee the OS will open it.
-    } finally {
-      if (current()) _launchingPayment = false;
     }
     if (!current() || _detail?.summary.status != XbOrderStatus.pending) return;
-    final returned = _returnedDuringLaunch;
-    _returnedDuringLaunch = false;
     if (opened) {
       ++_readVersion; // A status read from before handoff cannot unlock payment.
       setState(() => _redirectNeedsCheck = true);
-      if (!returned) xbToastSafe('已打开支付页面，完成后返回点「检查支付状态」');
-    } else {
+      if (!_pendingStatusCheck) xbToastSafe('已打开支付页面，完成后返回点「检查支付状态」');
+    } else if (!_pendingStatusCheck) {
       xbToastSafe('无法打开支付页面');
     }
-    if (returned && _foreground) await _checkOnReturn();
   }
 
   Future<void> _handleOutcome(CheckoutOutcomeUi outcome) async {
@@ -1100,7 +1192,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
   }
 
   Future<void> _cancel() async {
-    if (!_canMutate) {
+    if (!_canMutate || _confirmingCancellation) {
       return;
     }
     final owner = _contextVersion;
@@ -1115,6 +1207,9 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
         XbEmojiText(value, style: const TextStyle(fontWeight: FontWeight.w600)),
       ]),
     );
+    // The shell's inner order route stays current underneath a root dialog.
+    // Neither polling nor foreground recovery may read through this prompt.
+    _confirmingCancellation = true;
     final confirm = await xbShowDialog<bool>(
       context: context,
       brandColor: xbBrandColor(),
@@ -1145,18 +1240,28 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
           ]),
         ],
       ),
-    );
-    if (confirm != true ||
-        !mounted ||
-        owner != _contextVersion ||
-        !_canMutate) {
-      return;
+    ).whenComplete(() {
+      if (mounted && owner == _contextVersion) {
+        setState(() => _confirmingCancellation = false);
+      }
+    });
+    if (confirm != true || !mounted || owner != _contextVersion) return;
+    if (_pendingStatusCheck && _canCheckVisibleOrder) {
+      // The order may have been paid while the confirmation was covered.
+      await _checkOnReturn();
+      if (!mounted || owner != _contextVersion || !_canCheckVisibleOrder ||
+          _detail?.summary != summary || _selectedFeeCents(net) != fee) {
+        return;
+      }
     }
+    if (!_canMutate) return;
     await runSubmit(() async {
       setState(() => _cancelling = true);
       try {
+        final onCancelled = widget.onCancelled;
         final result = await ref.read(xboardServiceProvider).cancelOrder(widget.tradeNo);
-        if (!mounted || owner != _contextVersion) return;
+        if (result case XbSuccess(data: true)) onCancelled?.call();
+        if (!_currentSession || owner != _contextVersion) return;
         switch (result) {
           case XbSuccess(data: true):
             final detail = _detail!;
@@ -1176,7 +1281,7 @@ class _OrderPaymentPageState extends ConsumerState<OrderPaymentPage>
       } finally {
         if (mounted && owner == _contextVersion) setState(() => _cancelling = false);
       }
-    });
+    }).whenComplete(_flushPendingCheck);
   }
 
   // ── helpers ──

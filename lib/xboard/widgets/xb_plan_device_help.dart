@@ -56,21 +56,35 @@ String withPlanDeviceHelp(String source) {
 
   visit(doc);
   endLine();
-  String text(int i) => chunks[i].map((n) => n.data).join().trim();
-  final label = RegExp(r'^[\s💻📱🖥️]*设备(?:数量|限制)?[\s：:]*', unicode: true);
-  final nodesLabel = RegExp(r'^[^\w\u3400-\u9fff]*(?:可用|线路|网络|代理)?节点(?:列表|数量)?[\s：:]*', unicode: true);
+  // Adjacent inline elements can separate a label from its value even when
+  // their rendered text has no space. Never insert spaces into the DOM itself.
+  String text(int i) => chunks[i].map((n) => n.data).join(' ').trim();
+  const boundary = r'(?:\s*([：:])\s*|\s+|$|(?=[0-9０-９]))';
+  final label = RegExp('^[\\s💻📱🖥️]*设备(?:数量|限制|数)?$boundary', unicode: true);
+  final nodesLabel = RegExp(
+    '^[^\\w\u3400-\u9fff]*(?:可用|线路|网络|代理)?节点(?:列表|数量|数)?$boundary',
+    unicode: true,
+  );
+  final deviceValue = RegExp(r'^[0-9０-９]|[0-9０-９]\s*台|设备|同时使用|不限');
+  final nodesValue = RegExp(r'^[0-9０-９]|[0-9０-９]\s*个|节点|线路');
   final added = <String>{};
   for (var i = 0; i < chunks.length; i++) {
     final value = text(i);
     final device = label.firstMatch(value);
     final match = device ?? nodesLabel.firstMatch(value);
     if (match == null) continue;
+    final fieldValue = device == null ? nodesValue : deviceValue;
+    // Without an explicit colon, whitespace alone is not evidence of a field.
+    if (match.end < value.length && match.group(1) == null &&
+        !fieldValue.hasMatch(value.substring(match.end))) {
+      continue;
+    }
     final tag = device == null ? planNodesTag : deviceHelpTag;
     if (!added.add(tag)) continue;
     if (match.end == value.length && i + 1 < chunks.length) {
       final next = text(i + 1);
-      if (device == null ? !label.hasMatch(next) && RegExp(r'节点|线路').hasMatch(next)
-          : RegExp(r'台|设备|同时使用').hasMatch(next)) {
+      final otherField = device == null ? label : nodesLabel;
+      if (!otherField.hasMatch(next) && fieldValue.hasMatch(next)) {
         i++;
       }
     }

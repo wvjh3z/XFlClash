@@ -28,6 +28,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart' show StateProvider;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import '_node_profile_stub.dart';
 
 class _MockService extends Mock implements XboardService {}
 
@@ -91,6 +92,7 @@ Future<ProviderContainer> _pumpTab(
   final container = ProviderContainer(
     overrides: [
       authStateProvider.overrideWith(_Authenticated.new),
+      confirmedNodeProfile,
       if (service != null)
         xboardServiceProvider.overrideWith((ref) => ref.watch(_replacementService) ?? service),
       if (sync != null) subscriptionServiceProvider.overrideWithValue(sync),

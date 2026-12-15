@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -94,11 +95,36 @@ def validate_local_number(number: int) -> int:
     return number
 
 
-def write_local_build_number(root: Path, flavor: str, number: int) -> None:
+def file_version(path: Path, *, descriptor: int | None = None) -> tuple | None:
+    """Identify a regular file and notice edits as well as replacements."""
+    try:
+        info = path.lstat() if descriptor is None else os.fstat(descriptor)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ReleaseError("Local release output is not a regular file: " + path.name)
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_mode
+
+
+def require_version(path: Path, expected: tuple | None) -> None:
+    if file_version(path) != expected:
+        raise ReleaseError("Local release file changed during the build: " + path.name)
+
+
+def write_local_build_number(root: Path, flavor: str, number: int, *, install=None) -> tuple:
     """Atomically replace only the ignored counter; caller holds the build lock."""
     validate_local_number(number)
     path = local_counter_path(root, flavor)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if install is None:
+        expected = file_version(path)
+
+        def install(source):
+            version = file_version(source)
+            require_version(path, expected)
+            source.replace(path)
+            return version
+
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
@@ -107,7 +133,9 @@ def write_local_build_number(root: Path, flavor: str, number: int) -> None:
             stream.write(str(number) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
-        temporary.replace(path)
+        version = install(temporary)
+        temporary = None
+        return version
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -217,18 +245,102 @@ def archive_android_symbols(root: Path, batch: Path, flavor: str) -> Path | None
 def retain_verified_apk(apk: Path, batch: Path, inputs: dict, verification: dict) -> Path:
     """Keep the exact verified package before a network-dependent symbol step."""
     destination = batch / "verified-apk.apk"
-    temporary = batch / "verified-apk.apk.new"
     expected = digest(apk)
-    shutil.copyfile(apk, temporary)
-    temporary.chmod(0o600)
-    if digest(temporary) != expected:
-        temporary.unlink(missing_ok=True)
-        raise ReleaseError("The APK changed while saving the verified batch input")
-    temporary.replace(destination)
+    with tempfile.TemporaryDirectory(dir=batch, prefix=".verified-") as directory:
+        temporary = Path(directory) / destination.name
+        shutil.copyfile(apk, temporary)
+        temporary.chmod(0o600)
+        if digest(temporary) != expected:
+            raise ReleaseError("The APK changed while saving the verified batch input")
+        temporary.replace(destination)
     write_json(batch / "verified-apk.json", {**inputs, "artifact": destination.name,
                "sha256": expected, "sizeBytes": destination.stat().st_size,
                "apkVerification": verification, "stage": "apk_verified_before_symbols"})
     return destination
+
+
+@contextlib.contextmanager
+def reversible_install(path: Path, expected: tuple | None):
+    """Keep the original on its own filesystem until the completion marker lands."""
+    require_version(path, expected)
+    directory = Path(tempfile.mkdtemp(dir=path.parent, prefix=".rollback-"))
+    backup = directory / path.name
+    keep_backup = False
+    installed = None
+
+    def install(source: Path) -> tuple:
+        nonlocal installed
+        version = file_version(source)
+        # Check after staging/fsync, just before rename. This is not a CAS:
+        # writers ignoring the build lock can still race the check and replace.
+        require_version(path, expected)
+        installed = version  # Arm rollback before replace can deliver SIGTERM.
+        source.replace(path)
+        return version
+
+    try:
+        if expected is not None:
+            try:
+                os.link(path, backup)
+            except OSError:
+                shutil.copy2(path, backup)
+        try:
+            yield install
+        except BaseException:
+            if installed is None:
+                raise
+            # Never undo somebody else's subsequent replacement or in-place edit.
+            keep_backup = expected is not None
+            if file_version(path) != expected:  # A failed replace may have left the original intact.
+                require_version(path, installed)
+                if expected is None:
+                    path.unlink()
+                else:
+                    backup.replace(path)
+            keep_backup = False
+            raise
+    finally:
+        if keep_backup:
+            _report_status(sys.stderr, "Local release rollback incomplete; original retained at " + str(backup))
+        else:
+            shutil.rmtree(directory, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def promote_apk(root: Path, apk: Path, destination: Path, verification: Path, inputs: dict,
+                report: dict, versions: dict):
+    """Stage both outputs privately. Publish verification.json last, under the build lock."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.ExitStack() as stack:
+        def staged(path: Path) -> Path:
+            directory = stack.enter_context(tempfile.TemporaryDirectory(
+                dir=path.parent, prefix=".promote-", ignore_cleanup_errors=True))
+            return Path(directory) / path.name
+
+        package, evidence = staged(destination), staged(verification)
+        shutil.copy2(apk, package)
+        package.chmod(0o644)
+        report.update(inputs, artifact=str(destination), sizeBytes=package.stat().st_size,
+                      sha256=digest(package), status="verified_diagnostic" if inputs["diagnosticMode"] else "completed",
+                      deviceInstallationTested=False, deviceSentryCaptureTested=False)
+        write_json(evidence, report)
+        for path, version in versions.items():
+            require_version(path, version)
+
+        def installer(path: Path):
+            return stack.enter_context(reversible_install(path, versions[path]))
+
+        installed = versions.copy()
+        if inputs["buildMode"] == "release" and not inputs["diagnosticMode"]:
+            counter = local_counter_path(root, inputs["flavor"])
+            installed[counter] = write_local_build_number(
+                root, inputs["flavor"], inputs["buildNumber"], install=installer(counter))
+        installed[destination] = installer(destination)(package)
+        install_report = installer(verification)
+        for path, version in installed.items():
+            require_version(path, version)
+        install_report(evidence)
+        yield  # Keep all three undo actions live until main acknowledges the commit.
 
 
 @contextlib.contextmanager
@@ -380,7 +492,7 @@ def android_tools(environment: dict[str, str]) -> Path:
     if not choices:
         raise ReleaseError("Android SDK Build Tools are missing")
     tools = max(choices, key=lambda path: tuple(map(int, path.name.split("."))))
-    for name in ("aapt", "apksigner", "zipalign"):
+    for name in ("aapt", "apksigner", "zipalign", "dexdump"):
         if not (tools / name).is_file():
             raise ReleaseError("Android SDK verification tool is missing: " + name)
     return tools
@@ -440,7 +552,9 @@ def verify_apk(root: Path, apk: Path, inputs: dict, tools: Path, environment: di
 
 def _verify_apk(root: Path, apk: Path, inputs: dict, tools: Path, environment: dict[str, str], diagnostic: dict) -> dict:
     from check_fallback_assets import verify as verify_fallback
-    from check_android_release_contract import version_code, verify as verify_contract, ResourceConfigurationUncertain
+    from check_android_release_contract import (
+        REQUIRED_LIBRARIES, ResourceConfigurationUncertain, verify as verify_contract, version_code,
+    )
     diagnostic['stage'] = 'fallback'
     verify_fallback(root, inputs['flavor'], 'android', packages=[apk])
     diagnostic['stage'] = 'badging'
@@ -492,7 +606,7 @@ def _verify_apk(root: Path, apk: Path, inputs: dict, tools: Path, environment: d
         packaged_abis = {name.split("/")[1] for name in names if name.startswith("lib/") and name.endswith(".so")}
         if packaged_abis != {abi}:
             raise ReleaseError("APK contains unexpected native ABIs")
-        for library in ("libapp.so", "libflutter.so", "libclash.so", "librust_api.so"):
+        for library in REQUIRED_LIBRARIES:
             if names.count(f"lib/{abi}/{library}") != 1:
                 raise ReleaseError("APK is missing a mandatory native library")
         fallback = f"assets/flutter_assets/flavors/{inputs['flavor']}/assets/fallback.bin"
@@ -502,12 +616,33 @@ def _verify_apk(root: Path, apk: Path, inputs: dict, tools: Path, environment: d
             raise ReleaseError("APK contains a private build input as an independent file")
         if elf_code(archive.read(f"lib/{abi}/libapp.so"), machine) != elf_code(fresh.read_bytes(), machine):
             raise ReleaseError("Packaged Dart AOT code differs from this clean Flutter build output")
-    return {"crispResourcesVerified": contract_report["crispResourcesVerified"],
+    return {"installerChannel": contract_report["installerChannel"],
+            "installerRegistrationVerified": contract_report["installerRegistrationVerified"],
+            "installerProviderAuthority": contract_report["installerProviderAuthority"],
+            "installerCachePathsVerified": contract_report["installerCachePathsVerified"],
+            "crispResourcesVerified": contract_report["crispResourcesVerified"],
             "crispResourceCount": contract_report["crispResourceCount"],
             "androidVersionCode": version_code(inputs["buildNumber"]), "nativeChannelsVerified": True,
             "signatureVerified": True, "certificateSha256": expected_certificate,
             "alignmentVerified": True, "nativeLibrariesVerified": True, "fallbackVerified": True,
             "privateInputsNotPackagedAsFiles": True, "aotCodeMatchesFlutterOutput": True}
+
+
+def _report_status(stream, message: str) -> None:
+    """Console output must not change a committed release or mask a failure."""
+    if stream is None:
+        return
+    try:
+        try:
+            print(message, file=stream, flush=True)
+        except UnicodeEncodeError:
+            print(message.encode("ascii", "backslashreplace").decode("ascii"), file=stream, flush=True)
+    except (OSError, ValueError):
+        # A buffered broken pipe can be flushed again at shutdown (exit 120).
+        # Only retire a failed process stream, never a caller's redirected file.
+        if stream is sys.__stdout__ or stream is sys.__stderr__:
+            with contextlib.suppress(OSError, ValueError):
+                stream.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -527,11 +662,12 @@ def main(argv: list[str] | None = None) -> int:
     root, environment = args.project_root.resolve(), dict(os.environ)
     batch, builder = args.batch_dir, None
     outcome = 1
-    lock, lock_owned = root / "android/.xfl-local-build.lock", False
+    lock, lock_fd, lock_version = root / "android/.xfl-local-build.lock", None, None
     started, old_sigterm = time.monotonic(), signal.getsignal(signal.SIGTERM)
 
     def interrupted(_signum, _frame):
-        raise KeyboardInterrupt()
+        if outcome != 0:
+            raise KeyboardInterrupt()
 
     signal.signal(signal.SIGTERM, interrupted)
     try:
@@ -542,11 +678,17 @@ def main(argv: list[str] | None = None) -> int:
             raise ReleaseError("Source the Android environment: ANDROID_NDK is missing")
         tools = android_tools(environment)
         # Serialize before reading/migrating the counter or writing batch inputs.
-        descriptor = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        os.close(descriptor)
-        lock_owned = True
+        lock_fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        lock_version = file_version(lock, descriptor=lock_fd)
+        require_version(lock, lock_version)
         flavor_yaml = root / f"flavors/{args.flavor}/flavor.yaml"
         current = read_local_build_number(root, args.flavor)
+        versions = {lock: lock_version}
+        if args.mode == "release" and not (args.audit_only or args.no_sentry):
+            counter = local_counter_path(root, args.flavor)
+            versions[counter] = file_version(counter)
+            if counter.read_text(encoding="utf-8").strip() != str(current):
+                raise ReleaseError("Local build counter changed during selection")
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, encoding="utf-8").strip()
         tag = args.build_tag or datetime.datetime.now().strftime("%Y%m%d%H%M")
         base, prefix = scalar(root / "pubspec.yaml", "version").split("+", 1)[0], scalar(flavor_yaml, "updatePackageName")
@@ -570,6 +712,11 @@ def main(argv: list[str] | None = None) -> int:
                   "productVersion": scalar(flavor_yaml, "versionName"), "packageName": scalar(flavor_yaml, "appId"),
                   "displayName": scalar(flavor_yaml, "appName"), "updatePackageName": prefix,
                   "sourceRevision": revision, "diagnosticMode": "no_sentry" if args.no_sentry else "audit_only" if args.audit_only else None}
+        suffix = "-debug" if args.mode == "debug" else "-diagnostic" if inputs["diagnosticMode"] else ""
+        destination = root / "dist" / f"{prefix}-{inputs['productVersion']}-android-{inputs['abi']}{suffix}.apk"
+        verification = batch / "verification.json"
+        versions[destination] = file_version(destination)
+        versions[verification] = file_version(verification)
         if previous is not None:
             if args.build_tag is None:
                 inputs["buildTag"] = previous.get("buildTag")
@@ -664,41 +811,32 @@ def main(argv: list[str] | None = None) -> int:
         # Temporary Gradle/signing/ABI state must restore successfully before a
         # verified output replaces any previous release or advances its counter.
         assert_sources(root, sdk, args.flavor, sources)
-        suffix = "-debug" if args.mode == "debug" else "-diagnostic" if inputs["diagnosticMode"] else ""
-        destination = root / "dist" / f"{prefix}-{inputs['productVersion']}-android-{inputs['abi']}{suffix}.apk"
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        temporary = destination.with_suffix(".apk.new")
-        shutil.copy2(apk, temporary)
-        temporary.chmod(0o644)
-        temporary.replace(destination)
-        report.update(inputs, artifact=str(destination), sizeBytes=destination.stat().st_size,
-                      sha256=digest(destination), status="verified_diagnostic" if inputs["diagnosticMode"] else "completed",
-                      deviceInstallationTested=False, deviceSentryCaptureTested=False)
-        write_json(batch / "verification.json", report)
-        if args.mode == "release" and not inputs["diagnosticMode"]:
-            write_local_build_number(root, args.flavor, number)
-        print("Completed local APK: " + str(destination), flush=True)
-        print("Verification: " + str(batch / "verification.json"), flush=True)
-        outcome = 0
+        with promote_apk(root, apk, destination, verification, inputs, report, versions):
+            # After this point a late SIGTERM must not interrupt backup cleanup.
+            outcome = 0
+        _report_status(sys.stdout, f"Completed local APK: {destination}")
+        _report_status(sys.stdout, f"Verification: {verification}")
         return 0
     except (ReleaseError, OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
         message = str(error) if isinstance(error, ReleaseError) else type(error).__name__
-        print("Local APK release failed: " + message, file=sys.stderr)
+        _report_status(sys.stderr, "Local APK release failed: " + message)
         return 1
     finally:
         # Cleanup and evidence collection cannot replace the build outcome.
         try:
-            if lock_owned:
-                lock.unlink(missing_ok=True)
+            if lock_fd is not None:
+                os.close(lock_fd)
+                if lock_version is not None and file_version(lock) == lock_version:
+                    lock.unlink(missing_ok=True)
             if batch and batch.is_dir() and builder:
                 write_json(batch / "steps.json", {"steps": builder.steps, "elapsedSeconds": round(time.monotonic() - started, 1)})
         except BaseException:
-            print("Local cleanup incomplete; original build status retained", file=sys.stderr)
+            _report_status(sys.stderr, "Local cleanup incomplete; original build status retained")
         try:
             if batch and batch.is_dir() and builder:
                 finalize_build_diagnostics(root, batch / "diagnostics", outcome)
         except BaseException:
-            print("Local diagnostic finalizer failed; original build status retained", file=sys.stderr)
+            _report_status(sys.stderr, "Local diagnostic finalizer failed; original build status retained")
         finally:
             signal.signal(signal.SIGTERM, old_sigterm)
 

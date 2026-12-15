@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'xb_update_source_download.dart' show xbIsHtmlUpdateResponse;
 import 'xboard_release_dio.dart';
 
 final xbUpdateSourceProbeFactoryProvider = Provider<XbUpdateSourceProbe Function()>(
@@ -173,8 +174,7 @@ class XbUpdateSourceProbe {
         if (sample.length == sampleLimit) break;
       }
       if (sample.isEmpty || !_withinBudget) return false;
-      final prefix = String.fromCharCodes(sample.takeBytes()).trimLeft().toLowerCase();
-      return !prefix.startsWith('<!doctype html') && !prefix.startsWith('<html');
+      return !xbIsHtmlUpdateResponse(sample.takeBytes());
     } catch (_) {
       return false;
     } finally {

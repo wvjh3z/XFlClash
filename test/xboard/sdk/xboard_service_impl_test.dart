@@ -49,7 +49,7 @@ void main() {
     test('strict detail never displays or submits malformed order: $invalid', () async {
       final http = OrderFixtureHttp();
       when(() => sdk.httpService).thenReturn(http);
-      when(() => http.getRequest(orderDetailPath('T')))
+      when(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope))
           .thenAnswer((_) async => invalid);
       expect(await service.getOrder('T'), isA<XbFailure<OrderDetail?>>());
       expect((await service.checkout('T', 'method')).errorOrNull, isA<XbUnconfirmed>());
@@ -65,7 +65,7 @@ void main() {
     for (final fee in [-100, -0.5, '-100']) {
       final wire = orderWireDetail(amount: 1000, status: 3);
       (wire['data'] as Map)['handling_amount'] = fee;
-      when(() => http.getRequest(orderDetailPath('T'))).thenAnswer((_) async => wire);
+      when(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope)).thenAnswer((_) async => wire);
       final result = await service.getOrder('T');
       if (fee == -100) {
         expect(result.dataOrNull?.handlingAmountYuan, -1);
@@ -78,12 +78,12 @@ void main() {
   test('one detail read preserves known zero and exact status', () async {
     final http = OrderFixtureHttp();
     when(() => sdk.httpService).thenReturn(http);
-    when(() => http.getRequest(orderDetailPath('T')))
+    when(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope))
         .thenAnswer((_) async => orderWireDetail(amount: 0));
     final result = await service.getOrder('T');
     expect(result.dataOrNull?.summary.totalAmountYuan, 0);
     expect(result.dataOrNull?.summary.status, XbOrderStatus.pending);
-    verify(() => http.getRequest(orderDetailPath('T'))).called(1);
+    verify(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope)).called(1);
     verifyNever(() => apis.orderApi.getOrder(any()));
   });
 
@@ -94,9 +94,9 @@ void main() {
       final wire = orderWireDetail(amount: 0);
       (wire['data'] as Map<String, Object?>).addAll({
         'surplus_amount': 2000, 'discount_amount': 1000,
-        'refund_amount': 1900, if (credit != null) 'surplus_credit': credit,
+        'refund_amount': 1900, 'surplus_credit': ?credit,
       });
-      when(() => http.getRequest(orderDetailPath('T'))).thenAnswer((_) async => wire);
+      when(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope)).thenAnswer((_) async => wire);
       final result = await service.getOrder('T');
       if (credit == null || credit is int && credit >= 0) {
         expect(result.dataOrNull?.surplusAmountYuan, 20);
@@ -111,7 +111,7 @@ void main() {
   test('known terminal details render but cannot pay or cancel', () async {
     final http = OrderFixtureHttp();
     when(() => sdk.httpService).thenReturn(http);
-    when(() => http.getRequest(orderDetailPath('T')))
+    when(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope))
         .thenAnswer((_) async => orderWireDetail(status: 3));
     expect(
       (await service.getOrder('T')).dataOrNull?.summary.status,

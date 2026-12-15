@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from urllib.parse import quote
 
 
 class PipelineError(RuntimeError):
@@ -257,6 +258,53 @@ def verified_files(c, dist, manifest):
     return files
 
 
+def upload_draft(c, files):
+    repo = os.environ.get('GITHUB_REPOSITORY', '')
+    tag = 'pkg-'+c['flavor']+'-v'+c['product_version']
+    if os.environ.get('TAG') != tag or not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo):
+        raise PipelineError('invalid_upload_identity')
+    initial = json.loads(os.environ['RELEASE_JSON'])
+    release_id = initial.get('databaseId') if isinstance(initial, dict) else None
+    if (type(release_id) is not int or release_id <= 0 or
+            initial.get('tagName') != tag or initial.get('isDraft') is not True):
+        raise PipelineError('expected_draft_release')
+    title, notes = os.environ['TITLE'], os.environ['NOTES']
+    endpoint = f'repos/{repo}/releases/{release_id}'
+
+    def checked_draft():
+        result = subprocess.run(['gh', 'api', endpoint], stdout=subprocess.PIPE, check=True)
+        release = json.loads(result.stdout)
+        if (not isinstance(release, dict) or type(release.get('id')) is not int or
+                release['id'] != release_id or release.get('tag_name') != tag or
+                release.get('draft') is not True):
+            raise PipelineError('draft_release_changed')
+        return release
+
+    # GitHub has no atomic "only if still draft" precondition. Check after
+    # verification and immediately before each write; publication between GET
+    # and the write is still possible. Never resolve a write target by tag.
+    for path in files:
+        name = Path(path).name
+        assets = checked_draft().get('assets')
+        if not isinstance(assets, list) or not all(isinstance(a, dict) for a in assets):
+            raise PipelineError('invalid_release_assets')
+        matches = [a.get('id') for a in assets if a.get('name') == name]
+        if matches:
+            if len(matches) != 1 or type(matches[0]) is not int or matches[0] <= 0:
+                raise PipelineError('invalid_release_asset_id')
+            # Preserve --clobber semantics only for this exact asset. A failed
+            # replacement may leave the old asset deleted; do not retry writes.
+            subprocess.run(['gh', 'api', f'repos/{repo}/releases/assets/{matches[0]}',
+                            '--method', 'DELETE', '--silent'], check=True)
+            checked_draft()
+        url = f'https://uploads.github.com/{endpoint}/assets?name={quote(name)}'
+        subprocess.run(['gh', 'api', url, '--method', 'POST', '--input', path,
+                        '-H', 'Content-Type: application/octet-stream', '--silent'], check=True)
+    checked_draft()
+    subprocess.run(['gh', 'api', endpoint, '--method', 'PATCH',
+                    '-f', 'name='+title, '-f', 'body='+notes, '--silent'], check=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['compose','package','normalize','value','verify','upload'])
@@ -293,11 +341,8 @@ def main(argv=None):
                     write_json(args.manifest, {'schema_version': 1, 'passed': False, 'artifacts': []})
                     raise PipelineError('linux_package_verification_failed') from error
             if args.action == 'upload':
-                tag,repo = os.environ.get('TAG',''),os.environ.get('GITHUB_REPOSITORY','')
-                expected_tag = 'pkg-'+c['flavor']+'-v'+c['product_version']
-                if tag != expected_tag or not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',repo):
-                    raise PipelineError('invalid_upload_identity')
-                return subprocess.run(['gh','release','upload',tag,*files,'--repo',repo,'--clobber'],check=False).returncode
+                upload_draft(c, files)
+                return 0
             print('Final artifact hashes match the prepared manifest')
         else:
             # CI uses a fresh checkout. Locally stop before compilation if old
@@ -316,6 +361,8 @@ def main(argv=None):
                 record_final_macos_inventory(Path.cwd())
             return result.returncode
         return 0
+    except subprocess.CalledProcessError as error:
+        return error.returncode
     except (OSError, ValueError, TypeError, KeyError, PipelineError) as error:
         reason = str(error) if isinstance(error, PipelineError) else type(error).__name__
         print('Release pipeline failed: '+reason, file=sys.stderr)

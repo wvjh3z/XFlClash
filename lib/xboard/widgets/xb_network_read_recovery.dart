@@ -13,14 +13,19 @@ void xbListenForReadRecovery(
   WidgetRef ref,
   VoidCallback onRecovery, {
   bool active = true,
+  VoidCallback? onCovered,
 }) {
   final visible = active && TickerMode.valuesOf(context).enabled;
   final route = ModalRoute.of(context);
   ref.listen<int>(networkRecoveryProvider, (previous, next) {
-    if (!visible || !context.mounted || next <= (previous ?? 0)) return;
-    if (route != null && !route.isCurrent) return;
+    if (!active || !context.mounted || next <= (previous ?? 0)) return;
     final state = WidgetsBinding.instance.lifecycleState;
     if (state != null && state != AppLifecycleState.resumed) return;
+    if (!visible || (route != null && !route.isCurrent)) {
+      // Only record intent here. Reads wait for the owner to become visible.
+      onCovered?.call();
+      return;
+    }
     onRecovery();
   });
 }

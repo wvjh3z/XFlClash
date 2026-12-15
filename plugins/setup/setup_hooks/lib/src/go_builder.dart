@@ -79,7 +79,41 @@ class GoBuilder {
         }
       },
     );
-    return result.withOutputsAsInputs();
+    // buildPlatform writes the manifest after the helper. Only the outer hook
+    // should watch it: a damaged manifest does not require recompiling Go.
+    return result.withOutputsAsInputs(
+      extraInputs: [
+        ..._configDependencies(),
+        if (target.hasHelper) p.join(outDir, coreManifestName),
+      ],
+    );
+  }
+
+  List<String> _configDependencies() {
+    final path = p.join(rootDir, 'build_config.yaml');
+    if (File(path).existsSync()) return [path];
+
+    // hooks_runner marks a missing file as modified during every run. Watching
+    // the whole root also picks up hook.log writes. A dangling file link has
+    // a stable missing hash and starts hashing the YAML as soon as it appears.
+    final dir = p.join(cache.cacheDir, 'optional');
+    final link = Link(p.join(dir, 'build_config.yaml'));
+    if (!link.existsSync()) {
+      try {
+        link.createSync(p.relative(path, from: dir), recursive: true);
+      } on FileSystemException {
+        // Another target may have created the shared watch concurrently.
+        // Windows without symlink privileges and linkless filesystems must
+        // still build. A missing direct dependency costs an outer recheck;
+        // the inner content cache can still reuse the compiled outputs.
+        if (!link.existsSync()) return [path];
+      }
+    }
+    if (!p.equals(p.join(dir, link.targetSync()), p.absolute(path))) {
+      throw FileSystemException('Unexpected build config link', link.path);
+    }
+    // Also invalidate if the watch itself is removed with the inner cache.
+    return [link.path, '$dir${p.separator}'];
   }
 
   Map<String, String> _buildEnvironment(Target target) => {
@@ -146,7 +180,18 @@ class GoBuilder {
     final goEnv = jsonDecode((goEnvResult.stdout as String).trim());
     builder.addValue('go_env', goEnv);
 
-    final inputs = _resolveGoInputs(env);
+    final (inputs, ignored) = _resolveGoInputs(env);
+    // hooks_runner hashes only immediate child names for a directory URI.
+    // Watch the active packages and their ancestors without walking the whole
+    // checkout or watching unrelated directories such as the go.work parent.
+    final core = p.normalize(p.absolute(_corePath));
+    final directories = <String>{core};
+    for (final input in inputs) {
+      var dir = p.dirname(p.normalize(p.absolute(input)));
+      while (p.isWithin(core, dir) && directories.add(dir)) {
+        dir = p.dirname(dir);
+      }
+    }
     final goWork = (goEnv as Map<String, dynamic>)['GOWORK'];
     if (goWork is String && goWork.isNotEmpty && goWork != 'off') {
       inputs.add(goWork);
@@ -157,12 +202,27 @@ class GoBuilder {
     inputs.addAll(goSymbolInputs(rootDir, target));
 
     builder.addFiles(inputs);
-    return builder.finishWithInputs();
+    return Fingerprint(
+      builder.finish(),
+      inputs: [
+        ...builder.inputs,
+        // Editing a build constraint can activate an existing file without
+        // changing directory entries. Recheck selection in the outer hook, but
+        // keep excluded files out of the compiler fingerprint.
+        ...ignored,
+        for (final dir in directories) '$dir${p.separator}',
+      ],
+    );
   }
 
-  Set<String> _resolveGoInputs(Map<String, String> environment) {
+  (Set<String>, Set<String>) _resolveGoInputs(Map<String, String> environment) {
+    const ignoredPrefix = 'ignored:';
     const template =
-        r'''{{range .GoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .CgoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .CFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .CXXFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .MFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .HFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .FFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .SFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .SwigFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .SwigCXXFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .SysoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .EmbedFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{with .Module}}{{if .GoMod}}{{.GoMod}}{{"\n"}}{{end}}{{end}}''';
+        r'''{{range .GoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .CgoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .CFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .CXXFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .MFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .HFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .FFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .SFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .SwigFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .SwigCXXFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .SysoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .EmbedFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{with .Module}}{{if .GoMod}}{{.GoMod}}{{"\n"}}{{end}}{{end}}'''
+        '{{range .IgnoredGoFiles}}$ignoredPrefix'
+        r'{{$.Dir}}/{{.}}{{"\n"}}{{end}}'
+        '{{range .IgnoredOtherFiles}}$ignoredPrefix'
+        r'{{$.Dir}}/{{.}}{{"\n"}}{{end}}';
     final result = runCommand(
       'go',
       ['list', '-deps', '-tags=${config.tags}', '-f', template, _mainPackage],
@@ -171,8 +231,11 @@ class GoBuilder {
     );
     final corePath = p.normalize(p.absolute(_corePath));
     final inputs = <String>{};
+    final ignored = <String>{};
     for (final line in (result.stdout as String).split('\n')) {
-      final value = line.trim();
+      final watchOnly = line.startsWith(ignoredPrefix);
+      final value = (watchOnly ? line.substring(ignoredPrefix.length) : line)
+          .trim();
       if (value.isEmpty) continue;
       final filePath = p.normalize(
         p.absolute(p.isAbsolute(value) ? value : p.join(_corePath, value)),
@@ -181,6 +244,10 @@ class GoBuilder {
         continue;
       }
       if (!File(filePath).existsSync()) continue;
+      if (watchOnly) {
+        ignored.add(filePath);
+        continue;
+      }
       inputs.add(filePath);
       if (p.basename(filePath) == 'go.mod') {
         final goSum = p.join(p.dirname(filePath), 'go.sum');
@@ -192,6 +259,6 @@ class GoBuilder {
       final filePath = p.join(_corePath, name);
       if (File(filePath).existsSync()) inputs.add(filePath);
     }
-    return inputs;
+    return (inputs, ignored);
   }
 }

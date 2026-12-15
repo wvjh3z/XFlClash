@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "rounds": {"min": 3, "max": 100, "default": 5},
+  "batch": {"min": 4, "max": 100, "default": 8},
+  "scenarios": ["mixed", "idle", "launch", "widget", "storage", "network"],
+  "findings": {
+    "retained": "retained {key}",
+    "descriptor": "fixture descriptor still open",
+    "growth": "sustained {key} growth"
+  }
+}

@@ -19,6 +19,7 @@ import 'package:fl_clash/xboard/services/xboard_network_observer.dart';
 import 'package:fl_clash/xboard/services/xboard_lifecycle_observer.dart';
 import 'package:fl_clash/xboard/services/endpoint_race_controller.dart';
 import '../../../_fixtures/fake_connectivity.dart';
+import '../_node_profile_stub.dart';
 import 'package:fl_clash/models/models.dart'
     show Delay, Group, Proxy, ProxiesTabState, TestDelayParams;
 import 'package:fl_clash/providers/app.dart'
@@ -108,6 +109,7 @@ _pumpRetryGroup(
   late _ControlledAdapter adapter;
   final container = ProviderContainer(
     overrides: [
+      confirmedNodeProfile,
       xbNodesAdapterProvider.overrideWith((ref) => adapter),
       coreStatusProvider.overrideWithBuild((_, _) => CoreStatus.connected),
       groupsProvider.overrideWithBuild((ref, _) => groups),
@@ -131,6 +133,7 @@ _pumpRetryGroup(
     ],
   );
   adapter = _ControlledAdapter(container);
+  container.read(authStateProvider.notifier).markAuthenticated();
   addTearDown(container.dispose);
   late WidgetRef widgetRef;
   await tester.pumpWidget(
@@ -172,7 +175,6 @@ void main() {
     final h = await _pumpRetryGroup(t, nodeCount: 2, core: core, actions: actions,
         running: () => running, hardware: hardware);
     final c = h.container;
-    c.read(authStateProvider.notifier).markAuthenticated();
     late final EndpointRaceController race;
     race = EndpointRaceController(probe: (_) async => true, onVerifiedNetwork: () {
       c.read(networkRecoveryProvider.notifier).publish(routeChanged: race.networkGeneration != verified);
@@ -279,7 +281,7 @@ void main() {
       expect(find.text('40ms'), findsOneWidget);
       expect(find.byTooltip('上次测速，仅供参考'), findsOneWidget);
       if (changeAccount) {
-        h.container.read(authStateProvider.notifier).markAuthenticated();
+        h.container.read(authStateProvider.notifier).markUnauthenticated();
       } else {
         h.container.read(currentProfileIdProvider.notifier).value = 123;
       }
@@ -411,6 +413,26 @@ void main() {
     h.adapter.attempts.last.result.completeError(StateError('test failure'));
     await tester.pump();
     await assertion;
+    expect(h.container.read(xbMeasuringNodesProvider), isEmpty);
+  });
+
+  testWidgets('跨组刷新切换 Profile 再切回，不重试也不派发下一组', (tester) async {
+    final h = await _pumpRetryGroup(tester, secondGroup: true);
+    final id = h.container.read(currentProfileIdProvider.notifier);
+    id.value = 1;
+    final task = h.adapter.refresh(h.ref);
+    // The pool dispatches through Future.then. Switch only after HK1 is in flight.
+    await tester.pump();
+    expect(h.adapter.attempts.map((a) => a.name), ['HK1']);
+    final first = h.adapter.attempts.single.result;
+    expect(first.isCompleted, isFalse);
+    expect(h.container.read(xbMeasuringNodesProvider), {'HK1'});
+    id.value = 2;
+    id.value = 1;
+    first.complete(-1);
+    await tester.pump();
+    expect(h.adapter.attempts.map((a) => a.name), ['HK1']);
+    await task;
     expect(h.container.read(xbMeasuringNodesProvider), isEmpty);
   });
 

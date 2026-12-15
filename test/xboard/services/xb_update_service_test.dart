@@ -135,7 +135,7 @@ void main() {
       await tester.runAsync(() async {
         gate = Completer<void>();
         await tester.tap(find.text('检查更新'));
-        // Join the real button's in-flight check; desktop ABI resolves via uname.
+        // Join the real button's in-flight check while the reply is held.
         flight = XbUpdateService.check(sdk, endpoints: race);
       });
       await tester.pump();
@@ -161,12 +161,19 @@ void main() {
     final container = makeContainer();
     when(() => http.endpointRecoveryEnabled).thenReturn(true);
     container.read(availableUpdateProvider.notifier).set(update);
-    respond = () async => throw NetworkException('offline');
+    late Completer<void> gate;
+    respond = () async {
+      await gate.future;
+      throw NetworkException('offline');
+    };
     await tester.pumpWidget(UncontrolledProviderScope(container: container,
         child: const material.MaterialApp(home: XbAboutPage())));
     await tester.runAsync(() async {
+      gate = Completer<void>();
       await tester.tap(find.text('检查更新'));
-      await XbUpdateService.check(sdk, endpoints: race);
+      final flight = XbUpdateService.check(sdk, endpoints: race);
+      gate.complete();
+      await flight.timeout(const Duration(seconds: 5));
     });
     await tester.pumpAndSettle();
     expect(container.read(availableUpdateProvider), same(update));
@@ -190,17 +197,24 @@ void main() {
   });
 
   group('API readiness and failover', () {
-    for (final malformed in <Object>[[], <String, dynamic>{}]) {
-      test('malformed $malformed keeps the cached update and permits immediate recovery', () async {
+    for (final malformed in <String, Map<String, dynamic>>{
+      'array': {'data': <Object>[]},
+      'empty object': {'data': <String, dynamic>{}},
+      'bare code': {'version_code': 1},
+      'conflicting flags': {'status': 'success', 'success': false, 'data': null},
+    }.entries) {
+      test('malformed ${malformed.key} keeps the cached update and permits immediate recovery', () async {
         final container = makeContainer();
         container.read(availableUpdateProvider.notifier).set(update);
         when(() => sdk.appUpdate).thenReturn(XBoardAppVersionAdapter(XBoardAppVersionApi(http)));
-        when(() => http.getRequest(any())).thenAnswer((_) async => {'data': malformed});
+        when(() => http.getRequest(any(), extra: any(named: 'extra')))
+            .thenAnswer((_) async => malformed.value);
         await XbUpdateService.autoCheckThrottled(container);
         expect(container.read(availableUpdateProvider), same(update));
         expect(clocks, 0);
         expect(await XbUpdateService.check(sdk, endpoints: race), isA<UpdateCheckFailed>());
-        when(() => http.getRequest(any())).thenAnswer((_) async => {'data': null});
+        when(() => http.getRequest(any(), extra: any(named: 'extra')))
+            .thenAnswer((_) async => {'data': null});
         await XbUpdateService.autoCheckThrottled(container);
         expect(container.read(availableUpdateProvider), isNull);
         expect(clocks, 1);

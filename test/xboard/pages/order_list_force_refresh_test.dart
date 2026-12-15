@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mocktail/mocktail.dart';
 
+import 'package:fl_clash/xboard/models/checkout_outcome_ui.dart';
 import 'package:fl_clash/xboard/models/order_summary.dart';
 import 'package:fl_clash/xboard/models/xb_domain_types.dart';
 import 'package:fl_clash/xboard/models/xb_result.dart';
@@ -71,7 +72,250 @@ _MockService _serviceWith(List<OrderSummary> orders) {
   return service;
 }
 
+Future<void> _startCancellation(WidgetTester t) async {
+  await t.tap(find.widgetWithText(FilledButton, '继续支付'));
+  await t.pumpAndSettle();
+  for (final label in ['取消订单', '确认取消']) {
+    final button = find.text(label).last;
+    await t.ensureVisible(button);
+    await t.tap(button);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+  }
+  expect(find.text('正在取消…'), findsOneWidget);
+}
+
 void main() {
+  for (final (amount, scenario) in [
+    (0.0, '迟到'),
+    (12.0, '迟到'),
+    (12.0, '仍待支付'),
+    (12.0, '换会话'),
+    (12.0, '未支付'),
+    (12.0, '提前返回'),
+  ]) {
+    testWidgets('详情返回后按结算回执强刷，状态以列表为准：$amount $scenario', (t) async {
+      var row = _order('T1', '原套餐', XbOrderStatus.pending).copyWith(totalAmountYuan: amount);
+      final service = _MockService();
+      final reply = Completer<XbResult<CheckoutOutcomeUi>>();
+      var reads = 0;
+      when(() => service.getOrders(page: 1, pageSize: 50, forceRefresh: true))
+          .thenAnswer((_) async {
+        reads++;
+        return XbSuccess(XbPagedList(items: [row], page: 1, pageSize: 50, total: 1));
+      });
+      when(() => service.getOrder('T1')).thenAnswer(
+        (_) async => XbSuccess<OrderDetail?>(OrderDetail(summary: row)),
+      );
+      when(() => service.getPaymentMethods()).thenAnswer(
+        (_) async => const XbSuccess([PaymentMethodItem(id: 'alipay', name: '支付宝')]),
+      );
+      when(() => service.checkout('T1', any())).thenAnswer((_) => reply.future);
+
+      await _pumpOrders(t, service);
+      final pay = find.widgetWithText(FilledButton, '继续支付');
+      await t.tap(pay);
+      await t.pumpAndSettle();
+      final submit = find.text('立即支付').last;
+      await t.ensureVisible(submit);
+      await t.tap(submit);
+      await t.pump();
+      expect(find.text('正在支付…'), findsOneWidget);
+      Future<void> finish() async {
+        if (scenario != '仍待支付' && scenario != '未支付') {
+          row = row.copyWith(status: XbOrderStatus.completed);
+        }
+        reply.complete(scenario == '未支付'
+            ? const XbSuccess(CheckoutCanceled())
+            : const XbSuccess(CheckoutPaid()));
+        await t.pumpAndSettle();
+      }
+
+      if (scenario == '提前返回') await finish();
+      Navigator.of(t.element(find.byType(OrderPaymentPage))).pop();
+      await t.pumpAndSettle();
+      expect(find.byType(OrderPaymentPage, skipOffstage: false), findsNothing);
+      expect(reads, 2);
+      if (scenario != '提前返回') {
+        expect(pay, findsOneWidget);
+        if (scenario == '换会话') {
+          final container = ProviderScope.containerOf(t.element(find.byType(OrderListPage)), listen: false);
+          container.read(authStateProvider.notifier).markAuthenticated();
+        }
+        await finish();
+      }
+      final completed = scenario == '迟到' || scenario == '提前返回';
+      expect(find.text('已完成'), completed ? findsOneWidget : findsNothing);
+      expect(pay, completed ? findsNothing : findsOneWidget);
+      expect(reads, scenario == '迟到' || scenario == '仍待支付' ? 3 : 2);
+      verify(() => service.checkout('T1', 'alipay')).called(1);
+      verifyNever(() => service.cancelOrder(any()));
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  for (final (lateReply, success, newSession) in [
+    (false, true, false),
+    (true, true, false),
+    (true, false, false),
+    (true, true, true),
+  ]) {
+    testWidgets('取消订单后返回列表：回执迟到=$lateReply 成功=$success 换会话=$newSession', (t) async {
+      var row = _order('T1', '原套餐', XbOrderStatus.pending);
+      final service = _MockService();
+      final reply = Completer<XbResult<bool>>();
+      var reads = 0;
+      when(() => service.getOrders(page: 1, pageSize: 50, forceRefresh: true))
+          .thenAnswer((_) async {
+        reads++;
+        return XbSuccess(XbPagedList(items: [row], page: 1, pageSize: 50, total: 1));
+      });
+      when(() => service.getOrder('T1')).thenAnswer(
+        (_) async => XbSuccess<OrderDetail?>(OrderDetail(summary: row)),
+      );
+      when(() => service.getPaymentMethods()).thenAnswer(
+        (_) async => const XbSuccess([PaymentMethodItem(id: 'alipay', name: '支付宝')]),
+      );
+      when(() => service.cancelOrder('T1')).thenAnswer((_) => reply.future);
+
+      await _pumpOrders(t, service);
+      final pay = find.widgetWithText(FilledButton, '继续支付');
+      await _startCancellation(t);
+      Future<void> finish() async {
+        if (success) row = row.copyWith(status: XbOrderStatus.cancelled);
+        reply.complete(XbSuccess(success));
+        await t.pumpAndSettle();
+      }
+
+      if (!lateReply) await finish();
+      Navigator.of(t.element(find.byType(OrderPaymentPage))).pop();
+      await t.pumpAndSettle();
+      expect(find.byType(OrderPaymentPage, skipOffstage: false), findsNothing);
+      expect(reads, 2);
+      if (lateReply) {
+        expect(pay, findsOneWidget);
+        expect(find.text('正在刷新订单'), findsNothing);
+        if (newSession) {
+          final container = ProviderScope.containerOf(t.element(find.byType(OrderListPage)), listen: false);
+          container.read(authStateProvider.notifier).markAuthenticated();
+        }
+        await finish();
+      }
+
+      final cancelled = success && !newSession;
+      expect(find.text('已取消'), cancelled ? findsOneWidget : findsNothing);
+      expect(pay, cancelled ? findsNothing : findsOneWidget);
+      expect(reads, lateReply && cancelled ? 3 : 2);
+      verify(() => service.cancelOrder('T1')).called(1);
+      verifyNever(() => service.checkout(any(), any()));
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('取消回执抢先刷新后，可打开新快照的另一单，不等旧返回请求', (t) async {
+    final first = _order('T1', '原套餐', XbOrderStatus.pending);
+    final second = _order('T2', '新套餐', XbOrderStatus.pending);
+    final service = _serviceWith([first]);
+    final reply = Completer<XbResult<bool>>();
+    final old = Completer<XbResult<XbPagedList<OrderSummary>>>();
+    for (final row in [first, second]) {
+      when(() => service.getOrder(row.tradeNo)).thenAnswer(
+        (_) async => XbSuccess<OrderDetail?>(OrderDetail(summary: row)),
+      );
+    }
+    when(() => service.getPaymentMethods()).thenAnswer(
+      (_) async => const XbSuccess([PaymentMethodItem(id: 'alipay', name: '支付宝')]),
+    );
+    when(() => service.cancelOrder('T1')).thenAnswer((_) => reply.future);
+    await _pumpOrders(t, service);
+    await _startCancellation(t);
+    var reads = 0;
+    when(() => service.getOrders(page: 1, pageSize: 50, forceRefresh: true))
+        .thenAnswer((_) async {
+      if (++reads == 1) return old.future;
+      return XbSuccess(XbPagedList(
+        items: [first.copyWith(status: XbOrderStatus.cancelled), second],
+        page: 1, pageSize: 50, total: 2,
+      ));
+    });
+    Navigator.of(t.element(find.byType(OrderPaymentPage))).pop();
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    expect(reads, 1);
+    expect(find.text('正在刷新订单'), findsOneWidget);
+    reply.complete(const XbSuccess(true));
+    await t.pumpAndSettle();
+    expect(reads, 2);
+    expect(find.text('正在刷新订单'), findsNothing);
+    expect(find.text('已取消'), findsOneWidget);
+    expect(find.text('新套餐', findRichText: true), findsOneWidget);
+
+    // xbPush uses DateTime.now(), not the widget test's simulated clock.
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 510)));
+    await t.tap(find.widgetWithText(FilledButton, '继续支付'));
+    await t.pumpAndSettle();
+    expect(t.widget<OrderPaymentPage>(find.byType(OrderPaymentPage)).tradeNo, 'T2');
+    old.complete(XbSuccess(XbPagedList(items: [first], page: 1, pageSize: 50, total: 1)));
+    await t.pumpAndSettle();
+    verify(() => service.getOrder('T2')).called(1);
+    verify(() => service.cancelOrder('T1')).called(1);
+    verifyNever(() => service.checkout(any(), any()));
+    expect(t.takeException(), isNull);
+  });
+
+  for (final staleFails in [false, true]) {
+    testWidgets('详情返回立即强刷，旧请求迟到不覆盖新快照（失败=$staleFails）', (t) async {
+      final pending = _order('T1', '原套餐', XbOrderStatus.pending);
+      final service = _serviceWith([pending]);
+      when(() => service.getOrder('T1')).thenAnswer(
+        (_) async => const XbSuccess<OrderDetail?>(null),
+      );
+      await _pumpOrders(t, service);
+      final old = Completer<XbResult<XbPagedList<OrderSummary>>>();
+      final fresh = Completer<XbResult<XbPagedList<OrderSummary>>>();
+      var reads = 0;
+      when(() => service.getOrders(page: 1, pageSize: 50, forceRefresh: true))
+          .thenAnswer((_) => ++reads == 1 ? old.future : fresh.future);
+      final refresh = t.widget<RefreshIndicator>(find.byType(RefreshIndicator)).onRefresh();
+      await t.pump();
+      await t.tap(find.widgetWithText(FilledButton, '继续支付'));
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      Navigator.of(t.element(find.byType(OrderPaymentPage))).pop();
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(reads, 2);
+      fresh.complete(XbSuccess(XbPagedList(
+        items: [_order('T1', '已更新套餐', XbOrderStatus.completed)],
+        page: 1, pageSize: 50, total: 1,
+      )));
+      await t.pumpAndSettle();
+      expect(find.text('已更新套餐', findRichText: true), findsOneWidget);
+      if (staleFails) {
+        old.completeError(StateError('stale'));
+      } else {
+        old.complete(XbSuccess(XbPagedList(items: [pending], page: 1, pageSize: 50, total: 2)));
+      }
+      await refresh;
+      await t.pumpAndSettle();
+      expect(reads, 2);
+      verifyNever(() => service.getOrders(page: 2, pageSize: 50, forceRefresh: false));
+      // Another refresh renders the retained snapshot, not FutureBuilder's data.
+      final next = Completer<XbResult<XbPagedList<OrderSummary>>>();
+      when(() => service.getOrders(page: 1, pageSize: 50, forceRefresh: true))
+          .thenAnswer((_) => next.future);
+      final retry = t.widget<RefreshIndicator>(find.byType(RefreshIndicator)).onRefresh();
+      await t.pump();
+      expect(find.text('已更新套餐', findRichText: true), findsOneWidget);
+      expect(find.text('继续支付'), findsNothing);
+      next.complete(await fresh.future);
+      await retry;
+      await t.pumpAndSettle();
+      expect(find.text('正在刷新订单'), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('刷新中保留订单，标题栏显示进度，成功后替换记录', (tester) async {
     final service = _serviceWith([_order('A', '刷新前的订单', XbOrderStatus.completed)]);
     await _pumpOrders(tester, service);

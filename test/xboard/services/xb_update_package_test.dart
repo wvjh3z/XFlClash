@@ -5,6 +5,8 @@ import 'package:archive/archive.dart';
 import 'package:fl_clash/xboard/services/xb_update_package.dart';
 import 'package:test/test.dart';
 
+import 'appimage_fixture.dart';
+
 void main() {
   late Directory dir;
   late File file;
@@ -63,14 +65,7 @@ void main() {
     'AppImage requires the type-2 tag and SquashFS at the declared ELF boundary',
     () async {
       for (final machine in [62, 183]) {
-        final image = Uint8List(224)
-          ..setAll(0, [0x7f, 69, 76, 70, 2, 1, 1, 0, 65, 73, 2])
-          ..[18] = machine
-          ..[40] = 64
-          ..[52] = 64
-          ..[58] = 64
-          ..[60] = 1
-          ..setAll(128, 'hsqs'.codeUnits);
+        final image = appImageFixture(machine);
         for (final offset in [-1, 8, 40, 47, 128]) {
           final bytes = Uint8List.fromList(image);
           if (offset >= 0) bytes[offset] ^= 0x80;
@@ -87,4 +82,59 @@ void main() {
       }
     },
   );
+
+  for (final (machine, target) in [
+    (62, UpdatePackage.appImageX64),
+    (183, UpdatePackage.appImageArm64),
+  ]) {
+    test('$target needs the complete declared SquashFS, not padding', () async {
+      final image = appImageFixture(machine);
+      for (final length in [
+        appImagePayloadOffset + 95,
+        appImagePayloadOffset + 96,
+        image.length - 1,
+        image.length,
+      ]) {
+        await file.writeAsBytes(image.sublist(0, length));
+        expect(
+          await matchesUpdatePackage(file, target),
+          length == image.length,
+          reason: 'file length $length',
+        );
+      }
+      await file.writeAsBytes(appImageFixture(machine, padding: 4096 - 226));
+      expect(await matchesUpdatePackage(file, target), isTrue);
+    });
+  }
+
+  test('AppImage rejects invalid SquashFS version and bounds', () async {
+    for (final (offset, value) in [
+      (28, 3), // s_major
+      (30, 1), // s_minor
+      (40, 0),
+      (40, 96),
+      (40, 225), // Inside the last eight-byte ID table pointer.
+      (40, 227), // One more than the filesystem, less than the whole file.
+      (40, 0x1000000e2), // Valid low word alone.
+      (40, 0x7fffffffffffffff),
+      (40, 0x8000000000000000),
+      (48, 226), // ID table starts past the last byte.
+      (64, 95), // Inode table overlaps the superblock.
+      (72, 226), // Directory table outside bytes_used.
+    ]) {
+      final image = appImageFixture(62);
+      final sb = ByteData.sublistView(image, appImagePayloadOffset);
+      if (offset >= 40) {
+        sb.setUint64(offset, value, Endian.little);
+      } else {
+        sb.setUint16(offset, value, Endian.little);
+      }
+      await file.writeAsBytes(image);
+      expect(
+        await matchesUpdatePackage(file, UpdatePackage.appImageX64),
+        isFalse,
+        reason: 'SquashFS field $offset = $value',
+      );
+    }
+  });
 }

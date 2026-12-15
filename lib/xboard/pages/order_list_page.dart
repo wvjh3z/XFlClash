@@ -3,6 +3,8 @@
 /// **数据源**：反腐层 `getOrders()` / `getOrder()`。永不抛（XbResult）。
 library;
 
+import 'dart:async';
+
 import 'package:fl_clash/xboard/widgets/xb_emoji_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -62,6 +64,7 @@ class _OrderListPageState extends ConsumerState<_OwnedOrderList> {
   List<OrderSummary>? _snapshot;
   Object? _lastError;
   bool _reading = false;
+  int _readVersion = 0;
 
   @override
   void initState() {
@@ -70,24 +73,25 @@ class _OrderListPageState extends ConsumerState<_OwnedOrderList> {
   }
 
   Future<List<OrderSummary>> _loadOrders() async {
+    final version = ++_readVersion;
     _reading = true;
     try {
       if (ref.read(isOfflineProvider)) throw const XbNetwork(XbNetworkKind.connectionFailed, '当前离线');
-      final rows = await _fetchOrders();
-      if (_current) { _snapshot = rows; _lastError = null; }
+      final rows = await _fetchOrders(version);
+      if (_current && version == _readVersion) { _snapshot = rows; _lastError = null; }
       return rows;
     } catch (error) {
-      if (_current) {
+      if (_current && version == _readVersion) {
         _lastError = error;
         if (!xbIsRecoverableReadError(error)) _snapshot = null;
       }
       rethrow;
     } finally {
-      _reading = false;
+      if (version == _readVersion) _reading = false;
     }
   }
 
-  Future<List<OrderSummary>> _fetchOrders() async {
+  Future<List<OrderSummary>> _fetchOrders(int version) async {
     if (!_current) return const [];
     final service = widget.service;
     final orders = <OrderSummary>[];
@@ -98,7 +102,7 @@ class _OrderListPageState extends ConsumerState<_OwnedOrderList> {
         pageSize: 50,
         forceRefresh: page == 1,
       );
-      if (!_current) {
+      if (!_current || version != _readVersion) {
         return const [];
       }
       switch (result) {
@@ -114,9 +118,10 @@ class _OrderListPageState extends ConsumerState<_OwnedOrderList> {
     }
   }
 
-  Future<void> _reload() async {
+  Future<void> _reload({bool afterDetail = false}) async {
     if (!_current) return;
-    if (_reading) { try { await _ordersFuture; } catch (_) {} return; }
+    // A read started before returning from payment cannot verify its effects.
+    if (_reading && !afterDetail) { try { await _ordersFuture; } catch (_) {} return; }
     final request = _loadOrders();
     setState(() {
       _retrying = true;
@@ -206,20 +211,35 @@ class _OrderListPageState extends ConsumerState<_OwnedOrderList> {
   Future<void> _openOrder(BuildContext context, OrderSummary order) async {
     if (!_current || _openingOrder || order.needsVerification) return;
     _openingOrder = true;
+    var returned = false;
+    void refreshIfReturned() {
+      // An earlier receipt is already covered by the normal return read.
+      if (returned) unawaited(_refreshAfterDetail());
+    }
+
     try {
       await xbPush<void>(
         context,
-        OrderPaymentPage(tradeNo: order.tradeNo),
+        OrderPaymentPage(
+          tradeNo: order.tradeNo,
+          onCancelled: refreshIfReturned,
+          onCheckoutPaid: refreshIfReturned,
+        ),
         brandColor: xbBrandColor(),
       );
-      if (!_current) {
-        return;
-      }
-      ref.invalidate(pendingOrderProvider);
-      await _reload();
     } finally {
+      // Only guard navigation. A later receipt can supersede the return
+      // read while that request is still in flight.
       _openingOrder = false;
     }
+    returned = true;
+    await _refreshAfterDetail();
+  }
+
+  Future<void> _refreshAfterDetail() async {
+    if (!_current) return;
+    ref.invalidate(pendingOrderProvider);
+    await _reload(afterDetail: true);
   }
 }
 

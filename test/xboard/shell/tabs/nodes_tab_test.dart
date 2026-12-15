@@ -9,7 +9,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fl_clash/enum/enum.dart';
-import 'package:fl_clash/providers/app.dart' show coreStatusProvider, initProvider;
+import 'package:fl_clash/providers/app.dart' show coreStatusProvider, groupsProvider, initProvider;
 import 'package:fl_clash/models/models.dart' show ProxiesTabState, Group, Proxy, PatchClashConfig;
 import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/providers/config.dart' show patchClashConfigProvider;
@@ -19,9 +19,11 @@ import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/pages/reset_traffic_page.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
+import 'package:fl_clash/xboard/shell/tabs/home/xb_line_card.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/nodes_tab.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/xb_node_group.dart';
 import 'package:fl_clash/xboard/widgets/xb_theme.dart';
+import '../_node_profile_stub.dart';
 
 class _FakeAuth extends AuthStateNotifier {
   _FakeAuth(this._initial);
@@ -74,6 +76,7 @@ Future<void> pumpNodes(
   // 隔离 FlClash 内核 provider：给每组选中态 + 每节点延迟固定值，避免触达真实 DB。
   final overrides = [
     authStateProvider.overrideWith(() => _FakeAuth(auth)),
+    confirmedNodeProfile,
     proxiesTabStateProvider.overrideWith((ref) => state),
     ...extraOverrides,
   ];
@@ -380,6 +383,141 @@ void main() {
     expect(find.text('🇯🇵 东京 IEPL 02', findRichText: true), findsNothing);
   });
 
+  for (final depth in [0, 1, 2]) {
+    testWidgets('首页定位：全局模式经 $depth 层子组，居中 GLOBAL 实际选中行', (tester) async {
+      tester.view.physicalSize = const Size(390, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final member = ['香港节点', '香港组', '自动选择'][depth];
+      final groups = [
+        Group(
+          name: 'GLOBAL',
+          type: GroupType.Selector,
+          hidden: true,
+          now: member,
+          all: [
+            for (var i = 0; i < 60; i++)
+              if (i == 35)
+                Proxy(name: member, type: depth == 0 ? 'ss' : 'Selector')
+              else
+                Proxy(name: '节点$i', type: 'ss'),
+          ],
+        ),
+        if (depth == 2)
+          const Group(
+            name: '自动选择',
+            type: GroupType.Selector,
+            now: '香港组',
+            all: [Proxy(name: '香港组', type: 'Selector')],
+          ),
+        if (depth > 0)
+          const Group(
+            name: '香港组',
+            type: GroupType.Selector,
+            now: '香港节点',
+            all: [Proxy(name: '香港节点', type: 'ss')],
+          ),
+      ];
+      await pumpNodes(
+        tester,
+        auth: AuthState.authenticated,
+        tab: ProxiesTabState(
+          groups: groups,
+          currentGroupName: 'GLOBAL',
+          proxyCardType: ProxyCardType.standard,
+        ),
+        targetGroup: depth == 0 ? 'GLOBAL' : '香港组',
+        targetNode: '香港节点',
+        targetNonce: 1,
+        extraOverrides: [
+          groupsProvider.overrideWithValue(groups),
+          selectedMapProvider.overrideWith((_) => const {}),
+          patchClashConfigProvider.overrideWithBuild(
+            (ref, _) => const PatchClashConfig(mode: Mode.global),
+          ),
+        ],
+      );
+      await tester.pumpAndSettle();
+      final list = find.byType(XbNodeGroup);
+      expect(tester.widget<XbNodeGroup>(list).group.name, 'GLOBAL');
+      final row = find.descendant(
+        of: list,
+        matching: find.text(member, findRichText: true),
+      );
+      expect(row, findsOneWidget);
+      expect(tester.getCenter(row).dy, closeTo(tester.getCenter(list).dy, 45));
+    });
+  }
+
+  for (final (now, saved, expected) in [
+    ('', null, '自动选择'),
+    ('DIRECT', null, '自动选择'),
+    ('DIRECT', 'DIRECT', 'DIRECT'),
+    // Both branches end at the same leaf. Only a saved member overrides now.
+    ('香港组', '订阅已移除的组', '香港组'),
+    ('香港组', '自动选择', '自动选择'),
+  ]) {
+    testWidgets('首页点击：GLOBAL now="$now" 手选=$saved，定位首跳 $expected', (tester) async {
+      tester.view.physicalSize = const Size(390, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final groups = [
+        Group(
+          name: 'GLOBAL',
+          type: GroupType.Selector,
+          now: now,
+          all: [
+            const Proxy(name: 'DIRECT', type: 'Direct'),
+            const Proxy(name: '自动选择', type: 'Selector'),
+            for (var i = 0; i < 40; i++) Proxy(name: '节点$i', type: 'ss'),
+            // Both the parent and leaf also exist as unrelated direct choices.
+            const Proxy(name: '香港组', type: 'Selector'),
+            const Proxy(name: '香港节点', type: 'ss'),
+          ],
+        ),
+        const Group(name: '自动选择', type: GroupType.Selector,
+          all: [Proxy(name: '香港组', type: 'Selector')]),
+        const Group(name: '香港组', type: GroupType.Selector,
+          all: [Proxy(name: '香港节点', type: 'ss')]),
+      ];
+      NodesTab? target;
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          authStateProvider.overrideWith(() => _FakeAuth(AuthState.authenticated)),
+          confirmedNodeProfile,
+          groupsProvider.overrideWithValue(groups),
+          selectedMapProvider.overrideWith((_) => {'GLOBAL': ?saved}),
+          patchClashConfigProvider.overrideWithBuild(
+            (ref, _) => const PatchClashConfig(mode: Mode.global),
+          ),
+          proxiesTabStateProvider.overrideWith((ref) => ProxiesTabState(
+            groups: ref.watch(currentGroupsStateProvider).value,
+            currentGroupName: 'GLOBAL',
+            proxyCardType: ProxyCardType.standard,
+          )),
+          for (final node in groups.first.all)
+            delayProvider(proxyName: node.name, testUrl: null).overrideWithValue(48),
+        ],
+        child: MaterialApp(home: Scaffold(body: StatefulBuilder(
+          builder: (_, update) => target ?? XbLineCard(
+            onTapToNodes: (group, node) => update(() {
+              target = NodesTab(targetGroup: group, targetNode: node, targetNonce: 1);
+            }),
+          ),
+        ))),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(expected == 'DIRECT' ? 'DIRECT' : '香港节点', findRichText: true));
+      await tester.pumpAndSettle();
+      final list = find.byType(XbNodeGroup);
+      final visible = tester.widget<XbNodeGroup>(list);
+      expect(visible.group.name, 'GLOBAL');
+      expect(visible.scrollToNode, expected);
+      expect(find.descendant(of: list, matching: find.text(expected, findRichText: true)).hitTestable(),
+          findsOneWidget);
+    });
+  }
+
   testWidgets('退出换号：同名分组不继承旧选择和首页滚动目标', (tester) async {
     await pumpNodes(
       tester,
@@ -452,6 +590,7 @@ void main() {
     final source = StateProvider<List<Group>>((ref) => groups.take(2).toList());
     final container = ProviderContainer(overrides: [
       authStateProvider.overrideWith(() => _FakeAuth(AuthState.authenticated)),
+      confirmedNodeProfile,
       userProfileProvider.overrideWith((ref) async => const XbDomainSubscription(
         email: 'fixture@example.com', uuid: 'fixture', totalBytes: 1000,
         usedBytes: 0, planId: 1)),

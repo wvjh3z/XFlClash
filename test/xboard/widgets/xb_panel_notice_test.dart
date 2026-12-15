@@ -11,6 +11,61 @@ import 'package:material_ui/material_ui.dart';
 
 void main() {
   const endpoints = [BootstrapEndpoint(url: 'https://panel.invalid')];
+  for (final tab in ['stay', 'leave', 'return']) {
+    testWidgets('kept-alive home owns only its visible recheck: $tab', (
+      tester,
+    ) async {
+      final manual = Completer<bool>();
+      final switched = <String>[];
+      var calls = 0;
+      final race = EndpointRaceController(
+        probe: (_) => ++calls == 1 ? Future.value(false) : manual.future,
+        onApiSwitch: switched.add,
+      );
+      addTearDown(race.dispose);
+      await race.raceApi(endpoints);
+      final home = ValueNotifier(true);
+      addTearDown(home.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            injectedRaceControllerProvider.overrideWithBuild((_, _) => race),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: ValueListenableBuilder<bool>(
+                valueListenable: home,
+                builder: (_, active, child) =>
+                    TickerMode(enabled: active, child: child!),
+                child: const XbPanelNotice(),
+              ),
+            ),
+          ),
+        ),
+      );
+      final notice = tester.element(find.byType(XbPanelNotice));
+      await tester.tap(find.text('重新检测'));
+      await tester.pump();
+      expect(calls, 2);
+      if (tab != 'stay') {
+        home.value = false;
+        await tester.pump();
+        if (tab == 'return') {
+          home.value = true;
+          await tester.pump();
+        }
+      }
+      expect(notice.mounted, isTrue);
+      expect(ModalRoute.of(notice)!.isCurrent, isTrue);
+      manual.complete(true);
+      await tester.pump();
+      expect(switched, tab == 'stay' ? [endpoints.single.url] : isEmpty);
+      expect(race.currentApiEndpoint, tab == 'stay' ? endpoints.single.url : null);
+      expect(race.panelCheck.value?.reachable, tab == 'stay');
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   for (final desktop in [false, true]) {
     testWidgets(
       'panel retry coalesces, offline wins, business errors stay separate: $desktop',

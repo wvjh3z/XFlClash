@@ -9,9 +9,11 @@ import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/models/xb_domain_types.dart';
 import 'package:fl_clash/xboard/models/xb_result.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/providers/subscription_sync_status.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
+import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/pages/reset_traffic_page.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_home_quota.dart';
 import 'package:fl_clash/xboard/util/format.dart';
@@ -109,6 +111,8 @@ void main() {
       'same day reset fallback',
       'expired',
       'threshold lost',
+      'denied before submit',
+      'denied during submit',
       'close during load',
       'switch account during load',
       'close during submit',
@@ -138,7 +142,9 @@ void main() {
             brand == 'brand_a' ? Brightness.light : Brightness.dark;
         final scale = brand == 'brand_b' && scenario == 'accept' ? 2.0 : 1.0;
         final service = _Service();
-        if (scenario == 'close during submit' || scenario == 'navigate to receipt') {
+        if (scenario == 'close during submit' ||
+            scenario == 'denied during submit' ||
+            scenario == 'navigate to receipt') {
           service.response = Completer<XbResult<String?>>();
         }
         final plans = Completer<XbResult<List<PlanItem>>>();
@@ -182,6 +188,9 @@ void main() {
           ],
         );
         addTearDown(container.dispose);
+        void publish(XbSyncOutcome outcome) => container
+            .read(subscriptionSyncStatusProvider.notifier)
+            .publish(outcome, container.read(authStateProvider.notifier).sessionRevision);
         final captureKey = GlobalKey();
         await tester.pumpWidget(
           RepaintBoundary(
@@ -346,6 +355,25 @@ void main() {
           case 'expired':
             expect(find.textContaining('当前套餐已过期'), findsOneWidget);
             expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+          case 'denied before submit':
+            final previousSubmit = tester.widget<FilledButton>(confirm).onPressed!;
+            publish(XbSyncOutcome.subscriptionExpired);
+            previousSubmit();
+            await tester.pumpAndSettle();
+            expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+            expect(find.textContaining('账号或套餐状态已变化'), findsOneWidget);
+          case 'denied during submit':
+            publish(XbSyncOutcome.trafficExhausted);
+            await tester.pump();
+            await tester.tap(confirm);
+            await tester.pump();
+            expect(service.requestActive!(), isTrue);
+            publish(XbSyncOutcome.authExpired);
+            expect(service.requestActive!(), isFalse);
+            service.response!.complete(const XbSuccess('stale-trade'));
+            await tester.pumpAndSettle();
+            expect(find.byType(OrderPaymentPage), findsNothing);
+            expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
           case 'threshold lost':
             final submit = tester.widget<FilledButton>(confirm).onPressed!;
             profile = profile.copyWith(usedBytes: 899);
@@ -373,6 +401,7 @@ void main() {
         if (scenario != 'accept' &&
             scenario != 'navigate to receipt' &&
             scenario != 'known zero price' &&
+            scenario != 'denied during submit' &&
             scenario != 'close during submit') {
           expect(service.quotes, isEmpty);
         }

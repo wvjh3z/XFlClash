@@ -55,6 +55,16 @@ class XbTokens {
   Color get alertInk => this == dark
       ? const Color(0xffff897b)
       : const Color(0xffc42c1a);
+  Color get ipWarningInk => this == dark
+      ? const Color(0xffffcb84)
+      : const Color(0xff96560b);
+  Color get ipWarningSurface => this == dark
+      ? const Color(0xff3a2a19)
+      : const Color(0xfffff2dc);
+  static const loginScrim = Color(0x6111141B);
+  static Color loginBadgeFill(Color accent) => accent.withValues(alpha: .11);
+  Color progressInk(Color primary) =>
+      this == dark ? Color.lerp(primary, Colors.white, .45)! : primary;
 
   // —— 语义状态色（原型 --ok / --warn / --bad / --info / --conn）——
   // 浅深通用（原型深色未单独覆盖语义色），统一定义于此。
@@ -83,6 +93,33 @@ class XbTokens {
   static const double s4 = 16;
   static const double s5 = 20;
   static const double s6 = 24;
+
+  // 登录进度与出口卡的原型尺寸（保留非网格值）。
+  static const double progressPanelWidth = 372;
+  static const double progressEmbeddedWidth = 424;
+  static const double progressInset = 21;
+  static const double progressSectionGap = 18;
+  static const double progressTitleGap = 3;
+  static const double progressStepInset = 10;
+  static const double progressStepIcon = 19;
+  static const double progressActionInset = 6;
+  static const double progressBadgeSize = 44;
+  static const double progressBadgeIcon = 26;
+  static const double progressBadgeRadius = 15;
+  static const double progressBadgeGap = 13;
+
+  static const double ipBadgeSize = 34;
+  static const double ipBadgeIcon = 20;
+  static const double ipGap = 11;
+  static const double ipLineGap = 2;
+  static const double ipWarningGap = 7;
+  static const double ipCompactGap = 5;
+  static const double ipLabelHeight = 18;
+  static const double ipValueHeight = 22;
+  static const double ipActionWidth = 76;
+  static const double ipActionHeight = 48;
+  static const double ipActionIcon = 17;
+  static const ipCardPadding = EdgeInsets.symmetric(horizontal: 13, vertical: 10);
 
   // —— 圆角（原型收敛 3 档：--r-sm 控件内/标签 / --r-md 卡片·按钮·输入 / --r-lg 大卡·sheet）——
   static const double rSm = 10; // --r-sm chip / tag / 小图标块

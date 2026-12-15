@@ -95,7 +95,20 @@ final tutorialDetailProvider = FutureProvider.autoDispose
       }
       final cache = ref.watch(catalogReadCacheProvider);
       final key = ('article', ref.read(authStateProvider.notifier).sessionRevision, id);
-      return readDisplaySnapshot(ref, cache, key, 'article_$id', articleSnapshots, () async {
+      XbTutorialDetail checked(XbTutorialDetail article) {
+        if (article.id != id || id <= 0) {
+          throw XbDomainError.unexpected('getTutorialDetail', '教程详情与请求的文章不匹配');
+        }
+        return article;
+      }
+
+      // Older versions could persist another article under this key. Reject it
+      // during decoding, before either fresh or stale content can be published.
+      final SnapshotCodec<XbTutorialDetail> codec = (
+        encode: articleSnapshots.encode,
+        decode: (raw) => checked(articleSnapshots.decode(raw)),
+      );
+      return readDisplaySnapshot(ref, cache, key, 'article_$id', codec, () async {
         final service = ref.watch(xboardServiceProvider);
         var active = true;
         ref.onDispose(() => active = false);
@@ -105,7 +118,7 @@ final tutorialDetailProvider = FutureProvider.autoDispose
                     .getTutorialDetailForRequest(id, isActive: () => active)
               : await service.getTutorialDetail(id);
           return switch (result) {
-            XbSuccess(:final data) => data,
+            XbSuccess(:final data) => checked(data),
             XbFailure(:final error) => throw error,
           };
         } finally {

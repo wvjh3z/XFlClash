@@ -251,6 +251,7 @@ class DesktopCrispChatDriver implements CrispChatDriver {
         _checkWindow(existing, generation);
         if (!existing.sessionReady || existing.loadFailed) {
           existing.loadFailed = false;
+          existing.firstRevealGeneration = null;
           // Restart a page that exhausted the service's readiness budget. The
           // bootstrap marker is cleared first so reload cannot accept old HTML.
           await _bounded(
@@ -524,9 +525,17 @@ class DesktopCrispChatDriver implements CrispChatDriver {
 
   /// A failed child window must not cover the main window's recovery dialog.
   /// Keep the profile/reset marker and the existing close-confirmation barrier.
-  Future<void> dismissFailedOpen() async {
+  Future<void> dismissFailedOpen({bool cancelled = false}) async {
     final view = _active;
-    if (view != null) await _retire(view);
+    if (view == null) return;
+    // Losing the caller during refocus doesn't invalidate an already visible
+    // conversation. A first reveal acknowledged after cancellation is still ours.
+    final revealed = view.firstRevealGeneration;
+    if (cancelled && revealed != null && revealed < _generation &&
+        view.sessionReady && !view.loadFailed) {
+      return;
+    }
+    await _retire(view);
   }
 
   /// Reveal only after this account's context has been written successfully.
@@ -548,6 +557,7 @@ class DesktopCrispChatDriver implements CrispChatDriver {
       if (result != 'ok') {
         throw const CrispChatException(CrispChatFailure.sessionDataFailed);
       }
+      view.firstRevealGeneration ??= generation;
     } catch (_) {
       if (generation == _generation) await _retire(view);
       rethrow;
@@ -761,6 +771,7 @@ class _DesktopCrispWindow {
   bool closed = false;
   bool closing = false;
   bool sessionReady = false;
+  int? firstRevealGeneration;
 }
 
 /// No account data is placed in the temporary HTML. Escape script delimiters even

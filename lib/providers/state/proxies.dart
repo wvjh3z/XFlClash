@@ -44,7 +44,7 @@ ProxyState proxyState(Ref ref) {
   );
   final moduleBypass = ref.watch(mitmModuleNetworkProvider).value?.bypassDomain;
   return ProxyState(
-    isStart: suspend ? false : isStart,
+    isStart: !suspend && isStart && ref.watch(proxyResumePermitProvider),
     systemProxy: systemProxySelector.systemProxy,
     bassDomain:
         moduleBypass?.applyTo(systemProxySelector.bypassDomain) ??
@@ -272,4 +272,17 @@ String? selectedProxyName(Ref ref, String groupName) {
     proxiesStyleSettingProvider.select((state) => state.sortType),
   );
   return (isProxies: isProxies, sortNum: sortNum, sortType: sortType);
+}
+
+// A parked run keeps its runtime. Only a guarded desktop resume needs to
+// hold the system proxy off beyond the end of the SSID exclusion.
+final proxyResumePermitProvider = NotifierProvider<ProxyResumePermit, bool>(
+  ProxyResumePermit.new,
+);
+
+class ProxyResumePermit extends Notifier<bool> {
+  @override
+  bool build() => true;
+
+  void setAllowed(bool allowed) => state = allowed;
 }

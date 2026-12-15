@@ -24,6 +24,7 @@ import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/shell/adapters/xb_nodes_adapter.dart';
+import '_node_profile_stub.dart';
 import 'package:fl_clash/xboard/shell/tabs/mine/mine_tab.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/nodes_tab.dart';
 import 'package:fl_clash/xboard/widgets/xb_components.dart' show XbSpinner;
@@ -138,6 +139,7 @@ Future<_Fixture> _pump(
             _Auth(guest ? AuthState.unauthenticated : AuthState.authenticated),
       ),
       xboardServiceProvider.overrideWithValue(f.service),
+      confirmedNodeProfile,
       subscriptionServiceProvider.overrideWithValue(f.sync),
       if (nodesAdapter != null)
         xbNodesAdapterProvider.overrideWithValue(nodesAdapter),

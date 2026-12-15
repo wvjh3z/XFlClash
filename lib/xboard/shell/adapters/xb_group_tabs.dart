@@ -2,14 +2,23 @@ import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:fl_clash/ui/icons/icons.dart' show AppGlyphs, GlyphIcon;
 import 'package:emoji_regex/emoji_regex.dart';
+import 'package:fl_clash/enum/enum.dart' show CoreStatus;
+import 'package:fl_clash/providers/app.dart' show coreStatusProvider;
+import 'package:fl_clash/ui/icons/icons.dart' show AppGlyphs, GlyphIcon;
 import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' show ProviderListenableSelect;
 import 'package:material_ui/material_ui.dart' as material;
 import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../../widgets/xb_theme.dart' show XbTokens;
 import 'xb_nodes_adapter.dart' show XbGroupSummary;
+
+// Invalidate toolbar progress on the disconnect edge, even if the old
+// native requests have not returned by the time the Core reconnects.
+final xbGroupCoreConnected = coreStatusProvider.select(
+  (status) => status == CoreStatus.connected,
+);
 
 enum XbGroupPolicy {
   rule, global;

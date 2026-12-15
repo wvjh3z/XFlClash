@@ -12,7 +12,275 @@ from apk_archive import ApkArchive, ApkArchiveError
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crisp_resource_fixture import resource_dump
 from apk_archive_fixture import corrupt_zip_entry
+from android_installer_fixture import (DISASSEMBLY, PATHS, UNBOUND, installer_aot, installer_outputs,
+                                       isolate_installer_tools, minimal_aot, write_installer_libraries)
 from crisp_resource_inventory import inventory
+
+
+class InstallerContractTest(unittest.TestCase):
+    packages = ('com.cloud.app.omofly', 'com.cloud.app.daishu')
+
+    def test_local_x64_release_requires_elf64_machine_62(self):
+        for package in self.packages:
+            data = minimal_aot(machine=62, rodata=b'\0com.follow.clash/apk_installer\0installApk\0')
+            contract.verify_installer_aot(data, 'x86_64', package)
+            for other in ('arm64-v8a', 'armeabi-v7a'):
+                with self.assertRaises(ValueError):
+                    contract.verify_installer_aot(data, other, package)
+                with self.assertRaises(ValueError):
+                    contract.verify_installer_aot(installer_aot(other), 'x86_64', package)
+
+    def test_only_allocated_aot_literals_count(self):
+        for package in self.packages:
+            for abi in ('armeabi-v7a', 'arm64-v8a', 'x86_64'):
+                data = installer_aot(abi)
+                contract.verify_installer_aot(data, abi, package)
+                for bad in (b'com.follow.clash/apk_installer\0installApk\0',
+                            minimal_aot() + data, data[:-2], data.replace(b'installApk', b'installBad'),
+                            data.replace(b'apk_installer', b'apk_installex'),
+                            data.replace(b'.rodata', b'.debugx'),
+                            installer_aot('arm64-v8a' if abi == 'armeabi-v7a' else 'armeabi-v7a')):
+                    with self.subTest(package=package, abi=abi), self.assertRaises(ValueError):
+                        contract.verify_installer_aot(bad, abi, package)
+            for value in (b'prefixcom.follow.clash/apk_installer', b'com.follow.clash/apk_installer_2',
+                          (package + '/apk_installer').encode()):
+                with self.assertRaises(ValueError):
+                    contract.verify_installer_aot(minimal_aot(rodata=value + b'\0installApk\0'), 'arm64-v8a', package)
+
+    def test_registered_but_unbound_channel_is_not_an_installer(self):
+        no_binding = '\n'.join(line for line in DISASSEMBLY.splitlines() if 'setMethodCallHandler' not in line)
+        for listing in (UNBOUND, no_binding):
+            with self.assertRaises(ValueError):
+                contract.verify_installer_disassembly(listing.encode().splitlines(), self.packages[0])
+
+    def test_binding_requires_same_channel_and_this_handler(self):
+        binding = next(line for line in DISASSEMBLY.splitlines() if 'setMethodCallHandler' in line)
+        # A handler that is cleared before attachment completes is not usable.
+        unbound = DISASSEMBLY.replace(
+            binding, binding + '\n00065e: 1202 |000f: const/4 v2, #int 0\n'
+            + binding.replace('000658:', '000660:').replace('|000c:', '|0010:').replace('{v1, v3}', '{v1, v2}')
+        ).replace('|000f: return-void', '|0013: return-void')
+        with self.assertRaises(ValueError):
+            contract.verify_installer_disassembly(unbound.encode().splitlines(), self.packages[0])
+        for old, new in [
+                ('{v1, v3}', '{v2, v3}'), ('{v1, v3}', '{v1, v4}'),
+                ('iget-object v1, v3, La/b;.channel:', 'iget-object v1, v3, La/b;.other:'),
+                ('iget-object v1, v3,', 'iget-object v1, v4,'),
+                ('|000c: invoke-virtual', '|000b: const/4 v3, #int 0\n000658: 6e20 0600 3100 |000c: invoke-virtual'),
+                ('|000c: invoke-virtual', '|000b: new-instance v1, Lio/flutter/plugin/common/MethodChannel;\n000658: 6e20 0600 3100 |000c: invoke-virtual'),
+                ('setMethodCallHandler', 'clearHandler'), ('onAttachedToEngine', 'onDetachedFromEngine'),
+                ('onMethodCall', 'logMethodCall'), ('MethodChannel;.<init>', 'OtherChannel;.<init>'),
+                ("#0              : 'Lio/flutter/embedding/engine/plugins/FlutterPlugin;'", "#0              : 'Lr/notPlugin;'"),
+                ('if-eqz v1, 000f', 'if-nez v1, 000f'),
+                ('if-eqz v1, 000f', 'if-eqz v2, 000f'),
+                ("#1              : 'Lio/flutter/plugin/common/MethodChannel$MethodCallHandler;'", ''),
+                ('iget-object v0, v3,', 'iget-object v0, v2,'),
+                ('iget-object v1, v3, Lio/flutter/plugin/common/MethodCall;', 'iget-object v1, v4, Lio/flutter/plugin/common/MethodCall;'),
+                ('Ljava/lang/String;.equals:(Ljava/lang/Object;)Z', 'Llog;.message:(Ljava/lang/Object;)V'),
+                ('0x0001 (PUBLIC)', '0x0009 (PUBLIC STATIC)')]:
+            self.assertIn(old, DISASSEMBLY)
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                contract.verify_installer_disassembly(DISASSEMBLY.replace(old, new).encode().splitlines(), self.packages[0])
+
+    def test_registration_requires_matching_dex_instructions_not_symbols_or_logs(self):
+        def verify(text):
+            contract.verify_installer_disassembly(text.encode().splitlines(), self.packages[0])
+
+        verify(DISASSEMBLY)
+        verify(DISASSEMBLY.replace('invoke-virtual {v1, v3}', 'invoke-virtual {v0, v3}'))
+        clear = DISASSEMBLY.replace('La/b;', 'Lcom/follow/clash/xboard/ApkInstallerPlugin;').replace(
+            'if-eqz v1, 000f', 'nop')
+        verify(clear.replace('const-string/jumbo', 'const-string').replace(
+            'iget-object v0, v3, Lio/flutter/embedding/engine/FlutterEngine;.a:Lio/flutter/embedding/engine/plugins/PluginRegistry; // field@0001',
+            'invoke-virtual {v3}, Lio/flutter/embedding/engine/FlutterEngine;.getPlugins:()Lio/flutter/embedding/engine/plugins/PluginRegistry; // method@0001\n'
+            '000314: 0c00                                   |0001: move-result-object v0'))
+        self.assertEqual(DISASSEMBLY.count('PluginRegistry;.add:'), 2)
+        for old, new in [
+                ('registerWith', 'unused'), ('PUBLIC STATIC', 'PRIVATE STATIC'),
+                ('Lio/flutter/embedding/engine/FlutterEngine;', 'Lfixture/Other;'),
+                ('iget-object v0, v3', 'iget-object v4, v3'),
+                ('PluginRegistry;.add:', 'PluginRegistry;.noOp:'),
+                ('PluginRegistry;.add:', 'OtherRegistry;.add:'),
+                ('PluginRegistry;.add:', 'PluginRegistry;.remove:'),
+                ('UpdateFileProvider', 'OtherProvider'), ('new-instance v1, La/b;', 'new-instance v1, La/d;'),
+                ('La/b;.<init>', 'La/b;.unrelated'), ('{v0, v1}', '{v0, v2}'),
+                ('|0008: invoke-interface', '|0008: move-object v1, v4\n000324: 7220 0300 1000  |0009: invoke-interface'),
+                ('|0008: invoke-interface', '|0008: nop // invoke-interface'),
+                ('|0008: invoke-interface', '|0008: invoke-virtual'),
+                ('com.follow.clash/apk_installer', self.packages[0] + '/apk_installer'),
+                ('{v0, v2, v1}', '{v0, v2, v3}'),
+                ('"installApk"', '"installApkLater"'), ('const-string/jumbo', 'fake-string'),
+                ("      name          : 'onMethodCall'", "  Class descriptor  : 'La/d;'")]:
+            self.assertIn(old, DISASSEMBLY)
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                verify(DISASSEMBLY.replace(old, new))
+        with self.assertRaises(ValueError):
+            verify('ApkInstallerPlugin registerWith com.follow.clash/apk_installer installApk UpdateFileProvider')
+
+    def test_registration_follows_only_reachable_plugin_adds(self):
+        def verify(text):
+            contract.verify_installer_disassembly(text.encode().splitlines(), self.packages[0])
+
+        # A one-code-unit jump over the first complete new/init/add sequence.
+        # Changing only which class implements the channel must flip the result.
+        jump = DISASSEMBLY.replace('000316: 0000                                   |0002: nop',
+                                   '000316: 2809                                   |0002: goto 000b // +0009')
+        self.assertNotEqual(jump, DISASSEMBLY)
+        registration, other_classes = jump.split('Processing ', 1)
+        verify(registration + 'Processing ' + other_classes.replace('La/b;', 'La/c;'))
+        with self.assertRaisesRegex(ValueError, 'registered installer'):
+            verify(jump)
+
+    def test_registration_rejects_unproven_control_flow(self):
+        for op in ('return-void', 'throw v1', 'goto 0000', 'goto 0004', 'goto 0040',
+                   'if-eqz v2, 000b', 'packed-switch v2, 0017', 'sparse-switch v2, 0017'):
+            with self.subTest(op=op), self.assertRaises(ValueError):
+                listing = DISASSEMBLY.replace('|0002: nop', '|0002: ' + op)
+                contract.verify_installer_disassembly(listing.encode().splitlines(), self.packages[0])
+
+    def test_handler_follows_both_outcomes_to_install_or_not_implemented(self):
+        def verify(text):
+            contract.verify_installer_disassembly(text.encode().splitlines(), self.packages[0])
+
+        compare = 'invoke-virtual {v0, v1}, Ljava/lang/String;.equals:(Ljava/lang/Object;)Z'
+        fallback = 'invoke-interface {v4}, Lio/flutter/plugin/common/MethodChannel$Result;.notImplemented:()V'
+        # Equivalent compiler layout: dispatch falls through and the fallback
+        # jumps to a shared return instruction.
+        alternate = DISASSEMBLY.replace('if-nez v1, 000e', 'if-eqz v1, 0022')
+        alternate = alternate.replace(fallback, 'goto 000e')
+        verify(alternate + f'0006aa: 7210 0800 0400 |0022: {fallback}\n0006b0: 28fb |0025: goto 0020\n')
+        verify(DISASSEMBLY.replace(compare, compare.replace('{v0, v1}', '{v1, v0}')))
+
+        for old, new in [
+                (compare, 'invoke-static {v1, v0}, Lk/a;.b:(Ljava/lang/Object;Ljava/lang/Object;)Z'),
+                ('.method:Ljava/lang/String;', '.other:Ljava/lang/String;'),
+                ('move-result v1', 'return-void'),
+                ('move-result v1', 'nop'),
+                ('move-result v1', 'move-result v0'),
+                ('move-result v1', 'move-result v1\n000675: 1201 |0009: const/4 v1, #int 1'),
+                ('if-nez v1, 000e', 'goto 000e'),
+                ('if-nez v1, 000e', 'if-eqz v1, 000e'),
+                ('if-nez v1, 000e', 'if-nez v1, 000a'),
+                ('if-nez v1, 000e', 'if-nez v1, 0008'),
+                ('if-nez v1, 000e', 'if-nez v1, 000f'),
+                ('if-nez v1, 000e', 'nop'),
+                ('"path"', '"unused"'),
+                ('{v3, v0}, Lio/flutter/plugin/common/MethodCall;', '{v4, v0}, Lio/flutter/plugin/common/MethodCall;'),
+                ('invoke-direct {v2, v3}, La/b;.installApk:(Ljava/lang/String;)V', fallback),
+                ('invoke-direct {v2, v3}, La/b;.installApk:(Ljava/lang/String;)V', 'nop'),
+                ('{v2, v3}, La/b;.installApk', '{v2, v0}, La/b;.installApk'),
+                ('La/b;.installApk', 'La/c;.installApk'),
+                ('.startActivity:', '.logActivity:'),
+                ('if-eqz v0, 0006', 'if-eqz v0, 0005'),
+                ('if-eqz v0, 0006', 'goto 0006'),
+                ('if-eqz v0, 0006', 'return-void'),
+                ('|0006: throw v1', '|0006: return-void'),
+                ('|0020: return-void', '|0020: goto 000a'),
+                ('{v4, v0}, Lio/flutter/plugin/common/MethodChannel$Result;', '{v3, v0}, Lio/flutter/plugin/common/MethodChannel$Result;'),
+                (fallback, 'return-void')]:
+            self.assertIn(old, DISASSEMBLY)
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                verify(DISASSEMBLY.replace(old, new))
+
+    def verify_provider(self, package, outputs, entries=None):
+        def aapt(command, **kwargs):
+            self.assertTrue(kwargs['check'])
+            if command[2] == 'xmltree':
+                self.assertEqual(command[3], 'final.apk')
+                return mock.Mock(stdout=outputs[command[4]].encode())
+            self.assertEqual(command[2:], ['--values', 'resources', 'final.apk'])
+            return mock.Mock(stdout=outputs['resources.arsc'].encode())
+
+        with mock.patch.object(contract.subprocess, 'run', side_effect=aapt):
+            return contract.verify_update_provider('final.apk', 'aapt', package,
+                                                   list(outputs) if entries is None else entries)
+
+    def test_provider_authority_permission_flags_and_metadata_are_scoped(self):
+        for package in self.packages:
+            outputs = installer_outputs(package)
+            manifest = outputs['AndroidManifest.xml']
+            self.assertEqual(self.verify_provider(package, outputs), package + '.update_provider')
+            for old, new in [
+                    ('REQUEST_INSTALL_PACKAGES', 'INSTALL_PACKAGES'),
+                    ('    E: application', '      A: android:maxSdkVersion(0x01010271)=(type 0x10)0x20\n    E: application'),
+                    ('UpdateFileProvider', 'FileProvider'), (package + '.update_provider', 'wrong.update_provider'),
+                    ('.update_provider', '.update_provider;extra'),
+                    ('0x12)0x0', '0x12)0xffffffff'), ('0x12)0xffffffff', '0x12)0x0'),
+                    ('        E: meta-data', '        A: android:enabled(0x0101000e)=(type 0x12)0x0\n        E: meta-data'),
+                    ('        E: meta-data', '      E: meta-data'),
+                    ('FILE_PROVIDER_PATHS', 'OTHER_PATHS'), ('@0x7f130001', '@0x7f130002')]:
+                with self.subTest(package=package, old=old), self.assertRaises(ValueError):
+                    self.verify_provider(package, {**outputs, 'AndroidManifest.xml': manifest.replace(old, new)})
+            duplicate = f'      E: provider (line=15)\n        A: android:authorities="other;{package}.update_provider"\n'
+            with self.assertRaises(ValueError):
+                self.verify_provider(package, {**outputs, 'AndroidManifest.xml': manifest + duplicate})
+
+    def test_provider_checks_every_compiled_variant_even_with_shortened_resource_names(self):
+        package = self.packages[0]
+        outputs = installer_outputs(package)
+        default = outputs['resources.arsc'].replace(' flags=0x02 [offset16]', '')
+        night = default.replace('(default)', 'night-v8').replace('res/a.xml', 'res/b.xml')
+        both = {**outputs, 'resources.arsc': default + night, 'res/b.xml': PATHS}
+        self.verify_provider(package, both)
+        for bad in (PATHS.replace('update/', './'), PATHS.replace('update/', 'update/../'),
+                    PATHS.replace('external-cache-path', 'external-path'),
+                    PATHS.replace('internal_update', 'update'),
+                    PATHS.split('  E: cache-path')[0], PATHS + '  E: root-path (line=6)\n'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.verify_provider(package, {**both, 'res/b.xml': bad})
+        for table in (night, default + default, default.replace('t=0x03', 't=0x01'),
+                      default.replace(package, 'wrong.package'), default.replace('resource ', 'spec resource ')):
+            with self.assertRaises(ValueError):
+                self.verify_provider(package, {**both, 'resources.arsc': table})
+        for entries in (list(outputs) + ['res/a.xml'], ['resources.arsc', 'AndroidManifest.xml']):
+            with self.assertRaises(ValueError):
+                self.verify_provider(package, outputs, entries)
+
+    def test_dexdump_is_required_and_failure_replaces_success_evidence(self):
+        package = self.packages[0]
+        with tempfile.TemporaryDirectory() as directory:
+            apk = Path(directory) / 'final.apk'
+            report = apk.with_suffix('.json')
+            outputs = installer_outputs(package)
+            with zipfile.ZipFile(apk, 'w') as archive:
+                for entry in outputs:
+                    archive.writestr(entry, b'stub')
+                write_installer_libraries(archive)
+                archive.writestr('classes.dex', '\0'.join('com.follow.clash/' + s for s in contract.CHANNELS) + '\0')
+                archive.writestr('classes2.dex', 'ApkInstallerPlugin\0installApk\0com.follow.clash/apk_installer\0')
+
+            def verify():
+                return contract.verify(apk, 38, package, Path(directory) / 'aapt',
+                                       badging=f"package: name='{package}' versionCode='1000038'",
+                                       resources_dump=resource_dump(package), diagnostic_path=report)
+
+            def aapt(command, **kwargs):
+                key = 'resources.arsc' if command[2] == '--values' else command[-1]
+                return mock.Mock(stdout=outputs[key].encode())
+
+            with mock.patch.object(contract.subprocess, 'run', side_effect=aapt), \
+                 mock.patch.object(contract.subprocess, 'Popen') as popen:
+                process = popen.return_value.__enter__.return_value
+                process.wait.return_value = 0
+                process.stdout = DISASSEMBLY.encode().splitlines()
+                result = verify()
+                self.assertTrue(result['installerRegistrationVerified'])
+                self.assertTrue(result['installerCachePathsVerified'])
+                self.assertEqual(result['installerProviderAuthority'], package + '.update_provider')
+                command = popen.call_args.args[0]
+                self.assertEqual(Path(command[0]).stem, 'dexdump')
+                self.assertEqual(command[-1], str(apk))
+                process.wait.return_value = 1
+                with self.assertRaisesRegex(ValueError, 'disassembly failed'):
+                    verify()
+                process.wait.return_value = 0
+                process.stdout = [b'private-output']
+                with self.assertRaises(ValueError):
+                    verify()
+                evidence = report.read_text(encoding='utf-8')
+                self.assertFalse(json.loads(evidence)['passed'])
+                self.assertNotIn('private-output', evidence)
+
 
 class ContractTest(unittest.TestCase):
     def test_range_and_legacy_upgrade(self):
@@ -24,14 +292,15 @@ class ContractTest(unittest.TestCase):
         for n in [0, -1, True, '38', 38.0, 2099000001]:
             with self.subTest(n=n), self.assertRaises(ValueError): contract.version_code(n)
 
+    @isolate_installer_tools()
     def test_apk_metadata_and_channel_negative_controls(self):
         with tempfile.TemporaryDirectory() as directory:
             p=Path(directory)/'test.apk'
             for brand in ['com.cloud.app.omofly','com.cloud.app.daishu']:
-                for abi in ['armeabi-v7a','arm64-v8a']:
+                for abi in ['armeabi-v7a', 'arm64-v8a', 'x86_64']:
                     def write(missing=None, wrong_aot=False):
                         with zipfile.ZipFile(p,'w') as z:
-                            z.writestr('lib/'+abi+'/libapp.so', (brand+'/service').encode() if wrong_aot else b'fixture-aot')
+                            write_installer_libraries(z, abi, aot=(brand+'/service').encode() if wrong_aot else None)
                             z.writestr('classes.dex','\0'.join('com.follow.clash/'+s for s in contract.CHANNELS if s!=missing)+'\0')
                     write()
                     good=f"package: name='{brand}' versionCode='1000038'"
@@ -50,12 +319,13 @@ class ContractTest(unittest.TestCase):
                         write(suffix)
                         with self.subTest(suffix=suffix), self.assertRaises(ValueError):contract.verify(p,38,brand,'unused',badging=good,resources_dump=resource_dump(brand))
 
+    @isolate_installer_tools()
     def test_metadata_failure_diagnostics_and_stale_success(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             apk, report = root / 'test.apk', root / 'report.json'
             with zipfile.ZipFile(apk, 'w') as z:
-                z.writestr('lib/arm64-v8a/libapp.so', b'fixture-aot')
+                write_installer_libraries(z)
                 z.writestr('classes.dex', '\0'.join('com.follow.clash/' + s for s in contract.CHANNELS) + '\0')
             for brand in ['com.cloud.app.omofly', 'com.cloud.app.daishu']:
                 good = f"package: name='{brand}' versionCode='1000038' versionName='0.9.1'"
@@ -100,22 +370,89 @@ class ContractTest(unittest.TestCase):
         workflow = (contract.ROOT / '.github/workflows/release-package.yml').read_text(encoding="utf-8")
         self.assertIn('            build/android-release-contract/', workflow)
 
+    @isolate_installer_tools()
+    def test_every_split_requires_all_four_native_libraries(self):
+        package = 'com.example.test'
+        resources = resource_dump(package)
+        with tempfile.TemporaryDirectory() as directory:
+            for abi in ('armeabi-v7a', 'arm64-v8a', 'x86_64'):
+                apk = Path(directory) / f'client-android-{abi}.apk'
+                for missing in ('libapp.so', 'libflutter.so', 'libclash.so', 'librust_api.so'):
+                    with zipfile.ZipFile(apk, 'w') as archive:
+                        write_installer_libraries(archive, abi, missing=missing)
+                        archive.writestr('classes.dex', '\0'.join('com.follow.clash/' + s for s in contract.CHANNELS) + '\0')
+                    with self.subTest(abi=abi, missing=missing), self.assertRaisesRegex(ValueError, 'library'):
+                        contract.verify(apk, 38, package, 'aapt', badging=f"package: name='{package}' versionCode='1000038'",
+                                        resources_dump=resources)
+
+    @isolate_installer_tools()
+    def test_ci_requires_one_correctly_labelled_apk_per_arm_abi(self):
+        arm, arm64, x64 = 'armeabi-v7a', 'arm64-v8a', 'x86_64'
+        package = 'com.example.test'
+        badging = f"package: name='{package}' versionCode='1000038'"
+        resources = resource_dump(package)
+
+        def aapt(command, **kwargs):
+            return mock.Mock(stdout=(badging if command[2] == 'badging' else resources).encode())
+
+        # (filename ABI, AOT directories, additional library directory/machine)
+        good = (arm, [arm], None)
+        other = (arm64, [arm64], None)
+        for first, second, passed in [
+                (good, other, [True, True]),
+                ((arm, [arm64], None), (arm64, [arm], None), [False, False]),
+                ((arm, [arm64], None), other, [False, True]),
+                ((arm, [arm, arm64], None), other, [False, True]),
+                ((arm, [arm], (x64, x64)), other, [False, True]),
+                ((arm, [arm], (arm, arm64)), other, [False, True]),
+                (other, other, [False, False]),
+                ((x64, [x64], None), other, [False, True]),
+                (('unknown', [arm], None), other, [False, True])]:
+            with self.subTest(first=first, second=second), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'build').mkdir()
+                (root / 'dist').mkdir()
+                (root / 'build/release-context.json').write_text(
+                    json.dumps({'platform': 'android', 'build_number': 38}), encoding='utf-8')
+                (root / 'flavor_defines.json').write_text(
+                    json.dumps({'XB_NATIVE_ID': package}), encoding='utf-8')
+                for i, (label, abis, extra) in enumerate((first, second)):
+                    apk = root / 'dist' / f'client-{i}-android-{label}.apk'
+                    with zipfile.ZipFile(apk, 'w') as archive:
+                        for abi in abis:
+                            write_installer_libraries(archive, abi)
+                        if extra:
+                            archive.writestr(f'lib/{extra[0]}/libextra.so', installer_aot(extra[1]))
+                        archive.writestr('classes.dex', '\0'.join('com.follow.clash/' + s for s in contract.CHANNELS) + '\0')
+                with mock.patch.object(contract, 'ROOT', root), \
+                     mock.patch.object(contract, 'find_aapt', return_value='aapt'), \
+                     mock.patch.object(contract.subprocess, 'run', side_effect=aapt):
+                    if all(passed):
+                        contract.main()
+                    else:
+                        with self.assertRaises(ValueError):
+                            contract.main()
+                reports = sorted((root / 'build/android-release-contract').glob('*.json'))
+                self.assertEqual([json.loads(p.read_text(encoding='utf-8'))['passed'] for p in reports], passed)
+
+    @isolate_installer_tools()
     def test_ci_corrupt_apk_does_not_skip_other_package(self):
+        a, b = 'a-armeabi-v7a.apk', 'b-arm64-v8a.apk'
         for brand in ['com.cloud.app.omofly', 'com.cloud.app.daishu']:
-            for corrupt in [(), ('a.apk',), ('b.apk',), ('a.apk', 'b.apk')]:
+            for corrupt in [(), (a,), (b,), (a, b)]:
                 with self.subTest(brand=brand, corrupt=corrupt), tempfile.TemporaryDirectory() as directory:
                     root = Path(directory)
                     (root / 'build').mkdir()
                     (root / 'dist').mkdir()
                     (root / 'build/release-context.json').write_text(json.dumps({'platform': 'android', 'build_number': 38}), encoding="utf-8")
                     (root / 'flavor_defines.json').write_text(json.dumps({'XB_NATIVE_ID': brand}), encoding="utf-8")
-                    for name, abi in [('a.apk', 'armeabi-v7a'), ('b.apk', 'arm64-v8a')]:
+                    for name, abi in [(a, 'armeabi-v7a'), (b, 'arm64-v8a')]:
                         apk = root / 'dist' / name
                         if name in corrupt:
                             apk.write_bytes(b'corrupt ZIP')
                         else:
                             with zipfile.ZipFile(apk, 'w') as z:
-                                z.writestr('lib/' + abi + '/libapp.so', b'fixture')
+                                write_installer_libraries(z, abi)
                                 z.writestr('classes.dex', '\0'.join('com.follow.clash/' + s for s in contract.CHANNELS) + '\0')
                     def aapt(command, **kwargs):
                         text = (f"package: name='{brand}' versionCode='1000038'"
@@ -126,13 +463,15 @@ class ContractTest(unittest.TestCase):
                             with self.assertRaises(ApkArchiveError): contract.main()
                         else:
                             contract.main()
-                    for name in ['a.apk', 'b.apk']:
+                    for name in [a, b]:
                         report = json.loads((root / 'build/android-release-contract' / (name + '.json')).read_text(encoding="utf-8"))
                         self.assertEqual(report['passed'], name not in corrupt)
                         self.assertEqual(report['scope'], 'android-contract')
                         if name in corrupt: self.assertEqual(report['failureType'], 'ApkArchiveError')
 
+    @isolate_installer_tools()
     def test_compressed_payload_errors_continue_and_recover(self):
+        a, b = 'a-arm64-v8a.apk', 'b-armeabi-v7a.apk'
         for brand in ['com.cloud.app.omofly', 'com.cloud.app.daishu']:
             for mode, cause in [('deflate', 'error'), ('crc', 'BadZipFile'), ('unsupported', 'NotImplementedError'), ('encrypted', 'RuntimeError')]:
                 for target in ['classes.dex', 'lib/arm64-v8a/libapp.so']:
@@ -142,11 +481,11 @@ class ContractTest(unittest.TestCase):
                         (root / 'dist').mkdir()
                         (root / 'build/release-context.json').write_text(json.dumps({'platform': 'android', 'build_number': 38}), encoding="utf-8")
                         (root / 'flavor_defines.json').write_text(json.dumps({'XB_NATIVE_ID': brand}), encoding="utf-8")
-                        for name in ['a.apk', 'b.apk']:
+                        for name, abi in [(a, 'arm64-v8a'), (b, 'armeabi-v7a')]:
                             with zipfile.ZipFile(root / 'dist' / name, 'w', compression=zipfile.ZIP_DEFLATED) as z:
-                                z.writestr('lib/arm64-v8a/libapp.so', b'fixture-aot')
+                                write_installer_libraries(z, abi)
                                 z.writestr('classes.dex', '\0'.join('com.follow.clash/' + x for x in contract.CHANNELS) + '\0')
-                        first = root / 'dist/a.apk'
+                        first = root / 'dist' / a
                         original = first.read_bytes()
                         corrupt_zip_entry(first, target, mode)
                         # Verify the fault uses actual archive/decompression code.
@@ -159,11 +498,11 @@ class ContractTest(unittest.TestCase):
                         with mock.patch.object(contract, 'ROOT', root), mock.patch.object(contract, 'find_aapt', return_value='aapt'), mock.patch.object(contract.subprocess, 'run', side_effect=aapt):
                             with self.assertRaises(ApkArchiveError): contract.main()
                             reports = root / 'build/android-release-contract'
-                            self.assertFalse(json.loads((reports / 'a.apk.json').read_text(encoding="utf-8"))['passed'])
-                            self.assertTrue(json.loads((reports / 'b.apk.json').read_text(encoding="utf-8"))['passed'])
+                            self.assertFalse(json.loads((reports / (a + '.json')).read_text(encoding="utf-8"))['passed'])
+                            self.assertTrue(json.loads((reports / (b + '.json')).read_text(encoding="utf-8"))['passed'])
                             first.write_bytes(original)
                             contract.main()
-                            for name in ['a.apk.json', 'b.apk.json']:
+                            for name in [a + '.json', b + '.json']:
                                 report = json.loads((reports / name).read_text(encoding="utf-8"))
                                 self.assertTrue(report['passed'])
                                 self.assertNotIn('failureType', report)

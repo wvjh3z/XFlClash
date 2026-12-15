@@ -14,6 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart' show StateProvider;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import '../_node_profile_stub.dart';
 
 class _SignedIn extends AuthStateNotifier {
   @override
@@ -74,6 +75,7 @@ void main() {
             ProviderScope(
               overrides: [
                 authStateProvider.overrideWith(_SignedIn.new),
+                confirmedNodeProfile,
                 userProfileProvider.overrideWith(
                   (ref) async => const XbDomainSubscription(
                     email: 'fixture@example.test',

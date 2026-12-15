@@ -58,6 +58,9 @@ final _guestCatalogProvider = FutureProvider.autoDispose<List<PlanItem>>((
 ) async {
   // A brand endpoint switch invalidates the prior anonymous response.
   final cache = ref.watch(shopReadCacheProvider);
+  if (ref.watch(guestCatalogPendingProvider)) {
+    throw const XbNetwork(XbNetworkKind.connectionFailed, '商店服务地址不可用');
+  }
   const key = 'guest-shop';
   return readDisplaySnapshot(ref, cache, key, 'plans', planSnapshots, () async {
     if (ref.read(isOfflineProvider) || ref.read(interfaceUnavailableProvider)) {
@@ -131,7 +134,8 @@ class _ShopTabState extends ConsumerState<ShopTab> {
   }
 
   void _refreshExpired() {
-    if (!mounted || !widget.active || !ref.read(bootstrapReadyProvider) ||
+    if (!mounted || !widget.active || _confirmation != null ||
+        !ref.read(bootstrapReadyProvider) ||
         ref.read(isOfflineProvider) || ref.read(interfaceUnavailableProvider)) {
       return;
     }
@@ -140,7 +144,8 @@ class _ShopTabState extends ConsumerState<ShopTab> {
     final revision = ref.read(authStateProvider.notifier).sessionRevision;
     final user = auth == AuthState.authenticated;
     final provider = user ? _catalogProvider(revision) : _guestCatalogProvider;
-    if (ref.read(provider) is AsyncData<List<PlanItem>> &&
+    final catalog = ref.read(provider);
+    if (catalog is AsyncData<List<PlanItem>> && !catalog.isLoading &&
         !ref.read(shopReadCacheProvider).fresh(user ? ('shop', revision) : 'guest-shop')) {
       ref.invalidate(provider);
     }
@@ -242,12 +247,17 @@ class _ShopTabState extends ConsumerState<ShopTab> {
     final renew = activeId == plan.id;
     final catalog = _catalogProvider(revision);
 
-    bool current() {
+    bool ensureCheckoutReady() {
       if (!mounted ||
           !widget.active || ref.read(isOfflineProvider) || ref.read(interfaceUnavailableProvider) ||
+          !ref.read(bootstrapReadyProvider) || ModalRoute.isCurrentOf(context) == false ||
           ref.read(authStateProvider) != AuthState.authenticated ||
           ref.read(authStateProvider.notifier).sessionRevision != revision ||
           !identical(ref.read(xboardServiceProvider), service)) {
+        return false;
+      }
+      if (!ref.read(shopReadCacheProvider).fresh(('shop', revision))) {
+        _refreshExpired();
         return false;
       }
       final latestProfile = ref.read(userProfileProvider);
@@ -257,11 +267,10 @@ class _ShopTabState extends ConsumerState<ShopTab> {
           !latestProfile.hasError &&
           _activeId(latestProfile.asData?.value) == activeId &&
           !latestCatalog.isLoading && !latestCatalog.hasError &&
-          (latestCatalog.asData?.value.contains(plan) ?? false) &&
-          (ModalRoute.of(context)?.isCurrent ?? true);
+          (latestCatalog.asData?.value.contains(plan) ?? false);
     }
 
-    if (!current()) return;
+    if (!ensureCheckoutReady()) return;
     setState(() => _openingCheckout = true);
     try {
       if (activeId != null) {
@@ -280,7 +289,9 @@ class _ShopTabState extends ConsumerState<ShopTab> {
           rootNavigator: true,
         ).push(route);
         _confirmation = null;
-        if (accepted != true || !current()) return;
+        // A verified recovery may have been covered by this dialog. Recheck
+        // even on cancel, and never carry an expired quote into checkout.
+        if (!ensureCheckoutReady() || accepted != true) return;
       }
       if (!mounted) return;
       // Opening checkout is read-only; only the checkout's submit can write.
@@ -339,12 +350,12 @@ class _ShopTabState extends ConsumerState<ShopTab> {
       final profileFailed = profile != null && !profile.isLoading && profile.hasError;
       final waiting = catalog.isLoading || profile?.isLoading == true;
       final failedSource = pricesFailed && profileFailed ? '价格和套餐资料' : pricesFailed ? '价格' : '套餐资料';
+      bool canRefresh() => mounted && widget.active && _catalogOwner == source &&
+          _manualRefreshOwner != source &&
+          !ref.read(interfaceUnavailableProvider) && !ref.read(isOfflineProvider) &&
+          ref.read(authStateProvider.notifier).sessionRevision == revision;
       void refreshFailed() {
-        if (!widget.active || _catalogOwner != source || ref.read(isOfflineProvider) ||
-            ref.read(interfaceUnavailableProvider) || ref.read(authStateProvider.notifier).sessionRevision != revision ||
-            _manualRefreshOwner == source) {
-          return;
-        }
+        if (!canRefresh()) return;
         final prices = ref.read(provider);
         final account = authenticated ? ref.read(userProfileProvider) : null;
         final refreshPrices = prices.hasError && !prices.isLoading;
@@ -359,17 +370,20 @@ class _ShopTabState extends ConsumerState<ShopTab> {
         });
       }
       xbListenForReadRecovery(context, ref, () {
-        bool current() => widget.active && _catalogOwner == source &&
-            _manualRefreshOwner != source &&
-            !ref.read(interfaceUnavailableProvider) && !ref.read(isOfflineProvider) &&
-            ref.read(authStateProvider.notifier).sessionRevision == revision;
+        bool current() => _confirmation == null && canRefresh();
         if (!current()) return;
         final latest = ref.read(provider);
         recoverCommerceRead(context: context, current: current,
           pending: latest.isLoading ? ref.read(provider.future) : null,
           retryIfFailed: () async {
             final state = ref.read(provider);
-            if (!state.isLoading && xbIsRecoverableReadError(state.error)) ref.invalidate(provider);
+            if (state.isLoading) return;
+            if (xbIsRecoverableReadError(state.error)) {
+              ref.invalidate(provider);
+            } else if (!state.hasError) {
+              // A retained successful read can reach its TTL while offline.
+              _refreshExpired();
+            }
           });
         if (authenticated) {
           final account = ref.read(userProfileProvider);
@@ -398,9 +412,6 @@ class _ShopTabState extends ConsumerState<ShopTab> {
                 ? sub?.planId
                 : intent?.planId,
           );
-          if (offers.isEmpty && !waiting && !offline && !pricesFailed && !profileFailed) {
-            return const Center(child: Text('暂无可购买套餐'));
-          }
           final manualRefresh = _manualRefreshOwner == source;
           final showNotice = manualRefresh || pricesFailed || profileFailed || offline && !waiting;
           if (waiting && !showNotice && offers.isEmpty) return catalogPlaceholder();
@@ -414,7 +425,7 @@ class _ShopTabState extends ConsumerState<ShopTab> {
             ownedId: sub?.planId,
             canCheckout: !stale && (!authenticated || sub != null && profile?.isLoading == false && profile?.hasError == false && !_openingCheckout),
             onRefresh: () async {
-              if (offline || ref.read(provider).isLoading) return;
+              if (!canRefresh() || ref.read(provider).isLoading) return;
               ref.invalidate(provider);
               try { await ref.read(provider.future); } catch (_) { /* Render the provider error. */ }
             },
@@ -459,12 +470,24 @@ class _ShopTabState extends ConsumerState<ShopTab> {
             .clamp(0.0, _maxContentWidth - 2 * padding)
             .toDouble();
         final cardWidth = twoColumns ? (width - gap) / 2 : width;
+        final empty = offers.isEmpty && !loading && header == null;
         final scroll = SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
           key: ValueKey(('shop-catalog', revision)),
           controller: _scroll,
-          padding: const EdgeInsets.fromLTRB(padding, 12, padding, 24),
-          child: Center(
+          padding: empty ? EdgeInsets.zero : const EdgeInsets.fromLTRB(padding, 12, padding, 24),
+          child: empty ? ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('暂无可购买套餐'),
+                  TextButton(onPressed: onRefresh, child: const Text('刷新')),
+                ],
+              ),
+            ),
+          ) : Center(
             child: SizedBox(
               width: width,
               child: Column(

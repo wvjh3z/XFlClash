@@ -630,69 +630,133 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertFalse(output.exists())
 
     def test_draft_metadata_tracks_uploaded_build_and_published_releases_are_preserved(self):
-        self.pipeline_context("windows", "amd64")
+        self.pipeline_context("linux", "arm64")
         state = self.root / "draft-state.json"
         self.env.update(GITHUB_REPOSITORY="fixture/repo", TAG="pkg-brand_a-v0.0.1",
                         TITLE="brand_a v0.0.1 (build 101)", DRAFT_STATE=str(state))
         (self.root / "dist").mkdir()
-        (self.root / "dist/fixture-setup.exe").write_bytes(b"fixture")
+        (self.root / "dist/fixture.deb").write_bytes(b"fixture")
+        (self.root / "dist/fixture.AppImage").write_bytes(b"fixture")
+        (self.root / "tool/verify_linux_packages.py").write_text('''
+import json, os, pathlib
+class PackageError(Exception): pass
+def verify(*args, **kwargs):
+    path = pathlib.Path(os.environ['DRAFT_STATE'])
+    state = json.loads(path.read_text())
+    state['events'].append('verify')
+    state.update(state['changes'].get('verify', {}))
+    path.write_text(json.dumps(state))
+''')
         from tool import release_pipeline
         report = release_pipeline.normalize(json.loads((self.root / "build/release-context.json").read_text()),
                                             self.root / "dist", self.root / "build/release-artifacts.json")
-        package_path = "dist/" + report["artifacts"][0]["file"]
+        package_paths = ["dist/" + row["file"] for row in report["artifacts"]]
         gh = self.bin / "gh"
         gh.write_text("#!/usr/bin/env python3\n" + '''
 import json, os, pathlib, sys
+from urllib.parse import quote
 path = pathlib.Path(os.environ['DRAFT_STATE'])
 state = json.loads(path.read_text())
 args = sys.argv[1:]
-state['calls'].append(args)
-code, output = 0, ''
+repo = 'repos/fixture/repo/releases'
+endpoint = repo + '/123'
+tag = 'pkg-brand_a-v0.0.1'
+code, output = 0, None
+def snapshot():
+    return dict(databaseId=state['id'], isDraft=state['draft'], tagName=state['tag_name'])
+
 if args[:2] == ['release', 'view']:
+    assert args[2:5] == [tag, '--repo', 'fixture/repo']
+    assert set(args[args.index('--json')+1].split(',')) == set(snapshot())
+    event = 'view'
     if not state['exists']:
         code = 1
-    elif '--json' in args:
-        output = 'true' if state['draft'] else 'false'
-elif args[:2] == ['release', 'create']:
-    state.update(exists=True, draft='--draft' in args,
-                 title=args[args.index('--title') + 1], notes=args[args.index('--notes') + 1])
-elif args[:2] == ['release', 'upload']:
-    code = 1 if state['uploadFailure'] else 0
-    if not code:
-        state['uploaded'] = [a for a in args if a.startswith('dist/')]
-elif args[:2] == ['release', 'edit']:
-    state.update(title=args[args.index('--title') + 1], notes=args[args.index('--notes') + 1])
+    else:
+        output = snapshot()
+elif args[0] == 'api':
+    method = args[args.index('--method')+1] if '--method' in args else 'GET'
+    fields = dict(args[i+1].split('=', 1) for i, a in enumerate(args) if a in ('-f','-F'))
+    if method == 'POST' and args[1] == repo:
+        event = 'create'
+        assert not state['exists'] and fields['tag_name'] == tag
+        assert args[args.index('-F')+1] == 'draft=true'
+        state.update(exists=True, draft=True)
+        if state['lostRace']:
+            code = 1
+        else:
+            output = snapshot()
+    elif method == 'GET' and args[1] == endpoint:
+        event = 'check'
+        if not state['exists'] or state['id'] != 123:
+            code = 1
+        else:
+            output = {k:state[k] for k in ('id', 'draft', 'tag_name', 'assets')}
+    elif method == 'DELETE' and args[1] == repo + '/assets/41':
+        event = 'delete'
+        state['assets'] = [a for a in state['assets'] if a['id'] != 41]
+    elif method == 'POST':
+        package = pathlib.Path(args[args.index('--input')+1])
+        assert args[1] == 'https://uploads.github.com/' + endpoint + '/assets?name=' + quote(package.name)
+        assert 'Content-Type: application/octet-stream' in args and package.read_bytes() == b'fixture'
+        assert package.name not in [a['name'] for a in state['assets']]
+        event = 'upload' + str(len(state['uploaded']) + 1)
+        if state['uploadFailure']:
+            code = 7
+        else:
+            state['uploaded'].append(package.as_posix())
+    elif method == 'PATCH' and args[1] == endpoint:
+        event = 'edit'
+        assert set(fields) == {'name','body'}
+        state.update(title=fields['name'], notes=fields['body'])
+    else:
+        raise AssertionError(args)
 else:
-    code = 2
+    raise AssertionError(args)
+state['events'].append(event)
+state.update(state['changes'].get(event, {}))
 path.write_text(json.dumps(state))
-print(output)
+if output is not None:
+    print(json.dumps(output))
 sys.exit(code)
 ''')
         gh.chmod(0o755)
-        for exists, draft, upload_failure in ((False, False, False), (True, True, False),
-                                             (True, False, False), (True, True, True)):
-            with self.subTest(exists=exists, draft=draft, upload_failure=upload_failure):
-                state.write_text(json.dumps({"exists": exists, "draft": draft, "title": "build 9",
-                    "notes": "build=9", "uploadFailure": upload_failure, "uploaded": [], "calls": []}))
-                result = self.execute("Publish to draft Release", "windows")
+        unrelated = {"id": 40, "name": "other-platform.exe"}
+        old = {"id": 41, "name": Path(package_paths[0]).name}
+        published = {"draft": False}
+        for case, overrides, writes in (
+                ("create", {"exists": False, "assets": []}, ["upload1", "upload2", "edit"]),
+                ("parallel create", {"exists": False, "assets": [], "lostRace": True}, ["upload1", "upload2", "edit"]),
+                ("rerun", {}, ["delete", "upload1", "upload2", "edit"]),
+                ("public", published, []),
+                ("published during verification", {"changes": {"verify": published}}, []),
+                ("recreated under same tag", {"changes": {"verify": {"id": 456}}}, []),
+                ("retagged", {"changes": {"verify": {"tag_name": "other"}}}, []),
+                ("unknown draft state", {"changes": {"verify": {"draft": "true"}}}, []),
+                ("published after delete", {"changes": {"delete": published}}, ["delete"]),
+                ("published between uploads", {"changes": {"upload1": published}}, ["delete", "upload1"]),
+                ("replaced before edit", {"changes": {"upload2": {"id": 456}}}, ["delete", "upload1", "upload2"]),
+                ("published before edit", {"changes": {"upload2": published}}, ["delete", "upload1", "upload2"]),
+                ("upload failed", {"uploadFailure": True}, ["delete", "upload1"])):
+            with self.subTest(case=case):
+                state.write_text(json.dumps({"exists": True, "draft": True, "id": 123, "tag_name": self.env["TAG"],
+                    "assets": [unrelated, old], "title": "build 9", "notes": "build=9", "lostRace": False,
+                    "changes": {}, "uploadFailure": False, "uploaded": [], "events": [], **overrides}))
+                result = self.execute("Publish to draft Release", "linux", "arm64")
                 actual = json.loads(state.read_text())
-                commands = [call[:2] for call in actual["calls"]]
-                if exists and not draft:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertNotIn(["release", "upload"], commands)
-                    self.assertNotIn(["release", "edit"], commands)
-                    self.assertEqual(actual["title"], "build 9")
-                elif upload_failure:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertNotIn(["release", "edit"], commands)
-                    self.assertEqual(actual["title"], "build 9")
-                else:
+                events = actual["events"]
+                self.assertEqual([e for e in events if e in ("delete", "upload1", "upload2", "edit")], writes)
+                self.assertEqual(events.count("create"), int(not overrides.get("exists", True)))
+                if "verify" in overrides.get("changes", {}):
+                    self.assertEqual(events[-2:], ["verify", "check"])
+                if "edit" in writes:
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(actual["title"], self.env["TITLE"])
                     self.assertIn("build=101", actual["notes"])
-                    self.assertEqual(actual["uploaded"], [package_path])
-                    self.assertLess(commands.index(["release", "upload"]), commands.index(["release", "edit"]))
-                    self.assertEqual(commands.count(["release", "create"]), 0 if exists else 1)
+                    self.assertEqual(actual["uploaded"], package_paths)
+                    self.assertEqual(actual["assets"], [] if "assets" in overrides else [unrelated])
+                else:
+                    self.assertEqual(result.returncode, 7 if actual["uploadFailure"] else 1, result.stderr)
+                    self.assertEqual((actual["title"], actual["notes"]), ("build 9", "build=9"))
 
 
 if __name__ == "__main__":

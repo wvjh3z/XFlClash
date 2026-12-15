@@ -20,8 +20,30 @@ import 'package:rust_api/window.dart';
 import '../../test/helpers/fake_desktop_window.dart';
 import 'fixtures/linux_resource_probe.dart';
 
-const _rounds = int.fromEnvironment('XB_LEAK_ROUNDS', defaultValue: 5);
-const _batch = int.fromEnvironment('XB_LEAK_BATCH', defaultValue: 8);
+final _contract =
+    jsonDecode(File('tool/resource_probe.json').readAsStringSync())
+        as Map<String, dynamic>;
+
+int _parameter(String name, String raw) {
+  final limits = (_contract[name] as Map).cast<String, int>();
+  final value = raw.isEmpty ? limits['default']! : int.parse(raw);
+  if (value < limits['min']! || value > limits['max']!) {
+    throw RangeError.range(value, limits['min'], limits['max'], name);
+  }
+  return value;
+}
+
+String _finding(String name, [String key = '']) =>
+    (_contract['findings'][name] as String).replaceAll('{key}', key);
+
+final _rounds = _parameter(
+  'rounds',
+  const String.fromEnvironment('XB_LEAK_ROUNDS'),
+);
+final _batch = _parameter(
+  'batch',
+  const String.fromEnvironment('XB_LEAK_BATCH'),
+);
 const _report = String.fromEnvironment('XB_LEAK_REPORT');
 const _negative = bool.fromEnvironment('XB_LEAK_NEGATIVE');
 const _diagnose = bool.fromEnvironment('XB_RSS_DIAGNOSTICS');
@@ -63,7 +85,9 @@ Future<void> _launch(
     onExit: () async {},
   );
   checks.watch('launch', session);
-  if (_negative && index == 0) held.add(session);
+  // Only the very first session leaks: later batches cannot mask a detector
+  // that loses its weak references when warmup finishes.
+  if (_negative && held.isEmpty) held.add(session);
   session.showPlaceholder('Fixture');
   await tester.pump();
   await tester.pump();
@@ -143,7 +167,9 @@ Future<void> _network(LifetimeChecks checks, bool cancel) async {
   server.sessionTimeout = 30;
   checks.watch('httpServer', server);
   final probe = XbExitIpProbe(
-    timeout: const Duration(seconds: 2),
+    // Keep the transport deadline beyond both the loopback accept budget
+    // and the cancellation assertion. A deadline must not pass as a cancel.
+    timeout: cancel ? const Duration(seconds: 10) : const Duration(seconds: 2),
     sources: [XbExitIpSource('http://127.0.0.1:${server.port}/', 'ip', 'cc')],
   );
   checks.watch('ipProbe', probe);
@@ -153,7 +179,11 @@ Future<void> _network(LifetimeChecks checks, bool cancel) async {
     final incoming = await request;
     if (cancel) {
       probe.cancel();
-      if (await result != null) throw StateError('Probe ignored cancellation');
+      final answer = await result.timeout(
+        const Duration(milliseconds: 500),
+        onTimeout: () => throw StateError('Probe did not settle on cancellation'),
+      );
+      if (answer != null) throw StateError('Probe ignored cancellation');
     } else {
       incoming.response.write('{"ip":"192.0.2.1","cc":"US"}');
       await incoming.response.close();
@@ -186,7 +216,7 @@ List<String> _growth(List<Map<String, int>> samples) {
         (sample) =>
             sample[limit.key]! > samples.first[limit.key]! + limit.value,
       ))
-        'sustained ${limit.key} growth',
+        _finding('growth', limit.key),
     if (tail.every(
       (s) => s['rssBytes']! > samples.first['rssBytes']! + 64 * _mib,
     ))
@@ -198,25 +228,31 @@ void main() {
   testWidgets(
     'released launch, storage and HTTP resources return to baseline',
     (tester) async {
-      if (!const {
-            'mixed',
-            'idle',
-            'launch',
-            'widget',
-            'storage',
-            'network',
-          }.contains(_scenario) ||
+      if (!(_contract['scenarios'] as List).contains(_scenario) ||
           (_negative && !_mixed)) {
         throw ArgumentError('Invalid resource scenario or negative control');
-      }
-      if (_rounds < 3 || _rounds > 100 || _batch < 4 || _batch > 100) {
-        throw ArgumentError('XB_LEAK_ROUNDS=3..100, XB_LEAK_BATCH=4..100');
       }
       final desktop = FakeDesktopWindow(
         (c) => c.method == 'isVisible' ? true : null,
       )..install();
       const channel = MethodChannel('xboard/desktop');
+      const signals = MethodChannel('xboard/desktop/startup');
       final messenger = tester.binding.defaultBinaryMessenger;
+      // Keep native replies outstanding across GC. They must not retain a
+      // retired session. Release them between batches to bound fixture memory.
+      final replies = <Completer<bool>>[];
+      void releaseReplies() {
+        for (final reply in replies) {
+          reply.complete(false);
+        }
+        replies.clear();
+      }
+
+      messenger.setMockMethodCallHandler(signals, (call) {
+        final reply = Completer<bool>();
+        replies.add(reply);
+        return reply.future;
+      });
       var pluginRequests = 0;
       messenger.setMockMethodCallHandler(channel, (_) async {
         pluginRequests++;
@@ -232,8 +268,9 @@ void main() {
       try {
         // Batch -1 primes Flutter, Drift, the VM service and the HTTP stack.
         // Batch 0 establishes the post-GC baseline under the same workload.
+        final warmup = LifetimeChecks();
         for (var batch = -1; batch <= _rounds; batch++) {
-          final checks = LifetimeChecks();
+          final checks = batch < 0 ? warmup : LifetimeChecks();
           for (var i = 0; i < _batch; i++) {
             if (_launchEnabled) await _launch(tester, desktop, checks, i, held);
             if (_scenario == 'widget') await _widget(tester, checks, i);
@@ -280,6 +317,9 @@ void main() {
           );
           if (sample == null) throw StateError('Resource sample unavailable');
           final retained = checks.survivors(_batch);
+          if (_launchEnabled) expect(replies, isNotEmpty);
+          releaseReplies();
+          await tester.pump();
           expect(
             retained.keys,
             unorderedEquals([
@@ -290,15 +330,21 @@ void main() {
             ]),
           );
           if (batch < 0) continue;
+          // Warmup is excluded from growth metrics, not lifetime checks.
+          // Revisit its weak references after later GCs, without keeping the
+          // objects themselves or a growing list of past batches alive.
+          for (final entry in warmup.survivors(_batch).entries) {
+            retained[entry.key] = retained[entry.key]! + entry.value;
+          }
           samples.add({
             ...sample,
             for (final e in retained.entries) 'live_${e.key}': e.value,
           });
           for (final entry in retained.entries) {
-            if (entry.value > 0) problems.add('retained ${entry.key}');
+            if (entry.value > 0) problems.add(_finding('retained', entry.key));
           }
           if (sample['openFixtureFiles'] != 0) {
-            problems.add('fixture descriptor still open');
+            problems.add(_finding('descriptor'));
           }
           // Only counts are emitted. Never print VM service URLs or FD targets.
           // ignore: avoid_print
@@ -309,7 +355,7 @@ void main() {
             .where((p) => !p.startsWith('warning:'))
             .toList();
         final report = {
-          'schema': 1,
+          'schema': _contract['schema'],
           'scenario': _scenario,
           if (_diagnose) 'trimAtEnd': LinuxResourceProbe.trimAtEnd(),
           'warmupCycles': _scenario == 'idle' ? 0 : _batch,
@@ -328,6 +374,8 @@ void main() {
         }
         expect(errors, isEmpty, reason: 'Leak check failed');
       } finally {
+        releaseReplies();
+        messenger.setMockMethodCallHandler(signals, null);
         held.clear();
         if (leakedSocket != null) {
           await tester.runAsync(() => leakedSocket!.close());

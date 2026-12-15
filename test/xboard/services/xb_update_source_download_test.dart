@@ -38,6 +38,9 @@ void main() {
   for (final (type, body) in [
     ('application/octet-stream', '  <!DOCTYPE HTML><html>challenge'),
     ('application/octet-stream', '<HTML>error'),
+    ('application/octet-stream', '\ufeff \r\n<!DOCTYPE HTML><html>challenge'),
+    ('application/octet-stream', '<!-- gateway -->\n<html>failed'),
+    ('application/octet-stream', '<head><title>error</title></head>'),
     ('application/problem+json; charset=UTF-8', '{"error":true}'),
     ('text/html', 'not an installer'),
     ('application/octet-stream', ''),
@@ -56,8 +59,8 @@ void main() {
 
   test('HTML split across an initial response and valid resume is rejected', () async {
     final adapter = _Adapter((_, n) => n == 1
-        ? _body('<ht'.codeUnits, 200, 6)
-        : _body('ml>'.codeUnits, 206, 3, range: 'bytes 3-5/6'));
+        ? _body([0xef, 0xbb, 0xbf, ...'<ht'.codeUnits], 200, 9)
+        : _body('ml>'.codeUnits, 206, 3, range: 'bytes 6-8/9'));
     final dio = Dio()..httpClientAdapter = adapter;
     addTearDown(dio.close);
     await expectLater(xbDownloadUpdateSource(dio, _url, file,

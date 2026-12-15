@@ -56,7 +56,20 @@ final class XbRateLimit extends XbDomainError {
   /// 多少分钟后可重试（null = 后端未提供）。
   final int? retryAfterMinutes;
 
-  const XbRateLimit(this.kind, this.retryAfterMinutes, String m) : super(m);
+  /// Set only after the client has verified cancellation of the old order.
+  final bool oldOrderCancelled;
+
+  const XbRateLimit(this.kind, this.retryAfterMinutes, String m)
+      : oldOrderCancelled = false,
+        super(m);
+
+  XbRateLimit.afterOrderCancellation(XbRateLimit cause)
+      : kind = cause.kind,
+        retryAfterMinutes = cause.retryAfterMinutes,
+        oldOrderCancelled = true,
+        super('$cancelledOrderNotice${cause.message}');
+
+  static const cancelledOrderNotice = '旧单已取消，新单未创建。';
 }
 
 /// 4xx 业务错误。映射 SDK `BusinessError`（**不持 httpStatusCode**，C37）。

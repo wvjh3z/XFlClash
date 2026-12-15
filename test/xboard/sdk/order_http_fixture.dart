@@ -2,6 +2,8 @@ import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart';
 import 'package:flutter_xboard_sdk/src/core/http/http_service.dart';
 import 'package:mocktail/mocktail.dart';
 
+const orderReadEnvelope = {'_preserve_envelope': true};
+
 class OrderFixtureHttp extends Mock implements HttpService {
   @override
   bool get endpointRecoveryEnabled => false;

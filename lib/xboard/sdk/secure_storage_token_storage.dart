@@ -14,9 +14,24 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' show TokenStorage;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+import 'package:shared_preferences_platform_interface/types.dart';
 
 /// 升级前的凭据键。macOS旧键跨品牌无归属，不自动恢复。
 const String kXbAccessTokenKey = 'xb_access_token_v1';
+
+// Android's legacy SharedPreferences.clear() only removes the flutter. prefix.
+// The package-local marker must survive that clear even if secure storage is down.
+String _androidResetKey(String namespace) =>
+    'xboard.skip_legacy_import_v1.${Uri.encodeComponent(namespace)}';
+
+Future<bool> _androidResetConfirmed(String key) async {
+  final values = await SharedPreferencesStorePlatform.instance
+      .getAllWithParameters(
+        GetAllParameters(filter: PreferencesFilter(prefix: key)),
+      );
+  return values[key] == true;
+}
 
 /// 生产存储工厂，所有调用通过同一个恢复与提交保护实例。
 abstract final class SecureStorageTokenStorage {
@@ -33,6 +48,31 @@ abstract final class SecureStorageTokenStorage {
     ),
     mOptions: MacOsOptions(usesDataProtectionKeychain: false),
   );
+
+  /// Only after confirmed startup recovery. Block v1 before removing the v2
+  /// authority, then verify the reset before clearAppData deletes other data.
+  static Future<void> resetForAndroidStartupRecovery({
+    required String namespace,
+  }) async {
+    final key = _androidResetKey(namespace);
+    final store = SharedPreferencesStorePlatform.instance;
+    if (!await store.setValue('Bool', key, true) ||
+        !await _androidResetConfirmed(key)) {
+      throw StateError('Legacy import block not confirmed');
+    }
+    // Keep the marker even on failure: a lost reply may mean v2 is already
+    // gone. A surviving v2 still takes precedence over this marker at startup.
+    final prefs = await SharedPreferences.getInstance();
+    try {
+      if (!await prefs.clear()) throw StateError('Preference reset rejected');
+    } finally {
+      // clear() evicts the Dart cache even if the platform rejects the clear.
+      await prefs.reload();
+    }
+    if (prefs.getKeys().isNotEmpty || !await _androidResetConfirmed(key)) {
+      throw StateError('Preference reset not confirmed');
+    }
+  }
 
   static Future<TokenStorage> create({
     FlutterSecureStorage? storage,
@@ -80,11 +120,13 @@ class _RecoveringTokenStorage implements TokenStorage {
     this._timeout,
     this._allowUnscopedLegacy,
   ) : _prefix = '${kXbAccessTokenKey}_${Uri.encodeComponent(namespace)}',
+      _resetKey = _androidResetKey(namespace),
       _cipher = AesEncryptedSharedPrefsTokenStorage(aesKey: key);
 
   final FlutterSecureStorage _secure;
   final AesEncryptedSharedPrefsTokenStorage _cipher;
   final String _prefix;
+  final String _resetKey;
   final void Function()? _onDegraded;
   final Duration _timeout;
   final bool _allowUnscopedLegacy;
@@ -121,9 +163,12 @@ class _RecoveringTokenStorage implements TokenStorage {
   Future<Map<String, dynamic>?> _record() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload(); // setString失败时可能已经改了插件的Dart缓存。
-    final raw = prefs.getString(_recordKey);
+    final raw = prefs.get(_recordKey);
     if (raw == null) return null;
     try {
+      if (raw is! String) {
+        throw const FormatException('Invalid token storage record type');
+      }
       final value = jsonDecode(raw) as Map<String, dynamic>;
       if (value['version'] != 2 ||
           !['secure', 'fallback'].contains(value['backend']) ||
@@ -155,7 +200,7 @@ class _RecoveringTokenStorage implements TokenStorage {
       throw StateError('Token storage commit rejected');
     }
     await prefs.reload();
-    if (prefs.getString(_recordKey) != raw) {
+    if (prefs.get(_recordKey) != raw) {
       throw StateError('Token storage commit verification failed');
     }
     if (key == null) {
@@ -234,9 +279,11 @@ class _RecoveringTokenStorage implements TokenStorage {
       if (record['backend'] == 'fallback') _degraded();
       return; // 持久化的后端选择优先；不因系统恢复重新读旧安全存储。
     }
-    if (!_allowUnscopedLegacy) {
-      // A shared historical key has no brand ownership. Start a new backend;
-      // positively attributed encrypted records were migrated before SDK init.
+    if (!_allowUnscopedLegacy ||
+        (defaultTargetPlatform == TargetPlatform.android &&
+            await _androidResetConfirmed(_resetKey))) {
+      // Isolated desktops and explicitly reset Android installs start fresh.
+      // Neither the legacy ciphertext nor the native v1 key is authoritative.
       try {
         await _probe();
         await _commit('secure');
@@ -248,16 +295,18 @@ class _RecoveringTokenStorage implements TokenStorage {
     }
     // 兼容此前Linux等平台的加密回退，成功迁移前不删除旧密文。
     final preferences = await SharedPreferences.getInstance();
-    final legacyCiphertext = preferences.getString(
+    final legacyCiphertext = preferences.get(
       AesEncryptedSharedPrefsTokenStorage._prefsKey,
     );
     if (legacyCiphertext != null) {
+      // 非字符串也是已存在的损坏记录，不能当作缺失而恢复更早的原生账号。
       String? previousFallback;
-      try {
-        previousFallback = await _cipher.decrypt(legacyCiphertext);
-      } catch (_) {
-        // 密文可能损坏或属于共用旧偏好域的另一品牌。不删除不属于本key的数据，
-        // 也不继续读取更老的安全存储账号；本品牌建立空记录后重新登录。
+      if (legacyCiphertext is String) {
+        try {
+          previousFallback = await _cipher.decrypt(legacyCiphertext);
+        } catch (_) {
+          // 密文可能损坏或属于另一品牌，保留原值并为本品牌建立空记录。
+        }
       }
       await _commit('fallback', token: previousFallback);
       _degraded();
@@ -360,10 +409,10 @@ class _RecoveringTokenStorage implements TokenStorage {
   Future<void> _cleanupLegacyFallback() async {
     try {
       final preferences = await SharedPreferences.getInstance();
-      final raw = preferences.getString(
+      final raw = preferences.get(
         AesEncryptedSharedPrefsTokenStorage._prefsKey,
       );
-      if (raw == null) return;
+      if (raw is! String) return;
       await _cipher.decrypt(raw); // 仅清理当前品牌能够验证的旧密文。
       await _cipher.deleteToken();
     } catch (_) {}
@@ -388,8 +437,8 @@ class AesEncryptedSharedPrefsTokenStorage implements TokenStorage {
   @override
   Future<String?> readToken() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_prefsKey);
-    if (raw == null) return null;
+    final raw = prefs.get(_prefsKey);
+    if (raw is! String) return null;
     try {
       return await decrypt(raw);
     } catch (_) {
@@ -429,7 +478,7 @@ class AesEncryptedSharedPrefsTokenStorage implements TokenStorage {
       throw StateError('Token storage write rejected');
     }
     await prefs.reload();
-    if (prefs.getString(_prefsKey) != raw) {
+    if (prefs.get(_prefsKey) != raw) {
       throw StateError('Token storage write verification failed');
     }
   }

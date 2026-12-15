@@ -1,7 +1,26 @@
 import 'dart:async' show TimeoutException, unawaited;
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+
+final _htmlStart = RegExp(r'<(?:!doctype\s+html|html|head|body)\b', caseSensitive: false);
+
+/// Inspect only the bounded probe sample or the assembled file prefix.
+/// UTF-8 decoding consumes a leading BOM; arbitrary package bytes are valid input.
+bool xbIsHtmlUpdateResponse(List<int> bytes) {
+  final prefix = utf8.decode(bytes, allowMalformed: true).trimLeft();
+  var start = 0;
+  while (prefix.startsWith('<!--', start)) {
+    final end = prefix.indexOf('-->', start + 4);
+    if (end < 0) return true; // Gateway comment continues beyond the sample.
+    start = end + 3;
+    while (start < prefix.length && prefix.codeUnitAt(start) <= 0x20) {
+      start++;
+    }
+  }
+  return _htmlStart.matchAsPrefix(prefix, start) != null;
+}
 
 /// A wrapped programming error is not evidence that a mirror failed.
 bool isUpdateTransportFailure(DioException error) =>
@@ -128,9 +147,7 @@ Future<void> xbDownloadUpdateSource(
       // Inspect the beginning of the assembled file, not just the range tail.
       final input = await file.open();
       try {
-        final prefix = String.fromCharCodes(await input.read(512))
-            .replaceFirst('\u00ef\u00bb\u00bf', '').trimLeft().toLowerCase();
-        if (prefix.startsWith('<!doctype html') || prefix.startsWith('<html')) {
+        if (xbIsHtmlUpdateResponse(await input.read(512))) {
           throw invalid('HTML returned instead of update package');
         }
       } finally {

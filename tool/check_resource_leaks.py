@@ -11,11 +11,13 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+CONTRACT = json.loads((ROOT / 'tool/resource_probe.json').read_text(encoding='utf-8'))
+FINDINGS = CONTRACT['findings']
 CONTROLS = {
-    'retained launch',
-    'fixture descriptor still open',
-    'sustained heapBytes growth',
-    'sustained sockets growth',
+    FINDINGS['retained'].format(key='launch'),
+    FINDINGS['descriptor'],
+    FINDINGS['growth'].format(key='heapBytes'),
+    FINDINGS['growth'].format(key='sockets'),
 }
 
 
@@ -42,13 +44,14 @@ def check(folder, rounds, batch, negative=False, scenario='mixed', diagnose=Fals
         raise SystemExit('Resource probe did not produce a report; check the test environment.')
     data = json.loads(report.read_text(encoding='utf-8'))
     samples = data['samples']
-    if (data['schema'] != 1 or data['negativeControl'] != negative
+    if (data['schema'] != CONTRACT['schema'] or data['negativeControl'] != negative
             or data['scenario'] != scenario or ('trimAtEnd' in data) != diagnose
             or len(samples) != rounds + 1 or data['batch'] != batch):
         raise SystemExit('Incomplete or unexpected resource report')
     if negative:
         missing = CONTROLS.difference(data['findings'])
-        if result.returncode != 1 or data['passed'] or missing:
+        if (result.returncode != 1 or data['passed'] or missing
+                or any(sample.get('live_launch') != 1 for sample in samples)):
             raise SystemExit(f'Detector self-check failed; undetected: {sorted(missing)}')
         print('Self-check passed: retained object, open file, Dart heap and socket detected.')
         return
@@ -76,18 +79,22 @@ def check(folder, rounds, batch, negative=False, scenario='mixed', diagnose=Fals
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--rounds', type=int, default=5, help='post-baseline batches (3-100)')
-    parser.add_argument('--batch', type=int, default=8, help='cycles per batch (4-100)')
+    for key, label in [('rounds', 'post-baseline batches'), ('batch', 'cycles per batch')]:
+        limits = CONTRACT[key]
+        parser.add_argument('--' + key, type=int, default=limits['default'],
+                            metavar=f"{limits['min']}..{limits['max']}", help=label)
     parser.add_argument('--verify-detector', action='store_true', help='run deliberate leaks first')
-    parser.add_argument('--scenario', choices=('mixed', 'idle', 'launch', 'widget', 'storage', 'network'),
+    parser.add_argument('--scenario', choices=CONTRACT['scenarios'],
                         default='mixed', help='run just one workload for attribution; idle only samples')
     parser.add_argument('--diagnose-rss', action='store_true',
                         help='record Linux/VM breakdown and try malloc_trim once after measurement')
     args = parser.parse_args()
     if not sys.platform.startswith('linux') or not Path('/proc/self/fd').is_dir():
         parser.error('Linux with procfs is required')
-    if not 3 <= args.rounds <= 100 or not 4 <= args.batch <= 100:
-        parser.error('--rounds must be 3-100 and --batch must be 4-100')
+    for key in ('rounds', 'batch'):
+        limits = CONTRACT[key]
+        if not limits['min'] <= getattr(args, key) <= limits['max']:
+            parser.error(f"--{key} must be {limits['min']}..{limits['max']}")
     if not (ROOT / '.dart_tool/package_config.json').is_file():
         parser.error('Prepare dependencies and generated sources in the isolated checkout first')
     parent = ROOT / '.local-build/resource-reports'
@@ -96,7 +103,7 @@ def main():
     folder = Path(tempfile.mkdtemp(dir=parent, prefix=stamp))
     print('Reports:', folder, flush=True)
     if args.verify_detector:
-        check(folder, 3, 4, negative=True)
+        check(folder, CONTRACT['rounds']['min'], CONTRACT['batch']['min'], negative=True)
     check(folder, args.rounds, args.batch, scenario=args.scenario, diagnose=args.diagnose_rss)
 
 

@@ -1,7 +1,9 @@
 import 'dart:io';
 import 'dart:convert';
-import 'profile_recovery_owner.dart';
 import 'dart:typed_data';
+
+import '../storage/file_lookup.dart';
+import 'profile_recovery_owner.dart';
 
 /// A same-directory staged write. Never delete the destination to make room.
 /// Caller serializes writes and checks session ownership before publication.
@@ -123,12 +125,12 @@ class XbProfileFileWrite {
       if (!name.startsWith('.xb-profile-') || entity.path == excludeDirectory) {
         continue;
       }
-      if (await _typeWithErrors(entity.path) !=
+      if (await fileTypeWithErrors(entity.path) !=
           FileSystemEntityType.directory) {
         continue;
       }
       final marker = File('${entity.path}/owner.json');
-      if (await _typeWithErrors(marker.path) != FileSystemEntityType.file) {
+      if (await fileTypeWithErrors(marker.path) != FileSystemEntityType.file) {
         continue;
       }
       final Object? decoded;
@@ -183,7 +185,7 @@ class XbProfileFileWrite {
     const payloads = ['candidate.yaml', 'previous.yaml'];
     const markers = ['owner.pending', 'owner.json'];
     ensureCurrent?.call();
-    final type = await _typeWithErrors(directory.path);
+    final type = await fileTypeWithErrors(directory.path);
     if (type == FileSystemEntityType.notFound) return;
     if (type != FileSystemEntityType.directory) {
       throw FileSystemException(
@@ -206,7 +208,7 @@ class XbProfileFileWrite {
     }) async {
       for (final entry in entries) {
         ensureCurrent?.call();
-        final entryType = await _typeWithErrors(entry.path);
+        final entryType = await fileTypeWithErrors(entry.path);
         if (entryType == FileSystemEntityType.notFound) continue;
         final name = entry.uri.pathSegments
             .where((part) => part.isNotEmpty)
@@ -228,7 +230,7 @@ class XbProfileFileWrite {
     Future<void> removeFile(String name) async {
       ensureCurrent?.call();
       final file = File('${directory.path}/$name');
-      final fileType = await _typeWithErrors(file.path);
+      final fileType = await fileTypeWithErrors(file.path);
       if (fileType == FileSystemEntityType.notFound) return;
       if (fileType != FileSystemEntityType.file) {
         throw FileSystemException(
@@ -253,40 +255,18 @@ class XbProfileFileWrite {
     await delete(directory); // non-recursive: any new entry causes a failure
   }
 
-  /// type()/stat()/exists() can hide lookup errors. When type is unknown,
-  /// enumerate the parent without following links; this preserves I/O failures
-  /// and distinguishes an absent entry from an inaccessible one.
-  static Future<FileSystemEntityType> _typeWithErrors(String path) async {
-    final type = await FileSystemEntity.type(path, followLinks: false);
-    if (type != FileSystemEntityType.notFound) return type;
-    String basename(Uri uri) =>
-        uri.pathSegments.where((part) => part.isNotEmpty).last;
-    final target = File(path);
-    if (target.uri.pathSegments.every((part) => part.isEmpty)) {
-      throw FileSystemException('Cannot determine filesystem root type', path);
-    }
-    final wanted = basename(target.uri);
+  /// Profile readiness must distinguish absence from an unreadable directory.
+  static Future<bool> hasPayload(String path) async {
+    if (await fileTypeWithErrors(path) != FileSystemEntityType.file) return false;
     try {
-      await for (final entry in target.parent.list(followLinks: false)) {
-        final name = basename(entry.uri);
-        if (Platform.isWindows
-            ? name.toLowerCase() != wanted.toLowerCase()
-            : name != wanted) {
-          continue;
-        }
-        if (entry is Link) return FileSystemEntityType.link;
-        if (entry is Directory) return FileSystemEntityType.directory;
-        if (entry is File) return FileSystemEntityType.file;
-        throw FileSystemException('Cannot determine profile entry type', path);
+      final file = await File(path).open();
+      try {
+        return await file.readByte() != -1;
+      } finally {
+        await file.close();
       }
-      return FileSystemEntityType.notFound;
     } on FileSystemException catch (error) {
-      if (_isMissing(error) &&
-          target.parent.absolute.path != target.absolute.path &&
-          await _typeWithErrors(target.parent.path) ==
-              FileSystemEntityType.notFound) {
-        return FileSystemEntityType.notFound;
-      }
+      if (await _confirmedMissing(path, error)) return false;
       rethrow;
     }
   }
@@ -300,13 +280,8 @@ class XbProfileFileWrite {
     String path,
     FileSystemException error,
   ) async =>
-      _isMissing(error) &&
-      await _typeWithErrors(path) == FileSystemEntityType.notFound;
-
-  static bool _isMissing(FileSystemException error) {
-    final code = error.osError?.errorCode;
-    return code == 2 || (Platform.isWindows && code == 3);
-  }
+      isMissingFileError(error) &&
+      await fileTypeWithErrors(path) == FileSystemEntityType.notFound;
 
   static Future<void> _deleteIfPresent(FileSystemEntity entity) async {
     try {
@@ -318,7 +293,7 @@ class XbProfileFileWrite {
 
   Future<Uint8List?> _readTarget() async {
     if (readTarget != null) return readTarget!();
-    final type = await _typeWithErrors(target.path);
+    final type = await fileTypeWithErrors(target.path);
     if (type == FileSystemEntityType.notFound) return null;
     if (type != FileSystemEntityType.file) {
       throw FileSystemException(
@@ -389,9 +364,16 @@ class XbProfileFileWrite {
   void commit() => _committed = true;
 
   /// Roll back only this write, never overwrite a newer external modification.
-  Future<void> rollback() async {
+  Future<void> rollback({Future<bool> Function()? restoreReplacement}) async {
     if (!_published || _committed) return;
+    // An ended session normally deletes its own target. Only a retained
+    // replacement needs the old file; an inconclusive check keeps the backup.
+    if (restoreReplacement != null && _oldBytes == null) return;
     _retainRecovery = true;
+    if (restoreReplacement != null && !await restoreReplacement()) {
+      _retainRecovery = false;
+      return;
+    }
     if (!_same(await _readTarget(), _newBytes)) {
       throw FileSystemException(
         'Profile changed before recovery; backup retained',

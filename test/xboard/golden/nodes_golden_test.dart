@@ -6,6 +6,7 @@ library;
 
 import 'golden_environment.dart';
 import 'shell_fixture.dart';
+import '../shell/_node_profile_stub.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -73,6 +74,7 @@ Future<void> pumpNodes(
 
   final state = tab ?? _tab();
   final overrides = [
+    confirmedNodeProfile,
     authStateProvider.overrideWith(() => _FakeAuth(auth)),
     proxiesTabStateProvider.overrideWith((ref) => state),
     if (sub != null) userProfileProvider.overrideWith((ref) async => sub),

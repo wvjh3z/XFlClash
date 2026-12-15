@@ -77,6 +77,7 @@ class _Fixture {
   final cleanedOwners = <String>[];
   final gate = Completer<void>();
   late final ProviderContainer container;
+  Future<XbDomainSubscription>? profileRefresh;
   bool delayed = true;
   bool failProfiles = false;
   int loginTaps = 0;
@@ -126,7 +127,7 @@ Future<_Fixture> _pumpMine(
       if (sessionSdk == null) xboardServiceProvider.overrideWithValue(f.service),
       subscriptionServiceProvider.overrideWithValue(f.subscriptions),
       userProfileProvider.overrideWith(
-        (ref) async => const XbDomainSubscription(
+        (ref) async => await f.profileRefresh ?? const XbDomainSubscription(
           email: 'fixture@example.invalid',
           uuid: 'fixture',
           planName: '测试套餐',
@@ -456,6 +457,46 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+    for (final covered in [true, false]) {
+      for (final fail in [false, true]) {
+        testWidgets(
+          '${platform.name}: refresh failure=$fail, root logout dialog=$covered',
+          (tester) async {
+            final f = await _pumpMine(tester, platform: platform, nested: true);
+            final account = f.container.read(userProfileProvider).requireValue;
+            final pending = Completer<XbDomainSubscription>();
+            f.profileRefresh = pending.future;
+            await tester.tap(find.text('刷新信息'));
+            await _pumpTransition(tester);
+            expect(f.container.read(userProfileProvider).isLoading, isTrue);
+            if (covered) {
+              await _openConfirmation(tester);
+              expect(f.root.currentState!.canPop(), isTrue);
+              expect(f.nested.currentState!.canPop(), isFalse);
+            }
+            if (fail) {
+              pending.completeError(StateError('offline'));
+            } else {
+              pending.complete(account);
+            }
+            await _pumpTransition(tester);
+            await tester.pump();
+            final profile = f.container.read(userProfileProvider);
+            expect(profile.isLoading, isFalse);
+            expect(profile.hasError, fail);
+            final message = fail ? '个人信息刷新失败，请稍后重试' : '个人信息已安全更新';
+            expect(find.text(message), covered ? findsNothing : findsOneWidget);
+            if (covered) expect(find.byType(AlertDialog), findsOneWidget);
+            await tester.pump(const Duration(seconds: 3));
+            await _pumpTransition(tester);
+            expect(tester.takeException(), isNull);
+          },
+        );
+      }
+    }
+  }
 
   testWidgets('logout inside a nested navigator closes only its root overlay', (
     tester,

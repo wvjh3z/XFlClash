@@ -33,7 +33,7 @@ void main() {
     apis = sdk.setupFor(XbScenario.loggedIn);
     http = OrderFixtureHttp();
     when(() => sdk.httpService).thenReturn(http);
-    when(() => http.getRequest(orderDetailPath('T')))
+    when(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope))
         .thenAnswer((_) async => orderWireDetail());
     service = XboardServiceImpl(sdk: sdk);
   });
@@ -169,7 +169,7 @@ void main() {
       expect(error, isA<XbUnconfirmed>());
       expect((error as XbUnconfirmed).operation, 'checkout');
       verify(() => apis.orderApi.checkoutOrder('T', 'alipay')).called(1);
-      verify(() => http.getRequest(orderDetailPath('T'))).called(2);
+      verify(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope)).called(2);
     });
   });
 
@@ -285,15 +285,15 @@ void main() {
       when(() => apis.orderApi.cancelOrder(any())).thenAnswer((_) async => true);
       expect(((await service.cancelOrder('T')) as XbSuccess).data, isTrue);
       verifyInOrder([
-        () => http.getRequest(orderDetailPath('T')),
+        () => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope),
         () => apis.orderApi.cancelOrder('T'),
       ]);
     });
     test('getOrder with null detail fails closed', () async {
-      when(() => http.getRequest(orderDetailPath('T')))
+      when(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope))
           .thenAnswer((_) async => {'success': true, 'data': null});
       expect((await service.getOrder('T')).errorOrNull, isA<XbServer>());
-      verify(() => http.getRequest(orderDetailPath('T'))).called(1);
+      verify(() => http.getRequest(orderDetailPath('T'), extra: orderReadEnvelope)).called(1);
     });
   });
 

@@ -1,6 +1,8 @@
 /// HomeTab 组装、账号入口与连接拦截。
 library;
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,6 +19,7 @@ import 'package:fl_clash/providers/providers.dart'
     show
         selectedMapProvider,
         groupsProvider,
+        currentProfileIdProvider,
         currentProfileProvider,
         setupActionProvider,
         SetupAction,
@@ -32,6 +35,7 @@ import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
+import 'package:fl_clash/xboard/shell/adapters/xb_nodes_adapter.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/home_tab.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_connect_orb.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_home_quota.dart';
@@ -42,6 +46,7 @@ import 'package:fl_clash/xboard/shell/tabs/mine/mine_tab.dart';
 import 'package:fl_clash/xboard/shell/widgets/xb_tab_refresh_indicator.dart';
 import '../_net_detection_stub.dart';
 import '../_fixture_delay_core.dart';
+import '../_node_profile_stub.dart';
 import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/common/constant.dart' show renderThrottleDuration;
 import 'package:fl_clash/providers/core.dart';
@@ -49,6 +54,8 @@ import 'package:fl_clash/xboard/providers/home_latency_provider.dart';
 import 'package:fl_clash/xboard/providers/subscription_sync_status.dart';
 
 class _AccountApi extends Mock implements XboardService, XboardDisplayReads {}
+
+class _Sync extends Mock implements XboardSubscriptionService {}
 
 const _activePlan = XbDomainSubscription(
   email: 'fixture@example.invalid', uuid: 'fixture', planId: 7,
@@ -60,6 +67,8 @@ class _FakeAuth extends AuthStateNotifier {
   final AuthState _initial;
   @override
   AuthState build() => _initial;
+  @override
+  String get displayCacheOwner => 'fixture-owner';
   void change(AuthState next) => state = next;
 }
 
@@ -95,8 +104,15 @@ Future<void> pumpHome(
   bool ready = true,
   bool Function()? runningNow,
   FixtureDelayCore? delayCore,
+  Future<LoginProfileKind> Function()? lookupProfile,
+  String Function()? selectedNode,
   NodeReadPhase phase = NodeReadPhase.idle,
 }) async {
+  final sync = _Sync();
+  when(() => sync.isSyncing).thenReturn(false);
+  when(() => sync.loginProfileKind(any(), 2, 'fixture-owner'))
+      .thenAnswer((_) async => lookupProfile == null
+          ? LoginProfileKind.subscription : await lookupProfile());
   final container = ProviderContainer(
     overrides: [
       authStateProvider.overrideWith(() => _FakeAuth(auth)),
@@ -108,17 +124,23 @@ Future<void> pumpHome(
       proxiesTabStateProvider.overrideWith((ref) => tab ?? _tab()),
       netDetectionOverride(),
       if (setup != null) setupActionProvider.overrideWith(() => setup),
+      if (setup == null) confirmedNodeProfile,
+      if (setup != null) subscriptionServiceProvider.overrideWithValue(sync),
+      if (setup != null) currentProfileIdProvider.overrideWithBuild((_, _) => 2),
       excludeSSIDsProvider.overrideWithValue(const ['Office Wi-Fi']),
-      groupsProvider.overrideWithValue(const [
+      groupsProvider.overrideWithValue([
         Group(
           type: GroupType.Selector,
           hidden: false,
           name: '智能优选',
           now: '香港01',
-          all: [Proxy(name: '香港01', type: 'ss')],
+          all: [
+            const Proxy(name: '香港01', type: 'ss'),
+            if (selectedNode != null) const Proxy(name: '香港02', type: 'ss'),
+          ],
         ),
       ]),
-      selectedMapProvider.overrideWith((ref) => const {'智能优选': '香港01'}),
+      selectedMapProvider.overrideWith((ref) => {'智能优选': selectedNode?.call() ?? '香港01'}),
       currentProfileProvider.overrideWith((ref) => null),
       patchClashConfigProvider.overrideWithBuild(
         (ref, _) => const PatchClashConfig(mode: Mode.rule),
@@ -128,7 +150,8 @@ Future<void> pumpHome(
   addTearDown(container.dispose);
   container.read(bootstrapReadyProvider.notifier).set(ready);
   container.read(coreStatusProvider.notifier).value =
-      running || runningNow?.call() == true ? CoreStatus.connected : CoreStatus.disconnected;
+      setup != null || running || runningNow?.call() == true
+          ? CoreStatus.connected : CoreStatus.disconnected;
   container.read(nodeReadPhaseProvider.notifier).set(phase);
   await tester.pumpWidget(
     UncontrolledProviderScope(
@@ -144,6 +167,8 @@ class _RecordingSetup extends SetupAction {
   @override
   void build() {}
   @override
+  Future<bool> profileApplied(int profileId) async => profileId == 2;
+  @override
   Future<bool> setRunning(bool running, {bool initialize = false}) async {
     calls.add(running);
     // End at the native boundary; success followups are covered elsewhere.
@@ -152,6 +177,70 @@ class _RecordingSetup extends SetupAction {
 }
 
 void main() {
+  for (final kind in LoginProfileKind.values) {
+    testWidgets('Home only samples an applied, confirmed profile: $kind', (tester) async {
+      final answer = Completer<LoginProfileKind>();
+      final core = FixtureDelayCore();
+      var reads = 0;
+      await pumpHome(tester, auth: AuthState.authenticated, running: true,
+          profile: _activePlan, setup: _RecordingSetup(), delayCore: core,
+          lookupProfile: () {
+            reads++;
+            return answer.future;
+          });
+      final c = ProviderScope.containerOf(tester.element(find.byType(HomeTab)), listen: false);
+      expect(core.calls, 0, reason: 'restored groups alone cannot authorize a probe');
+      expect(c.read(homeLatencyProvider).attempted, isFalse);
+      expect(reads, 1);
+      answer.complete(kind);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(renderThrottleDuration);
+      final allowed = kind != LoginProfileKind.unconfirmed;
+      expect(core.calls, allowed ? 3 : 0);
+      expect(c.read(homeLatencyProvider).ms, allowed ? 48 : null);
+      expect(c.read(homeLatencyProvider).attempted, allowed);
+      await tester.pump(const Duration(seconds: 5));
+      expect(core.calls, allowed ? 3 : 0);
+      expect(reads, 1);
+    });
+  }
+
+  testWidgets('手选节点三测全失败不轮询，回滚后首页自动补测原节点一次', (tester) async {
+    var selected = '香港01';
+    final core = FixtureDelayCore();
+    await pumpHome(tester, auth: AuthState.authenticated, running: true,
+        profile: _activePlan, delayCore: core, selectedNode: () => selected);
+    final ref = tester.state<ConsumerState<HomeTab>>(find.byType(HomeTab)).ref;
+    final c = ProviderScope.containerOf(ref.context, listen: false);
+    await tester.pump(renderThrottleDuration);
+    expect(core.calls, 3);
+
+    selected = '香港02';
+    c.invalidate(selectedMapProvider);
+    c.read(selectedMapProvider); // Publish the optimistic choice before measuring.
+    core.sample = -1;
+    await c.read(xbNodesAdapterProvider).measureCurrentNodeBest(ref, explicitNode: selected);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    expect(core.calls, 6);
+    expect(c.read(homeLatencyProvider).ms, isNull);
+    expect(c.read(homeLatencyProvider).attempted, isTrue);
+
+    core.sample = 72;
+    selected = '香港01';
+    c.invalidate(selectedMapProvider);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(renderThrottleDuration);
+    expect(c.read(homeLatencyProvider).ms, 72);
+    final url = c.read(realTestUrlProvider(null));
+    expect(c.read(delayProvider(proxyName: '香港01', testUrl: url)), 72);
+    expect(c.read(delayProvider(proxyName: '香港02', testUrl: url)), -1);
+    await tester.pump(const Duration(seconds: 5));
+    expect(core.calls, 9);
+  });
+
   testWidgets('Home defers one sample through subscription and Core recovery', (tester) async {
     final core = FixtureDelayCore();
     await pumpHome(tester, auth: AuthState.authenticated, running: true,

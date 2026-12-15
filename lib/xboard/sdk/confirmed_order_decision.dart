@@ -84,10 +84,13 @@ const _paginationMarkers = {
   'last_page',
   'per_page',
   'next_page_url',
+  'prev_page_url',
   'page',
   'page_size',
   'has_more',
   'cursor',
+  'next_cursor',
+  'prev_cursor',
   'links',
   'meta',
 };
@@ -156,35 +159,15 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
     }
   }
 
-  Future<bool> _matchesExpectedSubscription(
-    ConfirmedOrderSubscription? expected,
-  ) async {
-    if (expected == null) return true;
-    final read = await _runGuarded(
-      'getSubscription',
-      () => _sdk.subscription.getSubscription(),
-    );
-    final latest = read.dataOrNull;
-    return latest != null &&
-        expected.matches(
-          latest.planId,
-          latest.transferEnable ?? 0,
-          latest.expiredAt,
-        );
-  }
-
   Future<({Map<String, dynamic> raw, _DecisionOrder order})>
   _readOrderDetail(String tradeNo) async {
     if (validatedOrderTradeNo(tradeNo) == null) {
       throw ParameterException('订单号无效');
     }
-    final response = await _sdk.httpService.getRequest(
+    final raw = await _readOrderEvidence(
       '/api/v1/user/order/detail?trade_no=${Uri.encodeQueryComponent(tradeNo)}',
     );
-    final raw = response['data'];
-    if (response['success'] != true || raw is! Map<String, dynamic>) {
-      _unknownOrderResponse();
-    }
+    if (raw is! Map<String, dynamic>) _unknownOrderResponse();
     final order = _parseDecisionOrder(raw, detail: true);
     if (order.tradeNo != tradeNo || order.status == null) {
       _unknownOrderResponse();
@@ -224,6 +207,9 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
     String operation,
   ) async {
     final detail = await getOrder(tradeNo);
+    if (detail.errorOrNull case final XbUnauthorized error) {
+      return XbFailure(error);
+    }
     if (detail.dataOrNull?.summary.status != XbOrderStatus.pending) {
       // No write was sent. Still request a status refresh in existing
       // consumers, rather than letting their last known display authorize it.
@@ -239,17 +225,8 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
     // local cache of that response, and its DTO truncates numeric plan/status
     // fields. Read the same endpoint via the existing authenticated SDK HTTP
     // service to keep the wire fields and the single complete snapshot.
-    final response = await _sdk.httpService.getRequest(
-      '/api/v1/user/order/fetch',
-    );
-    final rows = response['data'];
-    final total = response['total'];
-    if (response['success'] != true ||
-        rows is! List ||
-        (total != null && (total is! int || total != rows.length)) ||
-        _paginationMarkers.any(response.containsKey)) {
-      _unknownOrderResponse();
-    }
+    final rows = await _readOrderEvidence('/api/v1/user/order/fetch');
+    if (rows is! List) _unknownOrderResponse();
     final seen = <String>{};
     _DecisionOrder? pending;
     for (final raw in rows) {
@@ -273,6 +250,68 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
     return _DecisionOrderSnapshot(seen, pending);
   }
 
+  Future<CouponInfo?> _replacementCoupon(
+    ConfirmedOrderQuote quote,
+    String code,
+    PlanPeriod period,
+  ) async {
+    if (code.trim().isEmpty) return null;
+    // The display adapter can return data from a failed envelope and coerce
+    // fractional amounts. Neither is evidence for cancelling an existing order.
+    final response = await _sdk.httpService.postRequest(
+      '/api/v1/user/coupon/check',
+      {'code': code, 'plan_id': quote.planId, 'period': period.value},
+      extra: const {'_preserve_envelope': true, '_skip_retry': true},
+    );
+    final data = response['data'];
+    if ((!response.containsKey('status') && !response.containsKey('success')) ||
+        (response.containsKey('status') && response['status'] != 'success') ||
+        (response.containsKey('success') && response['success'] != true) ||
+        response['error'] != null ||
+        response['errors'] != null ||
+        data is! Map<String, dynamic> ||
+        data['code'] != code) {
+      return null;
+    }
+
+    // CouponResource returns plan IDs as strings and periods in legacy form.
+    // A successful check doesn't reserve a use; reject contradictory evidence.
+    final plans = data['limit_plan_ids'];
+    final periods = data['limit_period'];
+    final show = data['show'];
+    if ((plans != null && (plans is! List || !plans.contains('${quote.planId}'))) ||
+        (periods != null && (periods is! List || !periods.contains(period.value))) ||
+        (show != null && show != true && show != 1)) {
+      return null;
+    }
+    for (final limit in [data['limit_use'], data['limit_use_with_user']]) {
+      if (limit != null && (limit is! int || limit <= 0)) return null;
+    }
+    final start = data['started_at'];
+    final end = data['ended_at'];
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if ((start != null && (start is! int || start < 0 || start > now)) ||
+        (end == null && quote.couponEndsAt != null) ||
+        (end != null && (end is! int || end < 0 || end > 8640000000000))) {
+      return null;
+    }
+
+    final type = data['type'];
+    final value = _decisionAmount(data['value']);
+    if (type is! int || value == null || (type != 1 && type != 2) ||
+        (type == 2 && value > 100)) {
+      return null;
+    }
+    final coupon = CouponInfo(
+      code: code,
+      type: type,
+      value: value,
+      endedAt: end is int ? DateTime.fromMillisecondsSinceEpoch(end * 1000) : null,
+    );
+    final discount = coupon.estimatedDiscountCents(quote.catalogCents);
+    return quote.catalogCents - discount == quote.estimatedCents ? coupon : null;
+  }
+
   Future<XbResult<String?>> _decideConfirmedOrder(
     _OrderDecisionSession session,
     ConfirmedOrderQuote quote,
@@ -280,7 +319,43 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
     Future<bool> Function(ConfirmedOrderConflict) confirm,
     void Function(ConfirmedOrderStage stage)? onStage,
   ) async {
-    const stopped = XbSuccess<String?>(null);
+    // Keep only this decision's own expiry, including either of the parallel
+    // evidence reads. The outer boundary rechecks the caller and session.
+    XbResult<String?> stopped = const XbSuccess(null);
+    Future<XbResult<T>> run<T>(String operation, Future<T> Function() body) async {
+      final result = await _runGuarded(operation, body);
+      if (_ownsExpiry(result.errorOrNull)) stopped = XbFailure(result.errorOrNull!);
+      return result;
+    }
+
+    Future<bool> matchesExpectedSubscription() async {
+      final expected = quote.expectedSubscription;
+      if (expected == null) return true;
+      // The display DTO truncates fractional numbers and cannot distinguish
+      // a missing expiry from an explicitly non-expiring subscription.
+      final read = await run('getSubscription', () async {
+        final data = await _readOrderEvidence('/api/v1/user/getSubscribe');
+        if (data case {
+          'plan_id': final int? planId,
+          'transfer_enable': final int bytes,
+          'expired_at': final int? seconds,
+        }) {
+          // Check Dart's DateTime range before multiplying seconds by 1000.
+          if ((planId != null && planId < 0) || bytes < 0 ||
+              (seconds != null && (seconds < 0 || seconds > 8640000000000))) {
+            return false;
+          }
+          return expected.matches(
+            planId,
+            bytes,
+            seconds == null ? null : DateTime.fromMillisecondsSinceEpoch(seconds * 1000),
+          );
+        }
+        return false;
+      });
+      return read.dataOrNull == true;
+    }
+
     const review = XbFailure<String?>(
       XbUnconfirmed('confirmOrder', '订单状态发生变化或无法确认，请先前往“我的订单”核对。'),
     );
@@ -301,8 +376,10 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
         XbBusiness(BusinessErrorKind.generic, '无法确认套餐价格，请返回重选。', null),
       );
     }
+    DateTime? recheckedCouponEnd;
     bool couponCurrent() =>
-        quote.couponEndsAt?.isAfter(DateTime.now()) ?? true;
+        (quote.couponEndsAt?.isAfter(DateTime.now()) ?? true) &&
+        (recheckedCouponEnd?.isAfter(DateTime.now()) ?? true);
     if (!couponCurrent()) return expiredCoupon;
     onStage?.call(ConfirmedOrderStage.checking);
 
@@ -311,19 +388,18 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
     // catalog the reset dialog used rather than the renewal-only ID lookup.
     Future<bool> quoteStillAvailable() async {
       final reset = quote.period == XbPlanPeriod.resetTraffic;
-      final lookup = await _runGuarded('getPlan', () => _sdk.httpService.getRequest(
+      final lookup = await run('getPlan', () => _readOrderEvidence(
         reset ? '/api/v1/user/plan/fetch' : '/api/v1/user/plan/fetch?id=${quote.planId}',
       ));
-      final body = lookup.dataOrNull;
-      if (body == null || body['success'] != true) return false;
-      Object? plan = body['data'];
+      Object? plan = lookup.dataOrNull;
       if (reset) {
         if (plan is! List || quote.expectedSubscription?.planId != quote.planId) return false;
+        if (plan.any((p) => p is! Map || p['id'] is! int)) return false;
         final matches = plan.whereType<Map>().where((p) => p['id'] == quote.planId);
         if (matches.length != 1) return false;
         plan = matches.single;
       }
-      if (plan is! Map || plan['id'] != quote.planId) return false;
+      if (plan is! Map || plan['id'] is! int || plan['id'] != quote.planId) return false;
       if (!reset && quote.expectedSubscription?.planId == quote.planId &&
           plan['renew'] != true && plan['renew'] != 1) {
         return false;
@@ -340,7 +416,7 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
     // permission to continue a previous replacement on a later tap.
     if (session.creationPendingReview case final pendingReview?) {
       if (session.knownCreation case final prior?) {
-        final checked = await _runGuarded(
+        final checked = await run(
           'getOrder',
           () => _decisionOrderDetail(prior.tradeNo),
         );
@@ -355,12 +431,12 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
           return review;
         }
       } else {
-        await _runGuarded('getOrders', _decisionOrderSnapshot);
+        await run('getOrders', _decisionOrderSnapshot);
       }
       return current() ? pendingReview : stopped;
     }
     if (session.cancellationToVerify case final old?) {
-      final checked = await _runGuarded(
+      final checked = await run(
         'getOrder',
         () => _decisionOrderDetail(old.tradeNo),
       );
@@ -382,8 +458,8 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
     // These are independent authenticated reads in the same request-validity
     // scope. Never reuse their evidence across user consent or a write.
     Future<(bool, XbResult<_DecisionOrderSnapshot>)> readIntentEvidence() => (
-      _matchesExpectedSubscription(quote.expectedSubscription),
-      _runGuarded('getOrders', _decisionOrderSnapshot),
+      matchesExpectedSubscription(),
+      run('getOrders', _decisionOrderSnapshot),
     ).wait;
 
     final (subscriptionMatches, first) = await readIntentEvidence();
@@ -423,20 +499,41 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
       snapshotTrades.addAll(checkedAgain!.tradeNos);
       if (!couponCurrent()) return expiredCoupon;
 
-      if (!await quoteStillAvailable()) return changedQuote;
+      final available = await quoteStillAvailable();
       if (!current()) return stopped;
+      if (!available) return changedQuote;
       if (!couponCurrent()) return expiredCoupon;
+      if (quote.couponCode case final code?) {
+        final check = await run(
+          'checkCoupon',
+          () => _replacementCoupon(quote, code, period),
+        );
+        if (!current()) return stopped;
+        final coupon = check.dataOrNull;
+        if (coupon == null) {
+          return const XbFailure(
+            XbBusiness(BusinessErrorKind.generic, '优惠码已变化或无法核实，请重新验证。', null),
+          );
+        }
+        recheckedCouponEnd = coupon.endedAt;
+        if (!couponCurrent()) return expiredCoupon;
+      }
       session.cancellationToVerify = existing;
-      final cancel = await _runGuarded(
+      final cancel = await run(
         'cancelOrder',
         () {
           onStage?.call(ConfirmedOrderStage.cancelling);
           return _sdk.order.cancelOrder(existing.tradeNo);
         },
       );
+      if (cancel.errorOrNull case final XbRateLimit limit) {
+        // A rejected cancel does not authorize creation or need readback.
+        session.cancellationToVerify = null;
+        return current() ? XbFailure(limit) : stopped;
+      }
       if (!current()) return stopped;
       onStage?.call(ConfirmedOrderStage.checkingCancellation);
-      final cancelled = await _runGuarded(
+      final cancelled = await run(
         'getOrder',
         () => _decisionOrderDetail(existing.tradeNo),
       );
@@ -464,10 +561,11 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
     if (!current()) return stopped;
     final expiryBeforeCreate = replaced ? cancelledWithoutReplacement : expiredCoupon;
     if (!couponCurrent()) return expiryBeforeCreate;
-    if (!await quoteStillAvailable()) {
+    final available = await quoteStillAvailable();
+    if (!current()) return stopped;
+    if (!available) {
       return replaced ? cancelledWithoutReplacement : changedQuote;
     }
-    if (!current()) return stopped;
     if (!couponCurrent()) return expiryBeforeCreate;
     final createUnknown = replaced
         ? const XbFailure<String?>(
@@ -477,7 +575,7 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
             XbUnconfirmed('createOrder', '下单结果尚未确认，请核对“我的订单”，不要重复下单。'),
           );
     session.creationPendingReview = createUnknown;
-    final creation = await _runGuarded('createOrder', () async {
+    final creation = await run('createOrder', () async {
       final no = await _withKnownWriteRejection(
         () {
           onStage?.call(ConfirmedOrderStage.creating);
@@ -500,11 +598,15 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
     }
     if (creation case XbFailure<String>(:final error)
         when error is XbBusiness ||
+            error is XbRateLimit ||
             error is XbUnauthorized ||
             error is XbNetwork && error.kind == NetworkErrorKind.cancelled) {
       session.creationPendingReview = null;
       if (!current()) return stopped;
       if (replaced) {
+        if (error is XbRateLimit) {
+          return XbFailure(XbRateLimit.afterOrderCancellation(error));
+        }
         return XbFailure(
           XbUnconfirmed('createOrder', '旧单已取消，新单未创建。${error.message}'),
         );
@@ -514,7 +616,7 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
     if (!current()) return stopped;
     onStage?.call(ConfirmedOrderStage.verifying);
     if (creation case XbSuccess<String>(:final data)) {
-      final checked = await _runGuarded(
+      final checked = await run(
         'getOrder',
         () => _decisionOrderDetail(data),
       );
@@ -535,7 +637,7 @@ extension _ConfirmedOrderDecision on XboardServiceImpl {
     } else {
       // No identifier was returned. Refresh without selecting by date, plan,
       // or amount; do not infer failure from an empty response.
-      await _runGuarded('getOrders', _decisionOrderSnapshot);
+      await run('getOrders', _decisionOrderSnapshot);
     }
     return current() ? createUnknown : stopped;
   }

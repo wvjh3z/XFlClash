@@ -1,5 +1,6 @@
 package com.follow.clash.plugins
 
+import com.follow.clash.RunState
 import com.follow.clash.ServiceController
 import com.follow.clash.ServiceState
 import com.follow.clash.StartFailure
@@ -18,7 +19,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private lateinit var messenger: BinaryMessenger
@@ -60,6 +63,7 @@ class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             "init" -> initialize(result)
             "shutdown" -> shutdown(result)
             "getRunTime" -> getRunTime(result)
+            "xbAwaitStopped" -> awaitStopped(result)
             "syncState" -> syncState(call, result)
             "start" -> start(call, result)
             "stop" -> stop(call, result)
@@ -102,6 +106,20 @@ class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private fun getRunTime(result: MethodChannel.Result) {
         scope.launch {
             result.success(ServiceState.awaitRunTime())
+        }
+    }
+
+    // stop() acknowledges intent, and getRunTime() also returns zero while
+    // STOPPING. Profile cleanup needs a settled stop for the same request.
+    private fun awaitStopped(result: MethodChannel.Result) {
+        val request = ServiceState.captureRequestToken()
+        scope.launch(Dispatchers.Main.immediate) {
+            val stopped = !request.running && withTimeoutOrNull(4_000L) {
+                ServiceState.runState.first {
+                    it == RunState.STOPPED || ServiceState.captureRequestToken() !== request
+                }
+            } == RunState.STOPPED
+            result.success(stopped && ServiceState.captureRequestToken() === request)
         }
     }
 

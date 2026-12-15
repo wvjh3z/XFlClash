@@ -37,6 +37,26 @@ typedef OnEndpointSwitch = void Function(String endpoint);
 /// Guest-config observations only. An API selection may survive a failed probe.
 typedef PanelCheck = ({bool reachable, DateTime at});
 
+/// A request may adopt the SDK winner it selected itself, but never a switch
+/// from another request, a probe or a previous network/candidate generation.
+class ApiReadOrigin {
+  ApiReadOrigin._(this._race)
+      : _revision = _race._apiRevision,
+        _base = _race._currentApi;
+
+  final EndpointRaceController _race;
+  int _revision;
+  String? _base;
+  bool _claimed = false;
+  String? get base => _base;
+  bool get current => !_race._disposed && _revision == _race._apiRevision;
+
+  // ApiRecovery calls onSuccess in the async context of the initiating GET.
+  // Only bind the GET itself, never a caller's other concurrent requests.
+  Future<T> track<T>(Future<T> Function() read) =>
+      runZoned(read, zoneValues: {_race._readOriginKey: this});
+}
+
 class EndpointRaceController {
   EndpointRaceController({
     EndpointProbe? probe,
@@ -60,6 +80,9 @@ class EndpointRaceController {
   final _panel = ValueNotifier<PanelCheck?>(null);
   ValueListenable<PanelCheck?> get panelCheck => _panel;
   int _sdkResponses = 0;
+  // SDK selection supersedes pending address changes, not a guest probe's
+  // ability to verify the current network. Only a new probe/context does that.
+  int _sdkSwitches = 0;
 
   void _observePanel(bool reachable) {
     if (!_disposed) _panel.value = (reachable: reachable, at: _now());
@@ -126,7 +149,16 @@ class EndpointRaceController {
   /// VPN 当前是否开启（R4.9；由 xboard_module listen isStartProvider 注入）。
   bool _vpnActive;
 
-  String? _currentApi;
+  final _readOriginKey = Object();
+  int _apiRevision = 0;
+  ApiReadOrigin captureApiRead() => ApiReadOrigin._(this);
+
+  String? _selectedApi;
+  String? get _currentApi => _selectedApi;
+  set _currentApi(String? value) {
+    if (_selectedApi != value) _apiRevision++;
+    _selectedApi = value;
+  }
   String? _currentSub;
 
   Completer<void>? _apiInitialization;
@@ -167,6 +199,10 @@ class EndpointRaceController {
   /// 完整 endpoint 列表（含 region，failOver / 重竞速复用）。
   List<BootstrapEndpoint> _apiEndpoints = const [];
   List<BootstrapEndpoint> get apiCandidates => List.unmodifiable(_apiEndpoints);
+  bool isApiCandidate(String base) {
+    final normalized = BootstrapPayload.normalizeEndpoint(base);
+    return !_disposed && _apiEndpoints.any((e) => e.url == normalized);
+  }
   List<BootstrapEndpoint> _subEndpoints = const [];
 
   /// 30 分钟滚动窗口内的切换时间戳（R15.C.19）。
@@ -260,7 +296,10 @@ class EndpointRaceController {
   static EndpointProbe _defaultProbe(Dio dio) => (endpoint) async {
     try {
       final resp = await dio
-          .getUri<Object?>(Uri.parse('$endpoint/api/v1/guest/comm/config'))
+          .getUri<Object?>(
+            Uri.parse('$endpoint/api/v1/guest/comm/config'),
+            options: Options(followRedirects: false),
+          )
           .timeout(kBootstrapPerMirrorTimeout);
       final code = resp.statusCode ?? 0;
       if (code < 200 || code >= 300) return false;
@@ -274,8 +313,8 @@ class EndpointRaceController {
       }
       return data is Map &&
           data['data'] is Map &&
-          data['success'] != false &&
-          data['status'] != 'fail';
+          (!data.containsKey('success') || data['success'] == true) &&
+          (!data.containsKey('status') || data['status'] == 'success');
     } catch (_) {
       return false;
     }
@@ -294,6 +333,7 @@ class EndpointRaceController {
     forgetNodeChange();
     if (vpnActive != null) _vpnActive = vpnActive;
     _networkGeneration++;
+    _apiRevision++;
     _apiGeneration++;
     _panel.value = null;
     _subGeneration++;
@@ -322,12 +362,14 @@ class EndpointRaceController {
     final token = Object();
     final generation = ++_apiGeneration;
     final responses = _sdkResponses;
+    final switches = _sdkSwitches;
     final network = _networkGeneration;
     final candidates = List<BootstrapEndpoint>.of(_apiEndpoints);
     bool valid() =>
         !_disposed &&
         current() &&
         generation == _apiGeneration &&
+        switches == _sdkSwitches &&
         network == _networkGeneration;
     _manualRound = (token: token, valid: valid);
     try {
@@ -370,6 +412,7 @@ class EndpointRaceController {
     }
     final generation = ++_apiGeneration;
     final responses = _sdkResponses;
+    final switches = _sdkSwitches;
     // DD-23：累计竞速次数 tag（W5.7 / 5.7.2 endpoint.race_attempts）。
     final verifyWindow = _armedNetwork == _networkGeneration && _publishedWindow != _verificationWindow;
     _raceAttempts++;
@@ -380,6 +423,7 @@ class EndpointRaceController {
     final winner = await _raceRegionAware(eligible);
     if (_disposed ||
         generation != _apiGeneration ||
+        (!verifyWindow && switches != _sdkSwitches) ||
         (!verifyWindow && winner != null && !(apiEndpointAvailable?.call(winner) ?? true))) {
       return;
     }
@@ -389,14 +433,11 @@ class EndpointRaceController {
       _observePanel(winner != null);
     }
     if (verifyWindow && winner != null) onManualApiReachable?.call(winner);
-    if (winner != null && winner != _currentApi) {
+    if (winner != null && winner != _currentApi && switches == _sdkSwitches) {
       final previouslySelected = _currentApi != null;
       _currentApi = winner;
       onApiSwitch?.call(winner);
       if (previouslySelected) _recordSwitch(alreadyRaced: true);
-    } else if (_currentApi == null && winner != null) {
-      _currentApi = winner;
-      onApiSwitch?.call(winner);
     }
     if (_currentApi != null) _releaseApiWaiters();
     if (winner != null) _verifiedNetwork();
@@ -434,6 +475,7 @@ class EndpointRaceController {
     if (_disposed || _apiEndpoints.isEmpty) return;
     final generation = _networkGeneration;
     final apiGeneration = _apiGeneration;
+    final switches = _sdkSwitches;
     // 按 R4.9 档位顺序找第一个可达者（排除当前）；找不到则完整重竞速。
     final ordered = _orderByRegion(_apiEndpoints)
         .where(
@@ -442,7 +484,12 @@ class EndpointRaceController {
         .toList();
     for (final u in ordered) {
       final reachable = await _probe(u);
-      if (_disposed || generation != _networkGeneration || apiGeneration != _apiGeneration) return;
+      if (_disposed ||
+          generation != _networkGeneration ||
+          apiGeneration != _apiGeneration ||
+          switches != _sdkSwitches) {
+        return;
+      }
       if (reachable) {
         _observePanel(true);
         _switchApiTo(u);
@@ -500,6 +547,7 @@ class EndpointRaceController {
         );
     _apiEndpoints = List.unmodifiable(next);
     if (!changed) return;
+    _apiRevision++;
     _apiGeneration++;
     _panel.value = null;
     if (!_apiEndpoints.any((e) => e.url == _currentApi)) _currentApi = null;
@@ -518,14 +566,26 @@ class EndpointRaceController {
     // that the guest-config endpoint was probed successfully.
     _sdkResponses++;
     if (_panel.value?.reachable == false) _panel.value = null;
+    final origin = Zone.current[_readOriginKey] as ApiReadOrigin?;
+    // A listener triggered by onApiSwitch may start another SDK read in the
+    // same zone. Only the first onSuccess belongs to the tracked request.
+    ApiReadOrigin? owner;
+    if (origin != null && !origin._claimed && origin.current) {
+      origin._claimed = true;
+      owner = origin;
+    }
     if (endpoint == _currentApi) return;
-    _apiGeneration++;
-    _switchApiTo(endpoint);
+    _sdkSwitches++;
+    _switchApiTo(endpoint, origin: owner);
   }
 
-  void _switchApiTo(String endpoint) {
+  void _switchApiTo(String endpoint, {ApiReadOrigin? origin}) {
     if (_disposed) return;
     _currentApi = endpoint;
+    if (origin != null) {
+      origin._revision = _apiRevision;
+      origin._base = endpoint;
+    }
     onApiSwitch?.call(endpoint);
     _releaseApiWaiters();
     _recordSwitch();

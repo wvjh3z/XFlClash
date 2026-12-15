@@ -409,7 +409,15 @@ fn handle_message(
             Some(instance::HANDLED)
         }
         _ if message == instance::activate_message() => {
-            emit(WindowSignal::Activate);
+            if !emit(WindowSignal::Activate) {
+                // Same-thread handoff before acknowledging the relaunch. The
+                // plugin never needs the private instance message or its hash.
+                let name: Vec<u16> = "xboard.desktop.startup.activate\0".encode_utf16().collect();
+                let startup = unsafe { RegisterWindowMessageW(name.as_ptr()) };
+                if startup != 0 {
+                    unsafe { SendMessageW(hwnd, startup, 0, 0) };
+                }
+            }
             Some(instance::HANDLED)
         }
         _ => None,
