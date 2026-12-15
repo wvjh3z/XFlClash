@@ -233,18 +233,23 @@ class PipelineTests(unittest.TestCase):
         pipeline.normalize(context(),self.dist,self.report)
         context_path=self.root/'context.json';context_path.write_text(json.dumps(context()))
         argv=['upload','--context',str(context_path),'--dist',str(self.dist),'--manifest',str(self.report)]
-        tag='pkg-brand_a-v0.0.1'
-        snapshot=json.dumps({'databaseId':123,'tagName':tag,'isDraft':True})
-        draft=json.dumps({'id':123,'tag_name':tag,'draft':True,'assets':[]})
+        tag='pkg-brand_a-b30-r456-a1'
+        draft=json.dumps({'id':123,'tag_name':tag,'target_commitish':'a'*40,'draft':True,'assets':[]})
         with mock.patch.dict(os.environ,{'TAG':tag,'GITHUB_REPOSITORY':'fixture/repo',
-                                         'RELEASE_JSON':snapshot,'TITLE':'fixture','NOTES':'fixture'}):
+                                         'DRAFT_ID':'123','GITHUB_RUN_ID':'456'}):
+            for bad in [{'GITHUB_RUN_ID':'123'},{'DRAFT_ID':''},{'TAG':'pkg-brand_a-b31-r456-a1'},
+                        {'TAG':'pkg-brand_b-b30-r456-a1'},{'TAG':'pkg-brand_a-v0.0.1'}]:
+                with self.subTest(bad=bad),mock.patch.dict(os.environ,bad), \
+                        mock.patch.object(pipeline.subprocess,'run') as run,mock.patch('sys.stderr',new=io.StringIO()):
+                    self.assertEqual(pipeline.main(argv),1)
+                    run.assert_not_called()
             with mock.patch.object(pipeline.subprocess,'run',side_effect=[
                     mock.Mock(stdout=draft),pipeline.subprocess.CalledProcessError(7,'gh')]) as run:
                 self.assertEqual(pipeline.main(argv),7)
                 command=run.call_args.args[0]
                 self.assertIn(str(self.dist/'omo-0.0.1-windows-amd64-setup.exe'),command)
                 self.assertNotIn('dist/*',command)
-            for change in ({'id':456},{'id':True},{'draft':1},{'assets':[{'id':False,'name':'omo-0.0.1-windows-amd64-setup.exe'}]}):
+            for change in ({'id':456},{'id':True},{'draft':1},{'target_commitish':'b'*40},{'assets':[{'id':False,'name':'omo-0.0.1-windows-amd64-setup.exe'}]}):
                 with self.subTest(change=change),mock.patch('sys.stderr',new=io.StringIO()), \
                         mock.patch.object(pipeline.subprocess,'run',side_effect=[
                             mock.Mock(stdout=json.dumps({**json.loads(draft),**change}))]):

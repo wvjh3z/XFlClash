@@ -120,6 +120,14 @@ class GoBuilder {
     'GOOS': target.goos,
     'GOARCH': target.goarch,
     'CGO_ENABLED': '0',
+    // Go's directory index can miss same-size, same-mtime build tag edits.
+    // List and compile must agree on the active files. Keep the build cache.
+    'GODEBUG': [
+      if (Platform.environment['GODEBUG'] case final value?
+          when value.isNotEmpty)
+        value,
+      'goindex=0',
+    ].join(','),
   };
 
   // Package-level vars in mihomo copy constant.Version during init, so only the

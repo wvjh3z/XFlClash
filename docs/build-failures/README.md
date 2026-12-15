@@ -1,5 +1,13 @@
 # XFlclash 构建失败经验（唯一维护入口）
 
+### v0.9.5 · 发布 #209 / #210：Go 文件选择、托管机与草稿隔离（2026-12-16）
+
+`8332427d` 的 [#210 Windows ARM64](https://github.com/wvjh3z/XFlClash/actions/runs/49622529852/job/152822413185) 在 `test_go_outer_cache_tracks_in_place_build_constraint_changes` 预期重建却返回 false。原测试在 Linux 偶尔无法暴露；把 `main.go` 和 `optional.go` 都设置成旧时间戳，保持文件大小和 mtime，把 windows 构建标签换成 linux，即复现相同断言。Go 1.27.1 `modindex.dirHash` 对旧包目录只看名称、大小和 mtime；最近写入文件会跳过索引。新时间戳、改变大小或只关目录索引均能选到新文件。使用同一 `GODEBUG=goindex=0` 子进程参数覆盖 `go list` 和 `go build`，保留其余调试参数与编译缓存。同步升级 Go 时复查此选项和同统计量反例。
+
+[B #209](https://github.com/wvjh3z/XFlClash/actions/runs/49622493317) 和 A #210 的四个 macOS job 没有执行步骤，注释均为 hosted Runner 多次未接单，不以修改客户端或延长编译超时处理。两次未回写编号；成功平台按版本找草稿造成分散与混批。改为矩阵前只创建一次，按 ID、运行标签、来源提交和草稿状态校验，拒绝旧版本标签、错误来源、非草稿和重建后的不同 ID。核对 Jenkins 独立编号后用 A 61 / B 58 为下一批默认值。
+
+本地 `tool/test/native_hook_environment_test.py` 15 项、`dart_package_test.py` 3 项、`tool/check_release_workflow.py` 286 项通过。隔离 `setup_hooks` 测试须保留 `../../../tool/native_toolchain.json`，传入已安装的 `SENTRY_CLI` 供离线 debug-files check；补齐后 50 项通过。发布预检复用 CMake 3.31.6。真实 Actions、macOS 容量与跨平台草稿汇合需从新提交手动运行验证。
+
 <a id="构建失败经验索引"></a>
 
 ### v0.9.5 · 云雾白主题截图验收（2026-12-16）

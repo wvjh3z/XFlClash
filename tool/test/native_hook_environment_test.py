@@ -259,6 +259,12 @@ class HookBoundaryTests(unittest.TestCase):
         source = package/'optional.go'
         ignored = b'//go:build windows\n\npackage main\nfunc init() {}\n'
         source.write_bytes(ignored)
+        # A fresh main.go disables Go's directory index for a short window.
+        # Use a settled checkout even on very fast runners.
+        main = package/'main.go'
+        main.write_bytes(b'package main\nfunc main() {}\n')
+        for file in (source, main):
+            os.utime(file, (1600000000, 1600000000))
         unrelated = self.root/'core/unimported/other.go'
         unrelated.parent.mkdir()
         unrelated.write_bytes(b'package other\n')

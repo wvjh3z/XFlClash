@@ -70,7 +70,7 @@ defaults:
   run:
     shell: bash
 
-# 默认只读；仅草稿上传和编号回写各自 job 提权。
+# 默认只读；仅草稿创建、上传和编号回写各自 job 提权。
 permissions:
   contents: read
 
@@ -169,8 +169,39 @@ jobs:
           BUILD_SOURCE_REF: ${{ steps.request.outputs.source_ref }}
         run: python3 tool/release_build_number.py resolve --flavor "$FLAVOR"
 
-  package:
+  # 只创建一次。不要在每个平台按版本号搜索草稿：同标签可以有多个草稿。
+  draft:
     needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.create.outputs.release_id }}
+      tag: ${{ steps.create.outputs.tag }}
+    steps:
+      - name: Create run draft
+        id: create
+        if: needs.setup.outputs.upload == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FLAVOR: ${{ needs.setup.outputs.flavor }}
+          BUILD_NUMBER: ${{ needs.setup.outputs.build_number }}
+          BUILD_SOURCE_SHA: ${{ needs.setup.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          tag="pkg-${FLAVOR}-b${BUILD_NUMBER}-r${GITHUB_RUN_ID}-a${GITHUB_RUN_ATTEMPT}"
+          id=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --method POST \
+            -f tag_name="$tag" -f target_commitish="$BUILD_SOURCE_SHA" -F draft=true \
+            -f name="${FLAVOR} (build ${BUILD_NUMBER}) · run ${GITHUB_RUN_ID}" \
+            -f body="构建草稿，仅协作者可见。flavor=${FLAVOR} build=${BUILD_NUMBER} source=${BUILD_SOURCE_SHA}。以对应 Actions 运行结果为准。" |
+            jq -er --arg tag "$tag" --arg sha "$BUILD_SOURCE_SHA" \
+              'select(.draft == true and .tag_name == $tag and .target_commitish == $sha) | .id | numbers')
+          [[ "$id" =~ ^[1-9][0-9]*$ ]]
+          printf 'release_id=%s\ntag=%s\n' "$id" "$tag" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: [setup, draft]
     timeout-minutes: 150
     name: ${{ matrix.platform }}${{ matrix.arch && format('-{0}', matrix.arch) }} (${{ needs.setup.outputs.flavor }}, build ${{ needs.setup.outputs.build_number }})
     runs-on: ${{ matrix.os }}
@@ -792,38 +823,16 @@ jobs:
           echo "=== dist 产物（验证构建+命名；upload=${{ needs.setup.outputs.upload }}）==="
           ls -la dist/ 2>/dev/null || echo "(无 dist)"
 
-      # 发布到草稿 Release（upload=true 时）。
-      # 为什么用草稿 Release 而非 Artifacts：① Artifacts 下载永远是 zip 包，不是直接的安装包；
-      # ② 草稿 Release 的资产是直链原文件（omo-x.y.z-...-setup.exe 直接下），且**仅仓库协作者可见**
-      # （公众看不到），测完可随时删。完美匹配"测试期要真安装包又不公开"。
-      # 并行 matrix 多 job 发到同一个草稿（tag=pkg-<flavor>-v<版本>）：幂等创建 + 按 ID 覆盖，
-      # 不同平台文件名不同不冲突；重跑同版本会覆盖同名资产。草稿不创建 git tag，不污染 tag 列表。
+      # 平台仅写本次运行分配的数字 ID。重跑失败平台时复用成功创建步骤的输出。
       - name: Publish to draft Release
         timeout-minutes: 15
         if: needs.setup.outputs.upload == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: pkg-${{ env.FLAVOR }}-v${{ env.PRODUCT_VERSION }}
-          TITLE: ${{ env.FLAVOR }} v${{ env.PRODUCT_VERSION }} (build ${{ env.BUILD_NUMBER }})
+          DRAFT_ID: ${{ needs.draft.outputs.release_id }}
+          TAG: ${{ needs.draft.outputs.tag }}
         run: |
           set -euo pipefail
-          export NOTES="自动构建（草稿，仅协作者可见，测试完可删）。flavor=${FLAVOR} 版本=${PRODUCT_VERSION} build=${BUILD_NUMBER}"
-          # 只在发现阶段按标签查找。首次查到或创建成功即固定数字 ID，不再按标签选取写入目标。
-          view_release() {
-            gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json databaseId,isDraft,tagName
-          }
-          if ! RELEASE_JSON="$(view_release)" &&
-             ! RELEASE_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/releases" --method POST \
-               -f tag_name="${TAG}" -F draft=true -f name="${TITLE}" -f body="${NOTES}" \
-               --jq '{databaseId: .id, isDraft: .draft, tagName: .tag_name}')"; then
-            # 另一 matrix job 可能抢先创建；只重试读取，失败则停止。
-            for i in $(seq 1 10); do
-              if RELEASE_JSON="$(view_release)"; then break; fi
-              if [ "$i" = 10 ]; then exit 1; fi
-              echo "等待草稿 Release 就绪… (${i})"; sleep 3
-            done
-          fi
-          export RELEASE_JSON
           python tool/release_pipeline.py upload
           echo "✓ 已发布到草稿 Release：${TAG}（仅协作者可见，直链下载真安装包）"
 

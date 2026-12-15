@@ -260,15 +260,15 @@ def verified_files(c, dist, manifest):
 
 def upload_draft(c, files):
     repo = os.environ.get('GITHUB_REPOSITORY', '')
-    tag = 'pkg-'+c['flavor']+'-v'+c['product_version']
-    if os.environ.get('TAG') != tag or not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo):
+    tag = os.environ.get('TAG', '')
+    run = os.environ.get('GITHUB_RUN_ID', '')
+    draft_id = os.environ.get('DRAFT_ID', '')
+    if (not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo)
+            or not re.fullmatch(r'[1-9][0-9]*', run)
+            or not re.fullmatch(r'[1-9][0-9]*', draft_id)
+            or not re.fullmatch(rf"pkg-{c['flavor']}-b{c['build_number']}-r{run}-a[1-9][0-9]*", tag)):
         raise PipelineError('invalid_upload_identity')
-    initial = json.loads(os.environ['RELEASE_JSON'])
-    release_id = initial.get('databaseId') if isinstance(initial, dict) else None
-    if (type(release_id) is not int or release_id <= 0 or
-            initial.get('tagName') != tag or initial.get('isDraft') is not True):
-        raise PipelineError('expected_draft_release')
-    title, notes = os.environ['TITLE'], os.environ['NOTES']
+    release_id = int(draft_id)
     endpoint = f'repos/{repo}/releases/{release_id}'
 
     def checked_draft():
@@ -276,6 +276,7 @@ def upload_draft(c, files):
         release = json.loads(result.stdout)
         if (not isinstance(release, dict) or type(release.get('id')) is not int or
                 release['id'] != release_id or release.get('tag_name') != tag or
+                release.get('target_commitish') != c['source_revision'] or
                 release.get('draft') is not True):
             raise PipelineError('draft_release_changed')
         return release
@@ -301,8 +302,6 @@ def upload_draft(c, files):
         subprocess.run(['gh', 'api', url, '--method', 'POST', '--input', path,
                         '-H', 'Content-Type: application/octet-stream', '--silent'], check=True)
     checked_draft()
-    subprocess.run(['gh', 'api', endpoint, '--method', 'PATCH',
-                    '-f', 'name='+title, '-f', 'body='+notes, '--silent'], check=True)
 
 
 def main(argv=None):
