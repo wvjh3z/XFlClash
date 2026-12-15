@@ -2,6 +2,20 @@
 
 <a id="构建失败经验索引"></a>
 
+### v0.9.5 · Xboard CI #7 共享发行预检（2026-12-15）
+
+[运行 49505590992](https://github.com/wvjh3z/XFlClash/actions/runs/49505590992) 为 `main` 常规 CI，不是某品牌的产品构建号。客户端 `3e9bc59e`，指定 SDK `ac37dae`、Docs `255f221`。[Windows 双进程激活](https://github.com/wvjh3z/XFlClash/actions/runs/49505590992/job/152406811335) 通过；[Ubuntu 模块任务](https://github.com/wvjh3z/XFlClash/actions/runs/49505590992/job/152406811948#step:5:1) 通过工作流静态检查、准备固定 distributor 后，在 `Check shared release contracts` 失败，未到 SDK/Docs 检出、生成、分析及 Flutter 测试。`release-package.yml` 的矩阵前 `setup` 也执行 `python3 tool/check_release_workflow.py`，但先固定 Python 3.12，不能直接断定会复现本次 3.14 故障。本次未派发打包。
+
+**第 1 次运行首错**：Ubuntu 使用默认 Python 3.14。`python_text_encoding_test.py:110` 报 285 项中 1 项失败；内层 90 项中唯一错误出在 `local_release_automation_test.py:581` 关闭两个输出流后调用 `build_android_local.py:649`。`argparse.ArgumentParser` 构造期间探测颜色，`_colorize.py:315` 对已关闭流执行 `file.isatty()` 抛出 `ValueError: I/O operation on closed file.`。外层 cp1252 只是用例入口，不是编码器故障。Python 3.13.5 同一关闭流对照能构造解析器。
+
+对照：同一提交 Linux x64 干净检出，固定 actionlint 1.7.12 / ShellCheck 0.11.0、distributor `cdeeef2d` 和共享预检 285 项通过。另在已准备的 Linux 隔离环境按模块测试清单执行，分析无问题，5581 通过、17 跳过；该结果不替代 GitHub Runner。
+
+**独立的 Windows 发行风险**：`release-package.yml` 的各平台任务会执行 `tool/test/local_release_automation_test.py`。`build_android_local.py` 以默认文本换行写入计数，多处测试按 LF 原始字节比较。仅在合成夹具中切换计数临时文件的换行模式，39 个用例在 LF 下全部通过，CRLF 下 7 个方法共 14 次断言失败，显式 LF 对照全部通过。不是本次 Ubuntu 失败原因，未在 Windows 打包任务实测。
+
+**修复与对照**：原提交在隔离 Python 3.12.16 可通过，3.14.11 复现；仅给解析器传 `color=False` 仍失败，因为 `HelpFormatter` 在解析器应用颜色设置前已自行探测。3.14 起为两者同时关闭颜色，不替换输出流或跳过断言。编号写入临时文件时固定 LF，仍可读取旧 CRLF 文件，不重写原迁移种子。新增 `LocalCounterTests.test_counter_reads_legacy_crlf_and_always_writes_lf` 改前得到 `21\r\n`、修后得到 `21\n`。两套解释器的计数及本地发行合成用例各 48 项通过。常规 CI 在 Ubuntu 固定 3.14 执行共享预检，Windows 3.12 直接执行换行与输出异常四例；正式打包仍固定 3.12。新提交需另行验证，重跑 #7 不会使用新源码。
+
+**修后正式入口（本地）**：Linux x64 分别从 `3e9bc59e` 干净检出并覆盖本次脚本与模块工作流，使用已验证的工具缓存。Python 3.12.16 和 3.14.11 各执行 `python3 tool/check_workflow_lints.py --prepare`、`python3 tool/checkout_distributor.py`、`python3 tool/check_release_workflow.py`，各 285 项通过、0 失败、0 错误、0 跳过。3.12 的 `prepare_linux_packager.py` 通过。Windows 步骤的四项用例已在两套 Linux 解释器验证，实际 Windows 运行另验。
+
 ### v0.9.5 · R96 双向写入及 SDK 联合验收（2026-12-15）
 
 - **提交与回读**：单用局部 UPSERT 可保留先写入的选择，仍不能阻止随后按旧内存整行写回标签和时间。`riverpod_profile_sync_port_selection_test.dart` 暂停有序列表回读，复现同名、改名两例；队列内合并提交元数据后，关库重开仍是新时间和手选 B。SQL 拦截器内只发起乐观手选，放行后再等待写库，避免在同一队列内互等。读取自动释放的测试流前需先建立监听。

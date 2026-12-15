@@ -70,6 +70,25 @@ class LocalCounterTests(unittest.TestCase):
         self.ci = self.root / "scripts/build_number.brand_a.txt"
         self.ci.write_text("21\n", encoding="utf-8")
 
+    def test_counter_reads_legacy_crlf_and_always_writes_lf(self):
+        self.ci.write_bytes(b"21\r\n")
+        counter = android.local_counter_path(self.root, "brand_a")
+        temporary = tempfile.NamedTemporaryFile
+
+        def windows_default(*args, **kwargs):
+            if "b" not in kwargs.get("mode", "w+b") and kwargs.get("newline") is None:
+                kwargs["newline"] = "\r\n"
+            return temporary(*args, **kwargs)
+
+        with mock.patch.object(android.tempfile, "NamedTemporaryFile", windows_default):
+            self.assertEqual(android.read_local_build_number(self.root, "brand_a"), 21)
+            self.assertEqual(counter.read_bytes(), b"21\n")
+            counter.write_bytes(b"22\r\n")
+            self.assertEqual(android.read_local_build_number(self.root, "brand_a"), 22)
+            android.write_local_build_number(self.root, "brand_a", 23)
+            self.assertEqual(counter.read_bytes(), b"23\n")
+        self.assertEqual(self.ci.read_bytes(), b"21\r\n")
+
     def test_migration_is_once_and_other_brands_are_independent(self):
         self.assertEqual(android.read_local_build_number(self.root, "brand_a"), 21)
         android.write_local_build_number(self.root, "brand_a", 50)

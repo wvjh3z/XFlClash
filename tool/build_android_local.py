@@ -11,6 +11,7 @@ import argparse
 import base64
 import contextlib
 import datetime
+from functools import partial
 import hashlib
 import json
 import os
@@ -127,7 +128,7 @@ def write_local_build_number(root: Path, flavor: str, number: int, *, install=No
 
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=path.parent,
                                          prefix=".counter-", delete=False) as stream:
             temporary = Path(stream.name)
             stream.write(str(number) + "\n")
@@ -646,7 +647,12 @@ def _report_status(stream, message: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    # Python 3.14 constructs the formatter before applying the parser's color
+    # setting. Both defaults can probe a closed output stream during setup.
+    options = {}
+    if sys.version_info >= (3, 14):
+        options = {"color": False, "formatter_class": partial(argparse.HelpFormatter, color=False)}
+    parser = argparse.ArgumentParser(description=__doc__, **options)
     parser.add_argument("mode", choices=("release", "debug"), nargs="?", default="release")
     parser.add_argument("arch", choices=ARCHES, nargs="?", default="arm64")
     parser.add_argument("flavor", choices=("brand_a", "brand_b"), nargs="?", default="brand_a")
