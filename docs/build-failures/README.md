@@ -2,7 +2,19 @@
 
 <a id="构建失败经验索引"></a>
 
+### v0.9.5 · Xboard CI #8 生成后白名单（2026-12-15）
+
+[运行 49509496715](https://github.com/wvjh3z/XFlClash/actions/runs/49509496715) 是 `main` 普通模块 CI（客户端 `c8d6c10a`、SDK `ac37dae`、Docs `81dd6ad`），无产品编号、未打包。[Windows 任务](https://github.com/wvjh3z/XFlClash/actions/runs/49509496715/job/152420225096) 的计数与输出流检查、跨安装目录双进程验证均通过。[Ubuntu 任务](https://github.com/wvjh3z/XFlClash/actions/runs/49509496715/job/152420224206) 已通过共享预检、SDK 检出/生成/分析/测试、客户端依赖与生成及锚点检查，首个失败步骤为 `Check seam whitelist`。其后的客户端检查尚未在本次运行中验收。
+
+**第 1 次运行首错**：[步骤 18](https://github.com/wvjh3z/XFlClash/actions/runs/49509496715/job/152420224206#step:18:1) 报 `lib/providers/generated/database.g.dart` 和 `state.g.dart` 两个未登记的 M。旧工作树未重跑生成，差异仅 1190 项；GitHub 完整生成后为 1192 项，原 194 个登记匹配、6 个 pub-get 衍生、990 个自有新增、2 个未登记。提交钩子验证现有差异，不负责刷新生成物。
+
+**本地复现与修正**：在固定的三仓隔离副本按 SDK → 客户端顺序执行 `tool/dart_package.py build_runner build`，分别写出 73、2859 个输出，复现同样两项。对比五份已跟踪的变化：`action.g.dart` 两行，`database.g.dart`、`state.g.dart`、`auth_state_provider.g.dart`、`xboard_providers.g.dart` 各一行，均为源码哈希。复制生成器原始输出，按 R96 和 R68 的输入只补两条对应登记。今后按完整生成后的工作树核对真实上游白名单；不通过跳过生成、手填哈希、忽略所有生成物或扩大匹配范围解决。
+
+**正负控**：再次完整生成，五份文件逐字节稳定。`81dd6ad` 的旧登记稳定报未登记 2 项；只追加登记会与 v0.9.2 的 `state.g.dart` 历史机器标记冲突，保留其历史描述并采用唯一现行登记后，`deba70d8` 对照为 196 个登记路径、6 个依赖衍生、990 个自有新增、未登记 0。110 个锚点精确命中，生成后的全 `lib` 分析无问题，lint 及锚点、白名单正负控 61 项通过。
+
 ### v0.9.5 · Xboard CI #7 共享发行预检（2026-12-15）
+
+**后续验证**：修复提交 `c8d6c10a`，配套 Docs `81dd6ad`。上方 #8 使用新提交，Ubuntu 3.14 共享预检及 Windows 3.12 计数与关闭流用例均通过；#8 后续的白名单失败单独记录。
 
 [运行 49505590992](https://github.com/wvjh3z/XFlClash/actions/runs/49505590992) 为 `main` 常规 CI，不是某品牌的产品构建号。客户端 `3e9bc59e`，指定 SDK `ac37dae`、Docs `255f221`。[Windows 双进程激活](https://github.com/wvjh3z/XFlClash/actions/runs/49505590992/job/152406811335) 通过；[Ubuntu 模块任务](https://github.com/wvjh3z/XFlClash/actions/runs/49505590992/job/152406811948#step:5:1) 通过工作流静态检查、准备固定 distributor 后，在 `Check shared release contracts` 失败，未到 SDK/Docs 检出、生成、分析及 Flutter 测试。`release-package.yml` 的矩阵前 `setup` 也执行 `python3 tool/check_release_workflow.py`，但先固定 Python 3.12，不能直接断定会复现本次 3.14 故障。本次未派发打包。
 

@@ -396,7 +396,7 @@ final class XboardServiceProvider
   }
 }
 
-String _$xboardServiceHash() => r'aa66c033024a07870b7ecc0642be40b58d48a353';
+String _$xboardServiceHash() => r'd6c15b786242bf79a030f0704b0471eac910d8cf';
 
 /// 注入的 TokenStorage（bootstrap step4 写真实实现：SecureStorage / AES-SharedPrefs / Memory）。
 ///
