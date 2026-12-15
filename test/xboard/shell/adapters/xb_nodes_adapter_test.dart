@@ -102,6 +102,20 @@ void main() {
     expect(g.currentSelected, '', reason: 'Upstream clears now in the tab projection');
   });
 
+  testWidgets('GLOBAL 只后移内置项，保留同名真实节点及其他策略的顺序', (tester) async {
+    final view = await pumpView(tester, const [
+      Group(name: 'GLOBAL', type: GroupType.Selector, all: [
+        Proxy(name: 'DIRECT', type: 'ss'),
+        Proxy(name: 'REJECT', type: 'Reject'),
+        Proxy(name: 'REJECT-DROP', type: 'RejectDrop'),
+        Proxy(name: 'Singapore', type: 'ss'),
+      ]),
+    ], mode: Mode.global);
+    final group = view.groups.single;
+    expect(group.nodeCount, 4);
+    expect(group.nodes.map((n) => n.name), ['DIRECT', 'REJECT-DROP', 'Singapore', 'REJECT']);
+  });
+
   testWidgets('selector 组 isUrlTest=false', (tester) async {
     final view = await pumpView(tester, [
       _group('手动组', GroupType.Selector, proxies: ['a']),

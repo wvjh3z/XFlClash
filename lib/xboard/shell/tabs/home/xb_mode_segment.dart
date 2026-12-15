@@ -61,14 +61,13 @@ class XbModeSegment extends ConsumerWidget {
             ),
             const SizedBox(height: 8),
           ],
-          // 原型 .modeseg：两段共用同一底色，仅移动选中描边。
+          // 原型 .modeseg：用浅色滑块指示当前模式，不绘制内外边框。
           Container(
             key: const ValueKey('xb-mode-surface'),
-            padding: const EdgeInsets.all(4),
+            padding: const EdgeInsets.all(5),
             decoration: BoxDecoration(
               color: tokens.actionSurface,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: tokens.line),
             ),
             child: LayoutBuilder(builder: (context, constraints) {
               final pillWidth = (constraints.maxWidth - 5) / 2;
@@ -86,11 +85,8 @@ class XbModeSegment extends ConsumerWidget {
                       child: DecoratedBox(
                         key: const ValueKey('xb-mode-indicator'),
                         decoration: BoxDecoration(
+                          color: tokens.modeSelection,
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: tokens.progressInk(scheme.primary),
-                            width: 1.25,
-                          ),
                         ),
                       ),
                     ),

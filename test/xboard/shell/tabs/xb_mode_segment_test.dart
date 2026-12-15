@@ -57,7 +57,7 @@ class _FakeAuth extends AuthStateNotifier {
 
 void main() {
   for (final brightness in Brightness.values) {
-    testWidgets('代理模式使用同色卡面与无阴影选中细框 $brightness', (tester) async {
+    testWidgets('代理模式使用无边框卡面和无阴影选中填充 $brightness', (tester) async {
       final tokens = brightness == Brightness.dark ? XbTokens.dark : XbTokens.light;
       await tester.pumpWidget(ProviderScope(
         overrides: [
@@ -73,15 +73,19 @@ void main() {
       final indicator = find.byKey(const ValueKey('xb-mode-indicator'));
       final frame = tester.widget<Container>(surface).decoration! as BoxDecoration;
       expect(frame.color, tokens.actionSurface);
+      expect(frame.border, isNull);
+      expect(frame.boxShadow, isNull);
       final size = tester.getSize(surface);
       for (final label in ['智能', '全局']) {
         if (label == '全局') await tester.tap(find.text(label));
         await tester.pumpAndSettle();
         final box = tester.widget<DecoratedBox>(indicator).decoration as BoxDecoration;
-        expect(box.color, isNull);
+        expect(box.color, brightness == Brightness.light
+            ? const Color(0xffffefeb) : const Color(0xff472722));
+        expect(box.border, isNull);
         expect(box.boxShadow, isNull);
-        expect(box.border!.top.width, 1.25);
-        expect(box.border!.top.color, tester.widget<Text>(find.text(label)).style!.color);
+        expect(tester.widget<Text>(find.text(label)).style!.color,
+            tokens.progressInk(const Color(0xffd92e1a)));
         expect(tester.getRect(indicator).contains(tester.getCenter(find.text(label))), isTrue);
         expect(tester.getSize(surface), size);
       }

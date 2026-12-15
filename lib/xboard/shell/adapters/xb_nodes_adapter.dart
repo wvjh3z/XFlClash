@@ -60,6 +60,21 @@ bool _isBuiltinName(String name, Iterable<Group> groups) {
   return true;
 }
 
+// Preserve the upstream sort and never rewrite the Core's candidate order.
+List<Proxy> _orderedMembers(Group group, Mode mode) {
+  if (mode != Mode.global || group.name != GroupName.GLOBAL.name) return group.all;
+  final routes = <Proxy>[];
+  final actions = <Proxy>[];
+  for (final proxy in group.all) {
+    if ((proxy.name == 'DIRECT' || proxy.name == 'REJECT') && _isBuiltin(proxy)) {
+      actions.add(proxy);
+    } else {
+      routes.add(proxy);
+    }
+  }
+  return routes..addAll(actions);
+}
+
 final _nodesOwnerAliveProvider = Provider<bool Function()>((ref) => () => ref.mounted);
 
 /// A fast reconnect or A → B → A must never revive an old pool. Listen only
@@ -460,7 +475,7 @@ class XbNodesAdapter {
     final mode = ref.watch(patchClashConfigProvider.select((s) => s.mode));
     // Upstream currentGroupsState/filterGroupsState already applies mode,
     // hidden flags and user filters. Do not filter hidden GLOBAL a second time.
-    final groups = tabState.groups.map(_toSummary).toList();
+    final groups = [for (final group in tabState.groups) _toSummary(group, mode)];
     return XbNodesView(
       groups: groups,
       isGlobal: mode == Mode.global,
@@ -592,17 +607,18 @@ class XbNodesAdapter {
     return '';
   }
 
-  XbGroupSummary _toSummary(Group group) {
+  XbGroupSummary _toSummary(Group group, Mode mode) {
     final kind = _kindOf(group.type);
+    final members = _orderedMembers(group, mode);
     return XbGroupSummary(
       name: group.name,
-      nodeCount: group.all.length,
+      nodeCount: members.length,
       currentSelected: group.now ?? '',
       isUrlTest: group.type == GroupType.URLTest,
       kind: kind,
       testUrl: group.testUrl,
       nodes: [
-        for (final p in group.all)
+        for (final p in members)
           XbNodeItem(name: p.name, type: p.type, testUrl: group.testUrl),
       ],
     );
@@ -934,7 +950,7 @@ class XbNodesAdapter {
     final container = ProviderScope.containerOf(ref.context, listen: false);
     await _delayTestPooled(
       container,
-      group.all,
+      _orderedMembers(group, ref.read(patchClashConfigProvider).mode),
       group.testUrl,
       onProgress: onProgress,
     );
@@ -1040,7 +1056,8 @@ class XbNodesAdapter {
     try {
       for (final group in groups) {
         if (!current()) break;
-        await _delayTestPooled(container, group.all, group.testUrl, sharedProbes: sharedProbes);
+        final members = _orderedMembers(group, container.read(patchClashConfigProvider).mode);
+        await _delayTestPooled(container, members, group.testUrl, sharedProbes: sharedProbes);
       }
     } finally {
       session.close();

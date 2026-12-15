@@ -117,14 +117,23 @@ void main() {
               type: GroupType.Selector,
               hidden: false,
               now: 'node-a',
-              all: const [Proxy(name: 'node-a', type: 'ss')],
+              all: const [
+                Proxy(name: 'DIRECT', type: 'Direct'),
+                Proxy(name: 'node-a', type: 'ss'),
+                Proxy(name: 'REJECT', type: 'Reject'),
+              ],
             ),
             const Group(
               name: 'GLOBAL',
               type: GroupType.Selector,
               hidden: true,
               now: 'node-b',
-              all: [Proxy(name: 'node-b', type: 'ss')],
+              all: [
+                Proxy(name: 'DIRECT', type: 'Direct'),
+                Proxy(name: 'node-b', type: 'ss'),
+                Proxy(name: 'REJECT', type: 'Reject'),
+                Proxy(name: 'node-d', type: 'ss'),
+              ],
             ),
             const Group(
               name: 'Hidden',
@@ -168,12 +177,9 @@ void main() {
                 for (final g in groups) ...[
                   selectedProxyNameProvider(g.name).overrideWithValue(g.now),
                   proxyNameProvider(g.name).overrideWithValue(null),
-                  for (final p in g.all)
-                    delayProvider(
-                      proxyName: p.name,
-                      testUrl: g.testUrl,
-                    ).overrideWithValue(48),
                 ],
+                for (final key in {for (final g in groups) for (final p in g.all) (p.name, g.testUrl)})
+                  delayProvider(proxyName: key.$1, testUrl: key.$2).overrideWithValue(48),
               ],
               child: MaterialApp(
                 theme: ThemeData(platform: platform),
@@ -226,15 +232,20 @@ void main() {
           }
           String active() =>
               tester.widget<XbNodeGroup>(find.byType(XbNodeGroup)).group.name;
+          Iterable<String> members() => tester.widget<XbNodeGroup>(find.byType(XbNodeGroup))
+              .group.nodes.map((node) => node.name);
           expect(
             active(),
             'GLOBAL',
           ); // Initial entry, even though business is first.
+          expect(members(), ['node-b', 'node-d', 'DIRECT', 'REJECT']);
+          expect(groups[1].all.first.name, 'DIRECT');
           expect(find.text('当前线路'), findsOneWidget);
           expect(find.byIcon(Icons.check), findsOneWidget);
           container.read(mode.notifier).state = Mode.rule;
           await tester.pumpAndSettle();
           expect(active(), business);
+          expect(members(), ['DIRECT', 'node-a', 'REJECT']);
           expect(find.text('当前线路'), findsOneWidget);
           expect(find.text('node-a', findRichText: true), findsOneWidget);
           expect(find.text('主策略'), findsOneWidget);
@@ -243,6 +254,7 @@ void main() {
           container.read(mode.notifier).state = Mode.global;
           await tester.pumpAndSettle();
           expect(active(), 'GLOBAL');
+          expect(members(), ['node-b', 'node-d', 'DIRECT', 'REJECT']);
           expect(find.text('当前线路'), findsOneWidget);
           expect(find.text('node-b', findRichText: true), findsOneWidget);
           expect(find.text('当前无可用线路'), findsNothing);

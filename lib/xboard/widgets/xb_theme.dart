@@ -52,6 +52,9 @@ class XbTokens {
       ? const Color(0xff1a1d23)
       : const Color(0xffffffff);
   Color get actionEdge => Color.alphaBlend(on.withValues(alpha: .12), line);
+  Color get modeSelection => this == dark
+      ? const Color(0xff472722)
+      : const Color(0xffffefeb);
   Color get alertInk => this == dark
       ? const Color(0xffff897b)
       : const Color(0xffc42c1a);
