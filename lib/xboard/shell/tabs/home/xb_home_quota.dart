@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -52,13 +54,14 @@ class XbHomeQuota extends ConsumerWidget {
     final account = stale || sub == null ? null : onTapAccount;
     final t = XbTokens.of(context);
     final alert = t.alertInk;
+    final cached = stale && sub != null;
     final volume = _QuotaChip(
       id: 'home-volume',
       icon: Icons.data_usage,
       label: valid ? _remainingLabel(sub.remainingBytes) : '剩余 —',
       action: level == null ? null : '重置',
       tone: level == 100 ? alert : t.onWarn,
-      stale: stale && sub != null,
+      stale: cached,
       onTap: level == null
           ? account
           : stale
@@ -91,7 +94,7 @@ class XbHomeQuota extends ConsumerWidget {
             final stacked = constraints.maxWidth < 270 || scaled > 15;
             if (preparing || visitor) {
               return SizedBox(
-                height: stacked ? 104 : 48,
+                height: stacked ? 2 * _chipHeight(context) + XbTokens.s2 : _chipHeight(context),
                 child: Center(
                   child: preparing
                       ? const Text('正在准备服务，请稍候…')
@@ -127,6 +130,10 @@ class XbHomeQuota extends ConsumerWidget {
     );
   }
 }
+
+// Reserve the same single line in both chips, including during a cache read.
+double _chipHeight(BuildContext context) =>
+    math.max(48.0, MediaQuery.textScalerOf(context).scale(12) * 1.5 + 22);
 
 String _remainingLabel(int bytes) {
   final value = xbGb(bytes);
@@ -170,7 +177,7 @@ class _QuotaChip extends StatelessWidget {
           customBorder: const StadiumBorder(),
           onTap: onTap,
           child: Container(
-            constraints: const BoxConstraints(minHeight: 48),
+            height: _chipHeight(context),
             padding: const EdgeInsets.symmetric(vertical: 4),
             child: Ink(
               decoration: ShapeDecoration(
@@ -200,31 +207,21 @@ class _QuotaChip extends StatelessWidget {
                         SizedBox(width: gap),
                       ],
                       Expanded(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (stale)
-                              Text(
-                                '上次资料',
-                                style: TextStyle(fontSize: 11, color: t.onv),
-                              ),
-                            FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                label,
-                                maxLines: 1,
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  color: ink,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
-                              ),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            stale ? '上次$label' : label,
+                            maxLines: 1,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: ink,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
-                          ],
+                          ),
                         ),
                       ),
                       if (action != null) ...[

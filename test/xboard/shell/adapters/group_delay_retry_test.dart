@@ -39,7 +39,7 @@ class _Core extends Mock implements CoreHandlerInterface {}
 class _Actions extends ProxiesAction {
   final selection = <String, String>{};
   @override void build() {}
-  @override void changeProxyDebounce(String groupName, String proxyName) {
+  @override void changeProxyDebounce(String groupName, String proxyName, {bool fastReadback = false}) {
     selection[groupName] = proxyName;
     ref.invalidate(selectedMapProvider);
   }

@@ -145,7 +145,10 @@ void main() {
   Widget app(Widget page) => MaterialApp(
         debugShowCheckedModeBanner: false,
         theme: ThemeData(useMaterial3: true, brightness: Brightness.light),
-        home: Scaffold(body: page),
+        home: XbBrandTheme(
+          brandColor: const Color(0xFFD92E1A),
+          child: Scaffold(body: page),
+        ),
       );
 
   testWidgets('套餐列表页 golden', (t) async {
@@ -229,10 +232,7 @@ void main() {
           userProfileProvider.overrideWith(
               (ref) async => throw Exception('network down')),
         ],
-        child: app(const XbBrandTheme(
-          brandColor: Color(0xFFD92E1A),
-          child: MineTab(),
-        )),
+        child: app(const MineTab()),
       ),
     );
     expect(t.takeException(), isNull);
@@ -242,7 +242,7 @@ void main() {
 
   testWidgets('首页点击重置流量只打开购买须知，取消返回首页', (t) async {
     final svc = _MockService();
-    when(svc.getPlans).thenAnswer((_) async => XbSuccess([_resetPlan]));
+    when(svc.getPlans).thenAnswer((_) async => const XbSuccess([_resetPlan]));
     await pumpHome(t, auth: AuthState.authenticated, core: CoreStatus.connected,
       isStart: true, service: svc,
       sub: _sub.copyWith(usedBytes: _sub.totalBytes * 9 ~/ 10, expiredAt: null, nextResetAt: null, resetDay: 6));
@@ -270,10 +270,7 @@ void main() {
         overrides: [
           authStateProvider.overrideWith(_GuestAuth.new),
         ],
-        child: app(XbBrandTheme(
-          brandColor: const Color(0xFFD92E1A),
-          child: MineTab(onTapLogin: () => loginRequests++),
-        )),
+        child: app(MineTab(onTapLogin: () => loginRequests++)),
       ),
     );
     expect(t.takeException(), isNull);

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:fl_clash/xboard/providers/network_recovery_provider.dart';
 import 'package:fl_clash/xboard/services/crisp_chat_driver.dart';
 import 'package:fl_clash/xboard/widgets/crisp_recovery_dialog.dart';
+import 'package:fl_clash/xboard/widgets/xb_theme.dart' show xbShowDialog;
 
 void main() {
   testWidgets('可达信号只恢复当前账号的失败客服会话', (tester) async {
@@ -13,7 +14,7 @@ void main() {
     CrispRecovery? result;
     await tester.pumpWidget(UncontrolledProviderScope(container: container, child: MaterialApp(home:
       Builder(builder: (ctx) => TextButton(onPressed: () async {
-        result = await showDialog<CrispRecovery>(context: ctx, builder: (_) =>
+        result = await xbShowDialog<CrispRecovery>(context: ctx, brandColor: const Color(0xffd92e1a), builder: (_) =>
           CrispRecoveryDialog(failure: CrispChatFailure.sessionNotReady, sessionIsCurrent: () => current));
       }, child: const Text('客服'))))));
     await tester.tap(find.text('客服'));
@@ -42,7 +43,8 @@ void main() {
             builder: (context) => TextButton(
               child: const Text('客服'),
               onPressed: () async {
-                chosen = await showDialog<CrispRecovery>(
+                chosen = await xbShowDialog<CrispRecovery>(
+                  brandColor: const Color(0xffd92e1a),
                   context: context,
                   builder: (_) => const CrispRecoveryDialog(
                     failure: CrispChatFailure.webView2Unavailable,

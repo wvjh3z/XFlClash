@@ -60,12 +60,20 @@ void main() {
       },
     );
 
+    test('layout-only styles use cloud white, authored palettes keep a neutral base', () {
+      String defaults(String css) => prepare('<style>$css</style><p>正文</p>')
+          .querySelector('style[data-xb-reader="defaults"]')!.text;
+      expect(defaults('p { margin: 0; line-height: 1.6 }'), contains('background: #f5f7fa'));
+      expect(defaults('body { COLOR: #222 }'), contains('background: #ffffff'));
+      expect(defaults('@import "article.css";'), contains('background: #ffffff'));
+    });
+
     test('unstyled editor fragments follow the selected theme', () {
       final light = prepare('<p>plain</p>');
       final dark = prepare('<p>plain</p>', dark: true);
       expect(
         light.querySelector('style[data-xb-reader="defaults"]')!.text,
-        contains('background: #ffffff'),
+        contains('background: #f5f7fa'),
       );
       expect(
         dark.querySelector('style[data-xb-reader="defaults"]')!.text,

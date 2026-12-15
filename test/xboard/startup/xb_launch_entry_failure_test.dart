@@ -5,12 +5,14 @@ import 'dart:io';
 
 import 'package:fl_clash/bootstrap.dart' show xbDataDirectoryLock;
 import 'package:fl_clash/common/path.dart';
+import 'package:fl_clash/l10n/l10n.dart' show AppLocalizations;
 import 'package:fl_clash/main.dart' as app;
 import 'package:fl_clash/pages/error.dart';
 import 'package:fl_clash/xboard/storage/committed_preferences_store.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import '../../helpers/fake_desktop_window.dart';
@@ -64,7 +66,25 @@ void main() {
         );
         expect(starts, 1);
         if (const bool.fromEnvironment('XB_FORM_A')) {
+          final screen = t.element(find.byType(InitErrorScreen));
+          final theme = prism.Theme.of(screen);
+          expect(theme.scaffoldBackgroundColor, const Color(0xfff5f7fa));
+          expect(theme.colorScheme.surfaceBright, const Color(0xffffffff));
           expect(calls.single.method, 'showStartupWindow');
+          final labels = AppLocalizations.of(screen);
+          await t.tap(find.text(labels.clearData));
+          await t.pumpAndSettle();
+          final panel = find.ancestor(
+            of: find.text(labels.clearDataAndExitTip),
+            matching: find.byType(prism.Surface),
+          );
+          expect(t.widgetList<prism.Surface>(panel).map((w) => w.color),
+              contains(const Color(0xffffffff)));
+          await t.tap(find.text(labels.cancel));
+          await t.pumpAndSettle();
+          expect(find.byType(InitErrorScreen), findsOneWidget);
+        } else {
+          expect(t.widget<InitErrorApp>(find.byType(InitErrorApp)).lightThemeBuilder, isNull);
         }
       } finally {
         FlutterError.onError = oldError;

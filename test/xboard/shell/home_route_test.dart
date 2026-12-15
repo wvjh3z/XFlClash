@@ -40,14 +40,23 @@ class _Core extends Fake implements CoreHandlerInterface {
   final picks = <String>[];
   final probes = <String>[];
   Completer<void>? hold;
+  Completer<void>? selectionAck;
+  Completer<void>? delayedReply;
+  String? reject;
+  int reads = 0;
 
   @override
   Future<ChangeProxyResult> changeProxy(ChangeProxyParams p) async {
     final target = groups.singleWhere((g) => g.name == p.groupName);
-    expect(target.all.any((n) => n.name == p.proxyName), isTrue);
+    if (!target.all.any((n) => n.name == p.proxyName)) {
+      throw StateError('Unknown fixture proxy: ${p.proxyName}');
+    }
     picks.add('${p.groupName}:${p.proxyName}');
+    if (p.proxyName == reject) throw StateError('Rejected selection');
+    if (selectionAck != null && picks.length == 1) await selectionAck!.future;
     groups = [for (final g in groups)
       if (g == target) g.copyWith(now: p.proxyName) else g];
+    if (delayedReply != null && picks.length == 1) await delayedReply!.future;
     return const ChangeProxyResult(changed: true);
   }
 
@@ -70,6 +79,7 @@ class _Actions extends ProxiesAction {
   final _Core core;
   @override
   Future<void> updateGroups() async {
+    core.reads++;
     ref.read(groupsProvider.notifier).value = core.groups;
   }
 }
@@ -137,7 +147,96 @@ void main() {
         addTearDown(XboardConfig.resetForTest);
       });
 
+      testWidgets('新选点已确认时，旧成功回执不重新发布旧线路', (t) async {
+        final core = _Core([_first]);
+        final reply = core.delayedReply = Completer<void>();
+        final c = _routes(core, {_entry: _a.name}, running: false);
+        await _show(t, c, _rows(_entry));
+        final action = c.read(proxiesActionProvider.notifier);
+        action.changeProxyDebounce(_entry, _b.name, fastReadback: true);
+        await t.pump(const Duration(milliseconds: 100));
+        expect(core.groups.first.now, _b.name);
+        action.changeProxyDebounce(_entry, _a.name, fastReadback: true);
+        await t.pump(const Duration(milliseconds: 100));
+        expect(core.groups.first.now, _a.name);
+        final reads = core.reads;
+        reply.complete();
+        await t.pump();
+        expect(core.reads, reads);
+        expect(c.read(selectedMapProvider)[_entry], _a.name);
+        expect(c.read(groupsProvider).first.now, _a.name);
+      });
+
+      for (final scenario in ['late success', 'profile changed', 'new pick pending']) {
+        testWidgets('先派发 B、后选 A 失败：$scenario', (t) async {
+          final core = _Core([_first])..reject = _a.name;
+          final ack = core.selectionAck = Completer<void>();
+          final c = _routes(core, {_entry: _a.name}, running: false);
+          await _show(t, c, _rows(_entry));
+          final action = c.read(proxiesActionProvider.notifier);
+          void pick(String name) => action.changeProxyDebounce(_entry, name, fastReadback: true);
+          pick(_b.name);
+          await t.pump(const Duration(milliseconds: 100));
+          pick(_a.name);
+          await t.pump(const Duration(milliseconds: 100));
+          expect(core.picks, ['$_entry:${_b.name}', '$_entry:${_a.name}']);
+          expect(c.read(groupsProvider).first.now, _a.name);
+          final reads = core.reads;
+          if (scenario == 'profile changed') {
+            final id = c.read(currentProfileIdProvider.notifier);
+            id.value = 3;
+            id.value = 2;
+          } else if (scenario == 'new pick pending') {
+            pick(_other);
+          }
+          ack.complete();
+          await t.pump();
+          await t.pump();
+          expect(core.groups.first.now, _b.name);
+          if (scenario == 'late success') {
+            expect(core.reads, reads + 1);
+            expect(c.read(selectedMapProvider)[_entry], _b.name);
+            expect(c.read(groupsProvider).first.now, _b.name);
+            final row = find.ancestor(of: find.text(_b.name, findRichText: true), matching: find.byType(InkWell)).first;
+            expect(find.descendant(of: row, matching: find.byIcon(Icons.check)), findsOneWidget);
+          } else {
+            expect(core.reads, reads);
+            expect(c.read(selectedMapProvider)[_entry], scenario == 'profile changed' ? _a.name : _other);
+            if (scenario == 'new pick pending') {
+              await t.pump(const Duration(milliseconds: 100));
+              expect(c.read(groupsProvider).first.now, _other);
+            }
+          }
+        });
+      }
+
       for (final type in [GroupType.Selector, GroupType.URLTest, GroupType.Fallback]) {
+        testWidgets('$type 100ms 内的连续选点只提交最后一次，成功即回读', (t) async {
+          final core = _Core([_first.copyWith(type: type)]);
+          final ack = core.selectionAck = Completer<void>();
+          final c = _routes(core, {}, running: false);
+          await _show(t, c, _rows(_entry));
+          await t.tap(find.text(_a.name, findRichText: true));
+          await t.pump(const Duration(milliseconds: 50));
+          await t.tap(find.text(_b.name, findRichText: true));
+          await t.pump(const Duration(milliseconds: 99));
+          expect(core.picks, isEmpty);
+          expect(c.read(groupsProvider).first.now, _a.name);
+          await t.pump(const Duration(milliseconds: 1));
+          await t.pump();
+          expect(core.picks, ['$_entry:${_b.name}']);
+          await t.pump(const Duration(milliseconds: 650));
+          expect(c.read(groupsProvider).first.now, _a.name);
+          final previous = find.ancestor(of: find.text(_a.name, findRichText: true), matching: find.byType(InkWell)).first;
+          expect(find.descendant(of: previous, matching: find.byIcon(Icons.check)), findsOneWidget);
+          ack.complete();
+          await t.pump();
+          await t.pump();
+          expect(c.read(groupsProvider).first.now, _b.name);
+          final row = find.ancestor(of: find.text(_b.name, findRichText: true), matching: find.byType(InkWell)).first;
+          expect(find.descendant(of: row, matching: find.byIcon(Icons.check)), findsOneWidget);
+        });
+
         for (final stale in [false, true]) {
           testWidgets('$type removed member, saved pick=$stale', (t) async {
             final core = _Core([_first.copyWith(type: type)]);

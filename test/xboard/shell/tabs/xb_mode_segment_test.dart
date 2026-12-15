@@ -14,6 +14,7 @@ import 'package:fl_clash/providers/config.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_mode_segment.dart';
 import 'package:fl_clash/xboard/shell/adapters/xb_mode_adapter.dart';
+import 'package:fl_clash/xboard/widgets/xb_theme.dart' show XbTokens, buildXbTheme;
 
 final _mode = StateProvider<XbMode?>((ref) => XbMode.smart);
 
@@ -55,6 +56,37 @@ class _FakeAuth extends AuthStateNotifier {
 }
 
 void main() {
+  for (final brightness in Brightness.values) {
+    testWidgets('代理模式使用同色卡面与无阴影选中细框 $brightness', (tester) async {
+      final tokens = brightness == Brightness.dark ? XbTokens.dark : XbTokens.light;
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          xbModeAdapterProvider.overrideWithValue(_ModeAdapter()),
+          authStateProvider.overrideWith(() => _FakeAuth(AuthState.authenticated)),
+        ],
+        child: MaterialApp(
+          theme: buildXbTheme(brandColor: const Color(0xffd92e1a), brightness: brightness),
+          home: const Scaffold(body: XbModeSegment()),
+        ),
+      ));
+      final surface = find.byKey(const ValueKey('xb-mode-surface'));
+      final indicator = find.byKey(const ValueKey('xb-mode-indicator'));
+      final frame = tester.widget<Container>(surface).decoration! as BoxDecoration;
+      expect(frame.color, tokens.actionSurface);
+      final size = tester.getSize(surface);
+      for (final label in ['智能', '全局']) {
+        if (label == '全局') await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+        final box = tester.widget<DecoratedBox>(indicator).decoration as BoxDecoration;
+        expect(box.color, isNull);
+        expect(box.boxShadow, isNull);
+        expect(box.border!.top.width, 1.25);
+        expect(box.border!.top.color, tester.widget<Text>(find.text(label)).style!.color);
+        expect(tester.getRect(indicator).contains(tester.getCenter(find.text(label))), isTrue);
+        expect(tester.getSize(surface), size);
+      }
+    });
+  }
   for (final reducedMotion in [false, true]) {
     testWidgets('mode thumb slides and reverses without delaying actions, reduced=$reducedMotion', (tester) async {
       final adapter = _ModeAdapter();

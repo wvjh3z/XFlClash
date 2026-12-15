@@ -1002,7 +1002,7 @@ class XbNodesAdapter {
     // v0.9.1 changeProxyDebounce owns the optimistic selection and rollback.
     ref
         .read(proxiesActionProvider.notifier)
-        .changeProxyDebounce(groupName, next);
+        .changeProxyDebounce(groupName, next, fastReadback: true);
     // The optimistic write precedes debounce. Only sample a pick already
     // reflected in the home path (including nested groups). If the write or
     // computed `now` arrives later, the route listener invalidates the old

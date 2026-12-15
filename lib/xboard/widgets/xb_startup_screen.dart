@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'xb_theme.dart' show XbTokens;
 
 /// This screen must work without a ProviderContainer, disk access or account.
 class XbStartupScreen extends StatefulWidget {
@@ -44,7 +45,7 @@ class _XbStartupScreenState extends State<XbStartupScreen> {
   Widget build(BuildContext context) => MaterialApp(
     title: widget.name,
     debugShowCheckedModeBanner: false,
-    theme: ThemeData.light(),
+    theme: ThemeData.light().copyWith(scaffoldBackgroundColor: XbTokens.light.sf),
     darkTheme: ThemeData.dark(),
     home: Scaffold(body: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
       Text(widget.name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),

@@ -76,6 +76,14 @@ Future<T?> showXbBottomSheet<T>({
   );
 }
 
+/// 三个认证入口共用遮罩；说明弹窗继续使用原有主题。
+Future<void> showXbAuthSheet(BuildContext context, WidgetBuilder builder) =>
+    showXbBottomSheet<void>(
+      context: context,
+      barrierColor: XbTokens.loginScrim,
+      builder: builder,
+    );
+
 /// 形态 A 说明弹窗入口（语义别名）：等价 [showXbBottomSheet]，已响应式（桌面居中 / 移动 sheet）。
 /// 保留独立名仅为「纯信息说明弹窗」语义可读性，行为与 showXbBottomSheet 完全一致。
 Future<T?> showXbInfoPopup<T>({
@@ -94,16 +102,10 @@ class XbSheetScaffold extends StatelessWidget {
     this.badge,
     this.banner,
     this.footer,
-    this.fieldFillColor,
-    this.fieldBorderColor,
   });
 
   final String title;
   final List<Widget> children;
-
-  /// 仅覆盖表单填充和常态描边，聚焦与错误状态沿用品牌主题。
-  final Color? fieldFillColor;
-  final Color? fieldBorderColor;
 
   /// 可选副标题（标题下方居中小字，原型 .s2）。
   final String? subtitle;
@@ -121,17 +123,18 @@ class XbSheetScaffold extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final tokens = XbTokens.of(context);
     final fieldBorder = OutlineInputBorder(
       borderRadius: BorderRadius.circular(XbTokens.rMd),
       borderSide: BorderSide(
-        color: fieldBorderColor ?? XbTokens.of(context).line,
+        color: tokens.actionEdge,
         width: 1.5,
       ),
     );
     final theme = Theme.of(context);
     return Theme(
       data: theme.copyWith(inputDecorationTheme: theme.inputDecorationTheme.copyWith(
-        fillColor: fieldFillColor,
+        filled: true, fillColor: tokens.actionSurface,
         border: fieldBorder, enabledBorder: fieldBorder,
       )),
       child: Padding(
@@ -333,6 +336,7 @@ class XbEmailAccountField extends StatelessWidget {
       Widget suffix() => DropdownButtonFormField<String>(
         key: ValueKey('${choices.join(',')}|$selected'),
         initialValue: selected, isExpanded: true, itemHeight: null,
+        dropdownColor: XbTokens.of(context).actionSurface,
         decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 16)),
         items: [for (final s in choices) DropdownMenuItem(value: s, child: Text('@$s'))],
         enabled: enabled,
@@ -399,8 +403,8 @@ class XbVerifyCodeField extends StatelessWidget {
     final send = OutlinedButton(
       style: OutlinedButton.styleFrom(
         minimumSize: const Size(0, 50), padding: const EdgeInsets.symmetric(horizontal: 16),
-        foregroundColor: brand, backgroundColor: Color.lerp(t.sfc, brand, .09),
-        disabledForegroundColor: t.onv, disabledBackgroundColor: t.sfc,
+        foregroundColor: brand, backgroundColor: Color.lerp(t.actionSurface, brand, .09),
+        disabledForegroundColor: t.onv, disabledBackgroundColor: t.actionSurface,
         side: BorderSide(color: Color.lerp(t.line, brand, .28)!, width: 1.5),
         textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(fontSize: 13.5, fontWeight: FontWeight.w600),
       ),

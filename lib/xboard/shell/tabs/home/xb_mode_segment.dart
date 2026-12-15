@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/widgets/xb_theme.dart' show XbTokens;
 
 import '../../adapters/xb_mode_adapter.dart';
 import 'mode_info_dialog.dart';
@@ -27,6 +28,7 @@ class XbModeSegment extends ConsumerWidget {
     final adapter = ref.watch(xbModeAdapterProvider);
     final mode = adapter.currentMode(ref);
     final scheme = Theme.of(context).colorScheme;
+    final tokens = XbTokens.of(context);
 
     // 游客态 dim（R3.6）：未登录时控件半透明（仍可点，仅视觉弱化，与原型一致）。
     final isGuest = ref.watch(authStateProvider) != AuthState.authenticated;
@@ -59,13 +61,14 @@ class XbModeSegment extends ConsumerWidget {
             ),
             const SizedBox(height: 8),
           ],
-          // 自定义胶囊段（原型 .modeseg）：圆角槽 + 选中态主题色高亮卡，替代原生 SegmentedButton。
+          // 原型 .modeseg：两段共用同一底色，仅移动选中描边。
           Container(
+            key: const ValueKey('xb-mode-surface'),
             padding: const EdgeInsets.all(4),
             decoration: BoxDecoration(
-              color: scheme.surfaceContainerHighest,
+              color: tokens.actionSurface,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: scheme.outlineVariant),
+              border: Border.all(color: tokens.line),
             ),
             child: LayoutBuilder(builder: (context, constraints) {
               final pillWidth = (constraints.maxWidth - 5) / 2;
@@ -83,15 +86,11 @@ class XbModeSegment extends ConsumerWidget {
                       child: DecoratedBox(
                         key: const ValueKey('xb-mode-indicator'),
                         decoration: BoxDecoration(
-                          color: scheme.surfaceContainerLowest,
                           borderRadius: BorderRadius.circular(10),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.06),
-                              blurRadius: 4,
-                              offset: const Offset(0, 1),
-                            ),
-                          ],
+                          border: Border.all(
+                            color: tokens.progressInk(scheme.primary),
+                            width: 1.25,
+                          ),
                         ),
                       ),
                     ),
@@ -144,7 +143,9 @@ class _ModePill extends StatelessWidget {
         child: TweenAnimationBuilder<Color?>(
           duration: MediaQuery.disableAnimationsOf(context)
               ? Duration.zero : const Duration(milliseconds: 240),
-          tween: ColorTween(end: selected ? scheme.primary : scheme.onSurfaceVariant),
+          tween: ColorTween(end: selected
+              ? XbTokens.of(context).progressInk(scheme.primary)
+              : scheme.onSurfaceVariant),
           builder: (context, color, _) => Semantics(
             selected: selected,
             button: true,

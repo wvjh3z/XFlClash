@@ -29,7 +29,7 @@ Future<void> pumpHome(
   expect(find.text('商店').hitTestable(), findsOneWidget);
   expect(find.byType(XbLineCard), auth == AuthState.authenticated ? findsOneWidget : findsNothing);
   expect(Theme.of(tester.element(find.byType(Scaffold).first)).scaffoldBackgroundColor,
-      const Color(0xFFEEEEEE));
+      const Color(0xFFF5F7FA));
 }
 
 void main() {

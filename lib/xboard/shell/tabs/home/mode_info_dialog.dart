@@ -12,10 +12,9 @@ Future<void> showModeInfoDialog(BuildContext context) => xbShowDialog<void>(
   brandColor: Color(XboardConfig.current.brandColor),
   builder: (context) {
     final tokens = XbTokens.of(context);
-    final dark = Theme.of(context).brightness == Brightness.dark;
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-      backgroundColor: dark ? tokens.card : Colors.white,
+      backgroundColor: tokens.card,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(XbTokens.rLg),

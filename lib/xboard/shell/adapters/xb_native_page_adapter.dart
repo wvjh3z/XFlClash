@@ -2,7 +2,7 @@
 ///
 /// **职责（风险②b 收口）**：把「从自定义壳 push FlClash 原生页」收口。形态 A「我的 → 设置」
 /// 用形态 A 风格的设置列表页（`XbSettingsPage`，组件库样式），其各条目 push 进 FlClash
-/// 原生子页（主题 / 备份 / 访问控制 / 配置 / 应用设置 / 关于 等）—— 深层编辑页保留 FlClash
+/// 原生子页（主题 / 访问控制 / 配置 / 应用设置 / 关于 等）—— 深层编辑页保留 FlClash
 /// 原貌（复杂原生屏，加而不改），只有设置「列表」本身按原型重做。
 ///
 /// Tab / 设置页不直接 import `lib/views/**`，全部经本适配器收口（适配层铁律）。本文件是
@@ -17,7 +17,6 @@ import 'package:fl_clash/views/disclaimer.dart' show requestDisclaimerConsent;
 import 'package:fl_clash/views/about.dart' show AboutView;
 import 'package:fl_clash/views/access.dart' show AccessView;
 import 'package:fl_clash/views/config/general.dart' show GeneralView;
-import 'package:fl_clash/views/backup_and_restore.dart' show BackupAndRestore;
 import 'package:fl_clash/views/config/advanced.dart' show AdvancedConfigView;
 import 'package:fl_clash/features/connection/connection_filters.dart' show ConnectionStatus;
 import 'package:fl_clash/views/connection/requests.dart' show RequestsView;
@@ -47,9 +46,6 @@ class XbNativePageAdapter {
     prism.ThemeMode.light => '浅色',
     prism.ThemeMode.dark => '深色',
   };
-
-  Future<void> openBackup(BuildContext context) =>
-      _push(context, const BackupAndRestore());
 
   Future<void> openAccessControl(BuildContext context) =>
       _push(context, const AccessView());

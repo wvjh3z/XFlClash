@@ -102,8 +102,9 @@ Future<void> pumpNodes(
       child: MaterialApp(
         debugShowCheckedModeBanner: false,
         theme: ThemeData(useMaterial3: true, brightness: Brightness.light),
-        home: Scaffold(
-          body: XbBrandTheme(brandColor: const Color(0xFFD92E1A), child: NodesTab(onTapLogin: onLogin)),
+        home: XbBrandTheme(
+          brandColor: const Color(0xFFD92E1A),
+          child: Scaffold(body: NodesTab(onTapLogin: onLogin)),
         ),
       ),
     ),

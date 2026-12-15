@@ -21,10 +21,7 @@ import 'sheet_scaffold.dart';
 
 /// 弹出忘记密码 sheet。
 Future<void> showForgotPwdSheet(BuildContext context) {
-  return showXbBottomSheet(
-    context: context,
-    builder: (_) => const ForgotPwdSheet(),
-  );
+  return showXbAuthSheet(context, (_) => const ForgotPwdSheet());
 }
 
 /// 忘记密码 sheet。

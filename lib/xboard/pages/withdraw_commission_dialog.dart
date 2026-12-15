@@ -488,9 +488,9 @@ class _WithdrawCommissionDialogState
       width: double.infinity,
       padding: EdgeInsets.symmetric(horizontal: prominent ? 0 : 11, vertical: 12),
       decoration: prominent ? null : BoxDecoration(
-        color: t.sfc,
+        color: t.actionSurface,
         borderRadius: BorderRadius.circular(XbTokens.rMd),
-        border: Border.all(color: t.line, width: 1.5),
+        border: Border.all(color: t.actionEdge),
       ),
       child: Table(
         defaultVerticalAlignment: TableCellVerticalAlignment.middle,
@@ -546,6 +546,7 @@ class _WithdrawCommissionDialogState
           _payoutField(context, '收款方式',
             child: DropdownButtonHideUnderline(
               child: DropdownButton<String>(
+                dropdownColor: XbTokens.of(context).actionSurface,
                 value: _method,
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: t.on, fontSize: 13),
                 hint: Text('请选择收款方式',
@@ -616,9 +617,9 @@ class _WithdrawCommissionDialogState
       constraints: const BoxConstraints(minHeight: 48),
       padding: const EdgeInsets.symmetric(horizontal: 11),
       decoration: BoxDecoration(
-        color: t.sfc,
+        color: t.actionSurface,
         borderRadius: BorderRadius.circular(XbTokens.rMd),
-        border: Border.all(color: t.line, width: 1.5),
+        border: Border.all(color: t.actionEdge),
       ),
       child: Row(children: [
         Text(label, style: TextStyle(fontSize: 13, color: t.onv)),

@@ -15,7 +15,7 @@ import 'xb_legacy_material.dart';
 
 /// 原型设计 token（full.html `:root` 浅色 / `.screen.dark` 深色）。
 ///
-/// 硬钉值（不走 M3 算法），保证中性底是干净灰、不泛品牌色相；圆角/阴影/间距全部对齐原型。
+/// 固定表面色不随 M3 品牌种子染色；圆角/阴影/间距对齐原型。
 class XbTokens {
   const XbTokens({
     required this.sf,
@@ -140,18 +140,19 @@ class XbTokens {
   // —— 尺寸 ——
   static const double hButton = 52; // .go / .b（原型统一按钮高 52）
   static const double hCta = 52; // .cta（与所有主按钮统一 52）
+  static const double accountCardHeight = 128;
+  static const double desktopAccountCardHeight = 136;
 
-  // 借鉴 Prism 的 T94 页面 / T98 纸白层级，采用固定中性灰近似值，
-  // 不随品牌 seed 染色；内嵌容器约 T90，与页面和卡片保持区分。
+  // 云雾白：页面、白色卡面和内嵌控件分层，不随品牌 seed 染色。
   static const light = XbTokens(
-    sf: Color(0xFFEEEEEE),
-    sf2: Color(0xFFF9F9F9),
-    card: Color(0xFFF9F9F9),
-    sfc: Color(0xFFE2E2E2),
-    on: Color(0xFF11141B),
-    onv: Color(0xFF565D6B), // 次要文字（精致化：6A7180→565D6B，白底对比度 ~4.6→~6:1）
-    line: Color(0xFFDEDEDE),
-    hair: Color(0xFFE8E8E8),
+    sf: Color(0xFFF5F7FA),
+    sf2: Colors.white,
+    card: Colors.white,
+    sfc: Color(0xFFEBEFF4),
+    on: Color(0xFF161922),
+    onv: Color(0xFF536072),
+    line: Color(0xFFDFE4EA),
+    hair: Color(0xFFE9EDF2),
     shadow1: [
       BoxShadow(
           color: Color(0x0A0F172A), blurRadius: 16, offset: Offset(0, 6), spreadRadius: -8),
@@ -224,7 +225,9 @@ ThemeData buildXbTheme({required Color brandColor, required Brightness brightnes
   final scheme = brand.copyWith(
     primary: brandColor,
     onPrimary: Colors.white,
-    surface: t.sf,
+    // Material's text-edit toolbar reads surface (Android) or cardColor
+    // (desktop). Page and canvas backgrounds are set separately below.
+    surface: isLight ? t.card : t.sf,
     surfaceBright: isLight ? t.card : brand.surfaceBright,
     surfaceDim: isLight ? t.sfc : brand.surfaceDim,
     onSurface: t.on,
@@ -279,6 +282,10 @@ ThemeData buildXbTheme({required Color brandColor, required Brightness brightnes
 
   return base.copyWith(
     scaffoldBackgroundColor: t.sf,
+    canvasColor: t.sf,
+    popupMenuTheme: isLight
+        ? PopupMenuThemeData(color: t.card, surfaceTintColor: Colors.transparent)
+        : null,
     extensions: [_XbTokensExt(t)],
     textTheme: textTheme,
 
@@ -313,7 +320,7 @@ ThemeData buildXbTheme({required Color brandColor, required Brightness brightnes
         textStyle: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
       ),
     ),
-    // 卡片（.card）：柔白底，圆角使用共享 token（surfaceTint 关闭 M3 染色）。
+    // 卡片（.card）：浅色纯白，圆角使用共享 token（surfaceTint 关闭 M3 染色）。
     cardTheme: CardThemeData(
       color: t.card,
       surfaceTintColor: Colors.transparent,

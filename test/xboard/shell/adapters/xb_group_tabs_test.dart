@@ -280,6 +280,8 @@ void main() {
     final chipContext = tester.element(find.byType(prism.Card).first);
     expect(prism.Theme.of(chipContext).colorScheme.surfaceBright,
         material.Theme.of(chipContext).colorScheme.surfaceContainerLow);
+    expect(prism.Theme.of(chipContext).scaffoldBackgroundColor,
+        material.Theme.of(chipContext).scaffoldBackgroundColor);
     expect(find.text('action:${fixture.groups.first.name}'), findsOneWidget);
     await openMenu(tester);
     await pickLast(tester, fixture);

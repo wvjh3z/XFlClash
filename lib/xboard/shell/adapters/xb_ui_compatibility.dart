@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart' as material;
 import 'package:prism_ui/prism_ui.dart' as prism;
 import '../../widgets/xb_legacy_material.dart';
+import '../../widgets/xb_theme.dart' show XbTokens;
 
 material.ColorScheme xbMaterialColorScheme(prism.ColorScheme source) =>
     material.ColorScheme(
@@ -57,7 +58,14 @@ material.ColorScheme xbMaterialColorScheme(prism.ColorScheme source) =>
 material.ThemeData xbMaterialHostTheme(prism.ThemeData source) =>
     material.ThemeData(
       useMaterial3: true,
-      colorScheme: xbMaterialColorScheme(source.colorScheme),
+      colorScheme: source.brightness == Brightness.light
+          ? xbMaterialColorScheme(source.colorScheme).copyWith(
+              surface: XbTokens.light.card,
+              surfaceContainer: XbTokens.light.card,
+              surfaceContainerHigh: XbTokens.light.card,
+            )
+          : xbMaterialColorScheme(source.colorScheme),
+      canvasColor: source.brightness == Brightness.light ? XbTokens.light.sf : null,
       platform: source.platform,
       fontFamily: source.fontFamily,
       fontFamilyFallback: source.fontFamilyFallback,
@@ -72,6 +80,30 @@ material.ThemeData xbMaterialHostTheme(prism.ThemeData source) =>
       },
     );
 
+/// Prism uses surfaceContainer for pages and surfaceBright for cards.
+/// Usable before the Navigator, preferences and account providers exist.
+prism.ThemeData xbPrismSurfaceTheme(prism.ThemeData source) {
+  if (source.brightness == Brightness.dark) return source;
+  const colors = XbTokens.light;
+  return source.copyWith(
+    scaffoldBackgroundColor: colors.sf,
+    colorScheme: source.colorScheme.copyWith(
+      surface: colors.sf,
+      surfaceContainer: colors.sf,
+      surfaceContainerLow: colors.card,
+      surfaceContainerLowest: colors.card,
+      surfaceBright: colors.card,
+      surfaceDim: colors.sfc,
+      surfaceContainerHigh: colors.sfc,
+      surfaceContainerHighest: colors.sfc,
+      onSurface: colors.on,
+      onSurfaceVariant: colors.onv,
+      outlineVariant: colors.line,
+      surfaceTint: const Color(0x00000000),
+    ),
+  );
+}
+
 /// Above the Navigator so pushed brand routes share the same Material host.
 class XbUiCompatibilityHost extends StatelessWidget {
   const XbUiCompatibilityHost({super.key, required this.child});
@@ -79,10 +111,14 @@ class XbUiCompatibilityHost extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => material.Theme(
-    data: xbMaterialHostTheme(prism.Theme.of(context)),
-    child: material.ScaffoldMessenger(
-      child: xbLegacyMaterial(child),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final theme = xbPrismSurfaceTheme(prism.Theme.of(context));
+    return prism.Theme(
+      data: theme,
+      child: material.Theme(
+        data: xbMaterialHostTheme(theme),
+        child: material.ScaffoldMessenger(child: xbLegacyMaterial(child)),
+      ),
+    );
+  }
 }

@@ -8,6 +8,7 @@ import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart'
     show subscriptionFirstFrameProvider;
 import 'package:fl_clash/xboard/sdk/secure_storage_token_storage.dart';
+import 'package:fl_clash/xboard/shell/adapters/xb_ui_compatibility.dart' show xbPrismSurfaceTheme;
 import 'package:fl_clash/xboard/startup/windows_data_activation.dart';
 import 'package:fl_clash/xboard/startup/xb_launch_session.dart';
 import 'package:fl_clash/xboard/storage/brand_paths.dart' show isolatedDesktopBrand;
@@ -141,6 +142,7 @@ Widget initFailureApp(
 }) {
   commonPrint.log('Startup failed: $error\n$stack', logLevel: LogLevel.error);
   return InitErrorApp(
+    lightThemeBuilder: XboardConfig.brandShellEnabled ? xbPrismSurfaceTheme : null,
     error: error,
     stack: stack,
     onClearData: () async {

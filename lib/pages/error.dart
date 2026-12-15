@@ -14,6 +14,7 @@ class InitErrorApp extends StatelessWidget {
   final StackTrace stack;
   final AsyncCallback onClearData;
   final AsyncCallback onExit;
+  final ThemeData Function(ThemeData)? lightThemeBuilder;
 
   const InitErrorApp({
     super.key,
@@ -21,6 +22,7 @@ class InitErrorApp extends StatelessWidget {
     required this.stack,
     required this.onClearData,
     required this.onExit,
+    this.lightThemeBuilder,
   });
 
   ThemeData _theme(Brightness brightness) {
@@ -34,10 +36,11 @@ class InitErrorApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final light = _theme(Brightness.light);
     return PrismApp(
       debugShowCheckedModeBanner: false,
       title: appName,
-      theme: _theme(Brightness.light),
+      theme: lightThemeBuilder?.call(light) ?? light,
       darkTheme: _theme(Brightness.dark),
       localizationsDelegates: const [
         appLocalizationsDelegate,

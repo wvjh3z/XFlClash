@@ -3,6 +3,7 @@ import 'package:fl_clash/xboard/models/tutorial_package.dart';
 import 'package:fl_clash/xboard/services/xb_update_probe.dart';
 import 'package:fl_clash/xboard/util/tutorial_html.dart';
 import 'package:fl_clash/xboard/widgets/tutorial_download_dialog.dart';
+import 'package:fl_clash/xboard/widgets/xb_theme.dart' show xbDialogRoute;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart';
@@ -11,6 +12,15 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mocktail/mocktail.dart';
 
 class _Probe extends Mock implements XbUpdateSourceProbe {}
+
+Future<void> _openDownload(BuildContext context, bool Function() active) =>
+    Navigator.of(context, rootNavigator: true).push(xbDialogRoute<void>(
+      context: context,
+      brandColor: const Color(0xffd92e1a),
+      builder: (_) => TutorialDownloadDialog(
+        package: TutorialPackage.android64, ownerActive: active,
+      ),
+    ));
 
 void main() {
   for (final active in [true, false]) {
@@ -24,8 +34,7 @@ void main() {
           return result.future;
         }),
       ], child: MaterialApp(home: Builder(builder: (context) => TextButton(
-        onPressed: () => showDialog<void>(context: context, builder: (_) =>
-            TutorialDownloadDialog(package: TutorialPackage.android64, ownerActive: () => ownerActive)),
+        onPressed: () => _openDownload(context, () => ownerActive),
         child: const Text('教程原文'))))));
       await t.tap(find.text('教程原文'));
       await t.pump();
@@ -69,8 +78,7 @@ void main() {
       xbUpdateSourceProbeFactoryProvider.overrideWithValue(() => probe),
       tutorialLaunchProvider.overrideWithValue((url) async { opened.add(url); return true; }),
     ], child: MaterialApp(home: Builder(builder: (context) => TextButton(
-      onPressed: () => showDialog<void>(context: context, builder: (_) =>
-          TutorialDownloadDialog(package: TutorialPackage.android64, ownerActive: () => true)),
+      onPressed: () => _openDownload(context, () => true),
       child: const Text('教程原文'))))));
     await t.tap(find.text('教程原文')); await t.pump(); await t.pump(const Duration(milliseconds: 300));
     final back = find.widgetWithText(OutlinedButton, '返回教程');

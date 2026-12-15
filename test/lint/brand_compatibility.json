@@ -242,7 +242,7 @@
       "icon: Icons.network_ping,"
     ],
     "lib/xboard/shell/tabs/mine/mine_tab.dart": [
-      "const Icon(Icons.cloud_off_outlined),",
+      "Icon(Icons.cloud_off_outlined),",
       "icon: refreshing ? null : Icon(Icons.refresh, size: 16, color: color),",
       "child: Icon(Icons.content_copy, size: 15, color: white70),",
       "_InfoRow(icon: Icons.event, text: expiry, color: white70),",
@@ -276,7 +276,6 @@
       "icon: Icons.language,",
       "icon: Icons.palette_outlined,",
       "const Icon(Icons.chevron_right, size: 20),",
-      "icon: Icons.cloud_sync_outlined,",
       "icon: Icons.apps,",
       "icon: Icons.edit_outlined,",
       "icon: Icons.build_outlined,",
@@ -929,7 +928,6 @@
       "fontWeight: FontWeight.w700,"
     ],
     "lib/xboard/shell/tabs/home/xb_home_quota.dart": [
-      "style: TextStyle(fontSize: 11, color: t.onv),",
       "fontSize: 12,",
       "fontWeight: FontWeight.w600,",
       "fontSize: 12,",
@@ -971,7 +969,7 @@
       "fontSize: 13,"
     ],
     "lib/xboard/shell/tabs/mine/mine_tab.dart": [
-      "const Text('账号资料同步失败', style: TextStyle(fontWeight: FontWeight.w600)),",
+      "Text('账号资料同步失败', style: TextStyle(fontWeight: FontWeight.w600)),",
       "final text = TextStyle(color: ink, fontSize: 10);",
       "Text('我的', style: Theme.of(context).textTheme.headlineSmall),",
       "fontSize: large ? 17 : 15,",

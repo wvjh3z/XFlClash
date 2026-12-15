@@ -30,16 +30,16 @@ String buildTutorialHtml(
   }
   final document = html.parse(body);
   final base = _resourceBase(document, resourceBase);
+  // Layout-only CSS can follow the reader palette. External CSS and imports
+  // may provide a paired foreground/background that we cannot inspect here.
+  final palette = RegExp(
+    r'(?:^|[;{])\s*(?:color|background(?:-color)?)\s*:|@import\b',
+    caseSensitive: false,
+  );
   final authoredColors =
-      document.querySelector('style, link[rel="stylesheet"]') != null ||
-      document
-          .querySelectorAll('[style]')
-          .any(
-            (element) => RegExp(
-              r'(?:^|;)\s*(?:color|background(?:-color)?)\s*:',
-              caseSensitive: false,
-            ).hasMatch(element.attributes['style'] ?? ''),
-          );
+      document.querySelector('link[rel="stylesheet"]') != null ||
+      document.querySelectorAll('style').any((e) => palette.hasMatch(e.text)) ||
+      document.querySelectorAll('[style]').any((e) => palette.hasMatch(e.attributes['style']!));
 
   for (final element in document.querySelectorAll('*').toList()) {
     final tag = element.localName ?? '';
@@ -163,7 +163,7 @@ String buildTutorialHtml(
   );
   final defaults = Element.tag('style')
     ..attributes['data-xb-reader'] = 'defaults'
-    ..text = _defaultCss(isDark && !authoredColors);
+    ..text = _defaultCss(isDark && !authoredColors, authoredColors: authoredColors);
   final charset = Element.tag('meta')..attributes['charset'] = 'utf-8';
   final viewport = Element.tag('meta')
     ..attributes['name'] = 'viewport'
@@ -396,14 +396,14 @@ String? _decodeStringLiteral(String literal) {
   return result.toString();
 }
 
-String _defaultCss(bool dark) =>
+String _defaultCss(bool dark, {required bool authoredColors}) =>
     '''
 html { color-scheme: ${dark ? 'dark' : 'light'}; }
 body { margin: 0; padding: 20px; box-sizing: border-box;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 15px; line-height: 1.75; overflow-wrap: anywhere;
-  background: ${dark ? '#111318' : '#ffffff'};
-  color: ${dark ? '#e5e7eb' : '#202124'}; }
+  background: ${dark ? '#111318' : authoredColors ? '#ffffff' : '#f5f7fa'};
+  color: ${dark ? '#e5e7eb' : authoredColors ? '#202124' : '#161922'}; }
 img, video { max-width: 100%; height: auto; }
 img { cursor: zoom-in; }
 pre { overflow-x: auto; overflow-wrap: normal; }

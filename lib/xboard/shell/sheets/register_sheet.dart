@@ -25,10 +25,7 @@ import 'sheet_scaffold.dart';
 
 /// 弹出注册 sheet。
 Future<void> showRegisterSheet(BuildContext context) {
-  return showXbBottomSheet(
-    context: context,
-    builder: (_) => const RegisterSheet(),
-  );
+  return showXbAuthSheet(context, (_) => const RegisterSheet());
 }
 
 /// 注册 sheet。

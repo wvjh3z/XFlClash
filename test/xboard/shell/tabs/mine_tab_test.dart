@@ -29,6 +29,7 @@ import 'package:fl_clash/xboard/shell/widgets/xb_nav_rail.dart';
 import 'package:fl_clash/xboard/widgets/xb_components.dart'
     show XbListCard, XbSkeletonBar, XbSyncBanner;
 import 'package:fl_clash/xboard/widgets/xb_plan_notice_card.dart';
+import '../../golden/golden_environment.dart' show loadGoldenFonts;
 
 class _MockService extends Mock implements XboardService {}
 class _DisplayService extends Mock implements XboardService, XboardDisplayReads {}
@@ -98,18 +99,24 @@ Future<void> pumpMine(
 
 void main() {
   const gb = 1024 * 1024 * 1024;
+  setUpAll(loadGoldenFonts);
   setUpAll(() => registerFallbackValue(() => true));
   const urlChannel = MethodChannel('plugins.flutter.io/url_launcher');
 
-  for (final width in [360.0, 390.0, 1100.0]) {
+  for (final width in [320.0, 360.0, 390.0, 1100.0]) {
     testWidgets('游客、首次加载、失败与正常账号卡外框同尺寸 $width', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width, 900);
       addTearDown(tester.view.reset);
       final surface = find.byKey(const ValueKey('mine-account-surface'));
       await pumpMine(tester, auth: AuthState.authenticated,
-          sub: _sub(total: gb, used: 0).copyWith(resetDay: 6));
+          sub: _sub(total: 100 * gb, used: 575 * gb ~/ 10).copyWith(
+            expiredAt: DateTime.now().add(const Duration(days: 183, hours: 12)),
+            nextResetAt: DateTime.now().add(const Duration(days: 1)),
+            email: 'long-fixture-account@example.invalid',
+          ));
       final normal = tester.getSize(surface);
+      expect(normal.height, width >= 600 ? 136 : 128);
       await tester.pumpWidget(const SizedBox());
       await pumpMine(tester, auth: AuthState.unauthenticated);
       expect(find.text('未登录'), findsOneWidget);

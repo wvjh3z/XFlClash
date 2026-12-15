@@ -5,7 +5,7 @@
 /// 保留原貌，加而不改）。原生子页一律经 `XbNativePageAdapter` 收口（适配层铁律）。
 ///
 /// 分组（对齐原型 settings()）：
-///   设置：主题 / 备份与恢复 / 访问控制(仅 Android) / 通用设置 / 进阶配置
+///   设置：主题 / 访问控制(仅 Android) / 通用设置 / 进阶配置
 ///   数据与诊断：请求 / 连接 / 资源（复用 FlClash 工具页 RequestsView/ConnectionsView/ResourcesView）
 ///   隐私：崩溃信息上报（设备级持久化选择，移动与桌面共用）
 ///   其他：免责声明 / 关于
@@ -239,13 +239,6 @@ class _XbSettingsPageState extends ConsumerState<XbSettingsPage> {
             : null,
         large: large,
         onTap: () => adapter.openTheme(context),
-      ),
-      XbListRow(
-        icon: Icons.cloud_sync_outlined,
-        label: '备份与恢复',
-        subtitle: mobile ? '导出 / 导入应用数据' : '通过 WebDAV 或文件同步数据',
-        large: large,
-        onTap: () => adapter.openBackup(context),
       ),
       if (adapter.isAndroid)
         XbListRow(

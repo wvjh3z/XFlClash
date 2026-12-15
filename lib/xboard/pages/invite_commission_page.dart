@@ -1208,9 +1208,9 @@ class _CompactFieldShell extends StatelessWidget {
       constraints: const BoxConstraints(minHeight: 48),
       padding: const EdgeInsets.symmetric(horizontal: 15),
       decoration: BoxDecoration(
-        color: t.sfc,
+        color: t.actionSurface,
         borderRadius: BorderRadius.circular(XbTokens.rMd),
-        border: Border.all(color: t.line, width: 1.5),
+        border: Border.all(color: t.actionEdge),
       ),
       alignment: Alignment.center,
       child: child,
@@ -1248,9 +1248,9 @@ class _TransferRow extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(13),
       decoration: BoxDecoration(
-        color: t.sfc,
+        color: t.actionSurface,
         borderRadius: BorderRadius.circular(XbTokens.rMd),
-        border: Border.all(color: t.line),
+        border: Border.all(color: t.actionEdge),
       ),
       child: Row(
         children: [

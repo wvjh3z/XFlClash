@@ -3,6 +3,21 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  for (final page in const [DisclaimerPage(), TermsPage(), PrivacyPage()]) {
+    testWidgets('${page.runtimeType} 页面云雾白，章节菜单白色', (tester) async {
+      await tester.pumpWidget(MaterialApp(home: page));
+      final trigger = find.text('目录');
+      expect(Theme.of(tester.element(trigger)).scaffoldBackgroundColor, const Color(0xfff5f7fa));
+      await tester.tap(trigger);
+      await tester.pumpAndSettle();
+      final panel = find.ancestor(
+        of: find.byType(PopupMenuItem<String>).first,
+        matching: find.byType(PhysicalShape),
+      );
+      expect(tester.widget<PhysicalShape>(panel.first).color, Colors.white);
+    });
+  }
+
   for (final brightness in Brightness.values) {
     testWidgets('隐私页重点独立加粗，披露可读并可滚到提示（$brightness）', (tester) async {
       tester.view.devicePixelRatio = 1;

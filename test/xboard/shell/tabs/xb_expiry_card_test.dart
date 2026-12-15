@@ -242,12 +242,37 @@ void main() {
       onTapAccount: () => fail('stale'),
       onTapRenew: () => fail('stale'),
     );
-    expect(find.text('上次资料'), findsOneWidget);
-    expect(find.text('剩余 12.5 GB'), findsOneWidget);
+    expect(find.text('上次剩余 12.5 GB'), findsOneWidget);
     expect(find.text('2 天到期'), findsOneWidget);
     expect(t.widget<InkWell>(_volume).onTap, isNull);
     expect(t.widget<InkWell>(_expiry).onTap, isNull);
   });
+
+  for (final scale in [1.0, 1.15, 1.16, 1.4, 2.0]) {
+    testWidgets('缓存提示不改变双胶囊位置和尺寸，字号 $scale', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(326, 800);
+      addTearDown(t.view.reset);
+      for (final used in [0, 95, 100]) {
+        final data = _plan.copyWith(
+          totalBytes: 100 * _gb, usedBytes: used * _gb,
+          expiredAt: _now.add(Duration(days: used == 0 ? 183 : 2)),
+        );
+        List<Rect> bounds() => [
+          t.getRect(_volume), t.getRect(_expiry), t.getRect(find.byType(XbHomeQuota)),
+        ];
+        await _pump(t, profile: data, scale: scale, onTapAccount: () {});
+        final live = bounds();
+        await t.pumpWidget(const SizedBox.shrink());
+        await _pump(t, profile: null, stale: data, scale: scale, onTapAccount: () {});
+        expect(find.textContaining('上次剩余'), findsOneWidget);
+        expect(bounds(), live);
+        expect(t.widget<InkWell>(_volume).onTap, isNull);
+        expect(t.widget<InkWell>(_expiry).onTap, isNull);
+        await t.pumpWidget(const SizedBox.shrink());
+      }
+    });
+  }
 
   testWidgets('320 宽 200% 大字：两项纵向排列且操作可见', (t) async {
     t.view.devicePixelRatio = 1;

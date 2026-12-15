@@ -235,7 +235,7 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
                       error: (error, stack) => Container(
                         key: const ValueKey('mine-account-surface'),
                         constraints: _accountCardSize(context, isDesktop),
-                        padding: const EdgeInsets.all(14),
+                        padding: const EdgeInsets.all(XbTokens.s2),
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
                           color: XbTokens.of(context).card,
@@ -243,9 +243,16 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
                           borderRadius: BorderRadius.circular(XbTokens.rLg),
                         ),
                         child: Column(mainAxisSize: MainAxisSize.min, children: [
-                          const Icon(Icons.cloud_off_outlined),
-                          const SizedBox(height: 6),
-                          const Text('账号资料同步失败', style: TextStyle(fontWeight: FontWeight.w600)),
+                          const Wrap(
+                            alignment: WrapAlignment.center,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: XbTokens.s2,
+                            children: [
+                              Icon(Icons.cloud_off_outlined),
+                              Text('账号资料同步失败', style: TextStyle(fontWeight: FontWeight.w600)),
+                            ],
+                          ),
+                          const SizedBox(height: XbTokens.s1),
                           const Text('暂未获取账号资料，请刷新重试。', textAlign: TextAlign.center),
                           TextButton(onPressed: _retryAccount, child: const Text('刷新')),
                         ]),
@@ -435,7 +442,8 @@ class _RefreshButton extends StatelessWidget {
 }
 
 BoxConstraints _accountCardSize(BuildContext context, bool large) => BoxConstraints(
-  minHeight: (large ? 200.0 : 184.0) * MediaQuery.textScalerOf(context).scale(14) / 14,
+  minHeight: (large ? XbTokens.desktopAccountCardHeight : XbTokens.accountCardHeight) *
+      MediaQuery.textScalerOf(context).scale(14) / 14,
 );
 
 /// 账号卡（原型 .plan：品牌渐变卡 + 白字 + 大号流量数字 + 到期/重置两行）。
@@ -555,9 +563,10 @@ class _AccountCardState extends ConsumerState<_AccountCard>
     return Container(
       key: const ValueKey('mine-account-surface'),
       constraints: _accountCardSize(context, large),
-      padding: large
-          ? const EdgeInsets.fromLTRB(24, 22, 24, 0)
-          : const EdgeInsets.fromLTRB(18, 16, 18, 0),
+      padding: EdgeInsets.fromLTRB(
+        large ? XbTokens.s5 : XbTokens.s4, XbTokens.s2,
+        large ? XbTokens.s5 : XbTokens.s4, 0,
+      ),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(XbTokens.rLg),
         gradient: LinearGradient(
@@ -586,6 +595,7 @@ class _AccountCardState extends ConsumerState<_AccountCard>
         ],
       ),
       child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // 短名按内容占宽，长名为邮箱及复制按钮留出空间。
@@ -627,7 +637,7 @@ class _AccountCardState extends ConsumerState<_AccountCard>
               ],
             ),
           ),
-          const SizedBox(height: 13),
+          const SizedBox(height: XbTokens.s1),
           // 流量行：数字与总量按可用空间换行，百分比保留在右侧。
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
@@ -645,6 +655,7 @@ class _AccountCardState extends ConsumerState<_AccountCard>
                         (usedGb * _fill.value).toStringAsFixed(1),
                         style: TextStyle(
                           fontSize: large ? 30 : 23,
+                          height: 1.15,
                           fontWeight: FontWeight.w700,
                           color: white,
                           fontFeatures: const [FontFeature.tabularFigures()],
@@ -677,7 +688,7 @@ class _AccountCardState extends ConsumerState<_AccountCard>
               ),
             ],
           ),
-          const SizedBox(height: 9),
+          const SizedBox(height: XbTokens.s1),
           // 进度条（白色填充）：随 _fill 从 0 填充到终值（变可见时重放，golden settle 后不变）。
           ClipRRect(
             borderRadius: BorderRadius.circular(6),
@@ -685,7 +696,7 @@ class _AccountCardState extends ConsumerState<_AccountCard>
               animation: _fill,
               builder: (context, _) => LinearProgressIndicator(
                 value: usedPct * _fill.value,
-                minHeight: large ? 11 : 10,
+                minHeight: 6,
                 backgroundColor: Colors.white.withValues(alpha: 0.25),
                 valueColor: AlwaysStoppedAnimation(
                   hot ? const Color(0xFFFFD9D2) : Colors.white,
@@ -694,7 +705,7 @@ class _AccountCardState extends ConsumerState<_AccountCard>
             ),
           ),
           if (reset != null && expiry != null) ...[
-            const SizedBox(height: 11),
+            const SizedBox(height: XbTokens.s2),
             _InfoRow(icon: Icons.event, text: expiry, color: white70),
           ],
           // Keep the original line in layout even when it wraps on a small
@@ -706,7 +717,10 @@ class _AccountCardState extends ConsumerState<_AccountCard>
               maintainAnimation: true,
               maintainState: true,
               child: Padding(
-                padding: EdgeInsets.only(top: reset == null ? 11 : 3, bottom: large ? 22 : 16),
+                padding: EdgeInsets.only(
+                  top: reset == null ? XbTokens.s2 : XbTokens.s1 / 2,
+                  bottom: XbTokens.s2,
+                ),
                 child: _InfoRow(
                   icon: reset == null ? Icons.event : Icons.autorenew,
                   text: reset ?? expiry ?? '',
@@ -792,7 +806,7 @@ class _AccountSkeleton extends StatelessWidget {
         Container(
           key: const ValueKey('mine-account-surface'),
           constraints: _accountCardSize(context, large),
-          padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+          padding: const EdgeInsets.symmetric(horizontal: XbTokens.s4, vertical: XbTokens.s2),
           decoration: BoxDecoration(
             color: t.card,
             borderRadius: BorderRadius.circular(XbTokens.rCard),
@@ -800,20 +814,21 @@ class _AccountSkeleton extends StatelessWidget {
             boxShadow: t.shadow1,
           ),
           child: const Column(
+            mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // 套餐名行（无头像）。
               Text('正在同步账号资料…', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-              SizedBox(height: 11),
+              SizedBox(height: XbTokens.s1),
               // 流量数字行。
               XbSkeletonBar(widthFactor: 0.46, height: 22),
-              SizedBox(height: 11),
+              SizedBox(height: XbTokens.s1),
               // 进度条。
-              XbSkeletonBar(widthFactor: 1, height: 10, radius: 6),
-              SizedBox(height: 11),
+              XbSkeletonBar(widthFactor: 1, height: 6, radius: 6),
+              SizedBox(height: XbTokens.s2),
               // 到期行。
               XbSkeletonBar(widthFactor: 0.68, height: 13),
-              SizedBox(height: 7),
+              SizedBox(height: XbTokens.s1),
               // 重置行。
               XbSkeletonBar(widthFactor: 0.62, height: 13),
             ],
@@ -867,7 +882,7 @@ class _GuestCard extends ConsumerWidget {
     final card = Container(
       key: const ValueKey('mine-account-surface'),
       constraints: _accountCardSize(context, large),
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      padding: const EdgeInsets.symmetric(horizontal: XbTokens.s4, vertical: XbTokens.s3),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(XbTokens.rLg),
         color: t.actionSurface,
@@ -891,7 +906,7 @@ class _GuestCard extends ConsumerWidget {
               Text('登录后查看套餐、线路和订单', style: TextStyle(fontSize: 12, color: t.onv)),
             ])),
           ]),
-          const SizedBox(height: 18),
+          const SizedBox(height: XbTokens.s3),
           SizedBox(
             width: double.infinity,
             child: XbGradientAction(

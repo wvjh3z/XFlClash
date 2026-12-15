@@ -29,6 +29,7 @@ class _ProxySelectionRequest {
     required this.groupName,
     required this.proxyName,
     required this.rollback,
+    required this.fastReadback,
     required this.order,
     required this.core,
   });
@@ -38,6 +39,7 @@ class _ProxySelectionRequest {
   final String groupName;
   final String proxyName;
   final _SelectionRollback rollback;
+  final bool fastReadback;
   final int order;
   final CoreController core;
   bool completed = false;
@@ -142,8 +144,8 @@ class ProxiesAction extends _$ProxiesAction {
     debouncer.call(FunctionTag.updateGroups, updateGroups, duration: duration);
   }
 
-  void changeProxyDebounce(String groupName, String proxyName) {
-    final request = _beginSelection(groupName, proxyName);
+  void changeProxyDebounce(String groupName, String proxyName, {bool fastReadback = false}) {
+    final request = _beginSelection(groupName, proxyName, fastReadback: fastReadback);
     _pendingSelections[groupName] = request;
     ref
         .read(profilesActionProvider.notifier)
@@ -152,8 +154,13 @@ class ProxiesAction extends _$ProxiesAction {
       if (!_isSelectionCurrent(request)) return;
       _pendingSelections.remove(groupName);
       await _applySelection(request);
-      if (_isSelectionCurrent(request)) updateGroupsDebounce();
-    });
+      if (!_isSelectionCurrent(request)) return;
+      if (fastReadback) {
+        await updateGroups();
+      } else {
+        updateGroupsDebounce();
+      }
+    }, duration: fastReadback ? const Duration(milliseconds: 100) : null);
   }
 
   Object _selectionTag(String groupName) =>
@@ -169,12 +176,13 @@ class ProxiesAction extends _$ProxiesAction {
     _latestSelections.clear();
   }
 
-  _ProxySelectionRequest _beginSelection(String groupName, String proxyName) {
+  _ProxySelectionRequest _beginSelection(String groupName, String proxyName, {bool fastReadback = false}) {
     final previous = _latestSelections[groupName];
     final profileId = ref.read(currentProfileIdProvider);
     final request = _ProxySelectionRequest(
       profileId: profileId,
       epoch: _selectionEpoch,
+      fastReadback: fastReadback,
       groupName: groupName,
       proxyName: proxyName,
       // Overlapping requests share the latest confirmed choice, not an
@@ -354,6 +362,11 @@ class ProxiesAction extends _$ProxiesAction {
       if (latest.rejected && _currentSelectedName(groupName) == previousName) {
         ref.read(profilesActionProvider.notifier)
             .updateCurrentSelectedMap(groupName, proxyName);
+        // The rejected pick may already have read the pre-success route.
+        // Refresh on its behalf, never on behalf of a superseded owner.
+        if (latest.fastReadback && _isSelectionCurrent(latest)) {
+          await updateGroups();
+        }
       }
     }
     if (!_isSelectionCurrent(request) || !result.changed) {

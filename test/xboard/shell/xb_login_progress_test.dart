@@ -43,7 +43,7 @@ class _NodeActions extends ProxiesAction {
   void build() {}
 
   @override
-  void changeProxyDebounce(String groupName, String proxyName) {
+  void changeProxyDebounce(String groupName, String proxyName, {bool fastReadback = false}) {
     selections.add(proxyName);
   }
 

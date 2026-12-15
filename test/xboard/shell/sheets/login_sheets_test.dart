@@ -96,41 +96,52 @@ void main() {
 
   for (final width in [599.0, 1280.0]) {
     for (final brightness in Brightness.values) {
-      testWidgets('登录专用遮罩和输入框配色不影响注册 $width $brightness', (tester) async {
+      testWidgets('登录、注册与重置密码共用遮罩和表单底色 $width $brightness', (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = Size(width, 800);
         addTearDown(tester.view.reset);
         await pumpWithSheet(
           tester,
           ready: true,
+          suffixes: const ['example.com', 'test.invalid'],
           theme: ThemeData(brightness: brightness),
           open: showLoginSheet,
         );
         final tokens =
             brightness == Brightness.dark ? XbTokens.dark : XbTokens.light;
-        final context = tester.element(find.byType(LoginSheet));
-        final scheme = Theme.of(context).colorScheme;
-        final login = ModalRoute.of(context)!;
-        expect(login.barrierColor, XbTokens.loginScrim);
-        expect(login.barrierDismissible, isTrue);
-        final fields = find.byType(InputDecorator);
-        expect(fields, findsNWidgets(2));
-        for (final field in tester.widgetList<InputDecorator>(fields)) {
-          final decoration = field.decoration;
-          expect(decoration.filled, isTrue);
-          expect(decoration.fillColor, tokens.actionSurface);
-          expect(decoration.enabledBorder?.borderSide.color, tokens.actionEdge);
-          expect(decoration.focusedBorder?.borderSide.color, scheme.primary);
-          expect(decoration.errorBorder?.borderSide.color, scheme.error);
+        void check(Type sheet) {
+          final context = tester.element(find.byType(sheet));
+          final scheme = Theme.of(context).colorScheme;
+          final route = ModalRoute.of(context)!;
+          expect(route.barrierColor, XbTokens.loginScrim);
+          expect(route.barrierDismissible, isTrue);
+          final fields = find.byType(InputDecorator);
+          expect(fields, findsNWidgets(sheet == LoginSheet ? 2 : 4));
+          for (final field in tester.widgetList<InputDecorator>(fields)) {
+            final decoration = field.decoration;
+            expect(decoration.filled, isTrue);
+            expect(decoration.fillColor, tokens.actionSurface);
+            expect(decoration.enabledBorder?.borderSide.color, tokens.actionEdge);
+            expect(decoration.focusedBorder?.borderSide.color, scheme.primary);
+            expect(decoration.errorBorder?.borderSide.color, scheme.error);
+          }
+          if (sheet != LoginSheet) {
+            final send = tester.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '获取验证码'));
+            expect(send.style!.backgroundColor!.resolve({WidgetState.disabled}), tokens.actionSurface);
+            expect(send.style!.backgroundColor!.resolve({}), isNot(tokens.sfc));
+          }
         }
 
+        check(LoginSheet);
         await tester.tap(find.text('立即注册'));
         await tester.pumpAndSettle();
-        final register = ModalRoute.of(tester.element(find.byType(RegisterSheet)))!;
-        expect(register.barrierColor, Colors.black54);
-        final password = tester.widget<InputDecorator>(fields.last).decoration;
-        expect(password.fillColor, tokens.sfc);
-        expect(password.enabledBorder?.borderSide.color, tokens.line);
+        check(RegisterSheet);
+        await tester.ensureVisible(find.text('返回登录'));
+        await tester.tap(find.text('返回登录'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('忘记密码？'));
+        await tester.pumpAndSettle();
+        check(ForgotPwdSheet);
       });
     }
 

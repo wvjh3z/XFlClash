@@ -52,7 +52,7 @@ class XbPlanNoticeCard extends StatelessWidget {
           decoration: BoxDecoration(
             color: Color.alphaBlend(
               accent.withValues(alpha: 0.10),
-              scheme.surface,
+              t.sf,
             ),
             border: Border.all(color: accent.withValues(alpha: 0.32)),
             borderRadius: BorderRadius.circular(XbTokens.rMd),

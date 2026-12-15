@@ -81,6 +81,8 @@ void main() {
     await tester.pump();
     expect(find.text('更多'), findsNothing);
     expect(find.byType(TextField), findsNothing);
+    expect(find.text('备份与恢复'), findsNothing);
+    expect(find.textContaining('导入应用数据'), findsNothing);
     expect(tester.getCenter(find.text('通用设置')).dy,
         lessThan(tester.getCenter(find.text('数据与诊断')).dy));
     expect(find.text('崩溃信息上报'), findsOneWidget);
@@ -108,14 +110,17 @@ void main() {
     expect(find.text('客服诊断信息'), findsOneWidget);
     expect(find.text('请求'), findsNothing);
     expect(find.text('隐私'), findsNothing);
-    await tester.enterText(search, '  webdav  ');
+    await tester.enterText(search, '  启动、连接  ');
     await tester.pump();
-    expect(find.text('备份与恢复'), findsOneWidget);
+    expect(find.text('通用设置'), findsOneWidget);
     expect(find.text('更多'), findsNothing);
     expect(find.text('主题'), findsNothing);
-    await tester.enterText(search, '无匹配项');
-    await tester.pump();
-    expect(find.text('没有匹配的设置，请换个关键词。'), findsOneWidget);
+    for (final term in ['备份', '恢复', '  webdav  ', '无匹配项']) {
+      await tester.enterText(search, term);
+      await tester.pump();
+      expect(find.text('备份与恢复'), findsNothing);
+      expect(find.text('没有匹配的设置，请换个关键词。'), findsOneWidget);
+    }
     expect(find.text('设置'), findsOneWidget);
     await tester.tap(find.byTooltip('清空搜索'));
     await tester.pump();
@@ -217,10 +222,10 @@ void main() {
     expect(find.text('基本配置'), findsNothing);
     expect(find.text('应用程序'), findsNothing);
 
-    // 选项（复用 ToolsView 全部能力，文案对齐原型/FlClash；语言默认隐藏强制简中）。
+    expect(find.text('备份与恢复'), findsNothing);
+    expect(find.textContaining('WebDAV'), findsNothing);
     for (final label in const [
       '主题',
-      '备份与恢复',
       '通用设置',
       '进阶配置',
       '请求',

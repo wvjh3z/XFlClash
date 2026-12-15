@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:fl_clash/xboard/widgets/xb_theme.dart' show XbTokens;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
@@ -429,6 +430,13 @@ void main() {
       await tester.tap(find.text('划转到余额'));
       await tester.pumpAndSettle();
       expect(find.text('划转金额'), findsOneWidget);
+      for (final label in ['划转金额', '账户余额']) {
+        final field = find.descendant(of: find.byType(AlertDialog), matching: find.text(label));
+        final shell = find.ancestor(of: field, matching: find.byType(Container)).first;
+        final box = tester.widget<Container>(shell).decoration! as BoxDecoration;
+        expect(box.color, XbTokens.light.actionSurface);
+        expect(box.border?.top.color, XbTokens.light.actionEdge);
+      }
       expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, '10.00');
       for (final bad in [
         'NaN',

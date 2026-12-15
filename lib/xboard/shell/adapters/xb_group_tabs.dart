@@ -76,14 +76,17 @@ class XbGroupTabs extends StatelessWidget {
           brightness: colors.brightness,
           primary: colors.primary,
           onPrimary: colors.onPrimary,
-          surface: colors.surface,
+          surface: brand.scaffoldBackgroundColor,
           // Prism 的浅色 Card 读取 surfaceBright，不能残留宿主配色。
           surfaceBright: colors.brightness == material.Brightness.light
               ? colors.surfaceBright
               : native.colorScheme.surfaceBright,
           onSurface: colors.onSurface,
           onSurfaceVariant: colors.onSurfaceVariant,
-          surfaceContainer: colors.surfaceContainer,
+          // Prism uses surfaceContainer for a light page, not for the inset.
+          surfaceContainer: colors.brightness == material.Brightness.light
+              ? brand.scaffoldBackgroundColor
+              : colors.surfaceContainer,
           surfaceContainerLow: colors.surfaceContainerLow,
           surfaceContainerHigh: colors.surfaceContainerHigh,
           surfaceContainerHighest: colors.surfaceContainerHighest,

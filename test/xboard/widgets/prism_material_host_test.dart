@@ -5,6 +5,8 @@ import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/xboard/shell/adapters/xb_ui_compatibility.dart';
 import 'package:fl_clash/xboard/widgets/xb_theme.dart';
 import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart';
+// Exercise the actual legacy bridge used by flutter_html, not material_ui twice.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart' as legacy;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
@@ -41,6 +43,85 @@ Widget host({
 );
 
 void main() {
+  for (final desktop in [false, true]) {
+    testWidgets('浅色编辑工具栏实际卡面为白色，desktop=$desktop', (t) async {
+      const actions = [SizedBox(width: 80, height: 40, child: Text('copy'))];
+      final toolbar = desktop
+          ? material.DesktopTextSelectionToolbar(
+              anchor: const Offset(140, 180), children: actions,
+            )
+          : material.TextSelectionToolbar(
+              anchorAbove: const Offset(140, 180),
+              anchorBelow: const Offset(140, 205),
+              children: actions,
+            );
+      await t.pumpWidget(host(
+        child: XbBrandTheme(
+          brandColor: const Color(0xffd92e1a),
+          child: material.Scaffold(body: SizedBox.expand(child: toolbar)),
+        ),
+        brightness: Brightness.light,
+        locale: const Locale('zh', 'CN'),
+        navigator: GlobalKey<NavigatorState>(),
+      ));
+      await t.pumpAndSettle();
+      final surfaces = find.descendant(
+        of: find.byWidget(toolbar),
+        matching: find.byWidgetPredicate((w) => w is PhysicalModel || w is PhysicalShape),
+      );
+      final colors = t.widgetList<Widget>(surfaces).map((w) =>
+          w is PhysicalModel ? w.color : (w as PhysicalShape).color);
+      expect(colors, contains(const Color(0xffffffff)));
+    });
+  }
+
+  for (final branded in [false, true]) {
+    testWidgets('浅色页面与浮层分别使用云雾白和纯白，品牌内层=$branded', (t) async {
+      final navigator = GlobalKey<NavigatorState>();
+      const body = material.Scaffold(body: Text('origin'));
+      await t.pumpWidget(host(
+        child: branded
+            ? const XbBrandTheme(brandColor: Color(0xffd92e1a), child: body)
+            : body,
+        brightness: Brightness.light,
+        locale: const Locale('zh', 'CN'),
+        navigator: navigator,
+      ));
+      await t.pumpAndSettle();
+      final context = t.element(find.text('origin'));
+      final theme = material.Theme.of(context);
+      expect(theme.scaffoldBackgroundColor, const Color(0xfff5f7fa));
+      expect(theme.colorScheme.surface, const Color(0xffffffff));
+      expect(theme.cardColor, const Color(0xffffffff));
+      const content = Text('overlay');
+      for (final kind in ['dialog', 'sheet', 'menu']) {
+        final closed = switch (kind) {
+          'dialog' => material.showDialog<void>(
+            context: context,
+            builder: (_) => const material.AlertDialog(content: content),
+          ),
+          'sheet' => material.showModalBottomSheet<void>(
+            context: context,
+            builder: (_) => const SizedBox(height: 180, child: content),
+          ),
+          _ => material.showMenu<int>(
+            context: context,
+            position: const RelativeRect.fromLTRB(40, 40, 120, 120),
+            items: const [material.PopupMenuItem(value: 1, child: content)],
+          ),
+        };
+        await t.pumpAndSettle();
+        final surfaces = find.ancestor(
+          of: find.text('overlay'),
+          matching: find.byType(PhysicalShape),
+        );
+        expect(t.widget<PhysicalShape>(surfaces.first).color, const Color(0xffffffff), reason: kind);
+        navigator.currentState!.pop();
+        await t.pumpAndSettle();
+        await closed;
+      }
+    });
+  }
   for (final platform in [TargetPlatform.android, TargetPlatform.windows,
     TargetPlatform.linux, TargetPlatform.macOS]) {
   for (final brand in {
@@ -63,9 +144,21 @@ void main() {
             expect(brandTheme.brightness, brightness);
             expect(brandTheme.colorScheme.primary, brand.value);
             expect(brandTheme.scaffoldBackgroundColor,
-                brightness == Brightness.dark ? const Color(0xff0a0c11) : const Color(0xffeeeeee));
+                brightness == Brightness.dark ? const Color(0xff0a0c11) : const Color(0xfff5f7fa));
+            if (brightness == Brightness.light) {
+              const white = Color(0xffffffff);
+              final native = prism.Theme.of(context);
+              expect(native.scaffoldBackgroundColor, brandTheme.scaffoldBackgroundColor);
+              expect(native.colorScheme.surfaceContainer, brandTheme.scaffoldBackgroundColor);
+              expect(native.colorScheme.surfaceBright, white);
+              expect(brandTheme.cardTheme.color, white);
+              expect(brandTheme.dialogTheme.backgroundColor, white);
+              expect(brandTheme.bottomSheetTheme.modalBackgroundColor, white);
+              expect(brandTheme.colorScheme.outlineVariant, const Color(0xffdfe4ea));
+              expect(brandTheme.colorScheme.onSurfaceVariant, const Color(0xff536072));
+            }
             expect(brandTheme.textTheme.bodyMedium?.color,
-                brightness == Brightness.dark ? const Color(0xfff1f3f8) : const Color(0xff11141b));
+                brightness == Brightness.dark ? const Color(0xfff1f3f8) : const Color(0xff161922));
             expect(brandTheme.textTheme.bodyMedium?.fontSize, 14);
             expect(legacy.Theme.of(context).colorScheme.primary, brand.value);
             expect(legacy.Theme.of(context).textTheme.bodyMedium,
@@ -111,7 +204,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(pushed, isTrue);
           final expectedBackground = brightness == Brightness.dark
-              ? const Color(0xff0a0c11) : const Color(0xffeeeeee);
+              ? const Color(0xff0a0c11) : const Color(0xfff5f7fa);
           expect(tester.widgetList<material.Material>(find.byType(material.Material))
               .any((surface) => surface.color == expectedBackground), isTrue);
           expect(find.text('brand-content', findRichText: true), findsWidgets);
@@ -169,7 +262,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(observed.last, [value, value, value]);
           final expected = value == Brightness.dark
-              ? const Color(0xff0a0c11) : const Color(0xffeeeeee);
+              ? const Color(0xff0a0c11) : const Color(0xfff5f7fa);
           expect(tester.widgetList<material.Material>(find.byType(material.Material))
               .any((surface) => surface.color == expected), isTrue);
           expect(find.text('theme-change-destination'), findsOneWidget);

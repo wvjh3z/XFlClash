@@ -42,6 +42,8 @@ class XboardConfig {
   /// `true` → 手机与桌面均使用 `XboardAppShell`；`false` 默认使用底座首页。
   /// flavor 注入（`XB_FORM_A` dart-define / flavor.yaml `form_a`），业务代码 0 硬编码（NFR-2）。
   final bool formA;
+  // The failure screen must not retry configuration parsing after a startup error.
+  static const brandShellEnabled = bool.fromEnvironment('XB_FORM_A', defaultValue: false);
 
   /// 品牌应用显示名（flavor 注入 `XB_APP_NAME` / flavor.yaml `appName`，业务代码 0 硬编码 NFR-2）。
   /// app 内 UI（首页标题 / 登录 sheet / 导航栏 / 关于页）显示用；原生 android:label 另由 gradle 注入。
@@ -150,7 +152,6 @@ class XboardConfig {
     const aesKeyB64 = String.fromEnvironment('XB_AES_KEY_B64', defaultValue: '');
     const subAesKeyB64 =
         String.fromEnvironment('XB_SUB_AES_KEY_B64', defaultValue: '');
-    const formA = bool.fromEnvironment('XB_FORM_A', defaultValue: false);
 
     final urls = urlsCsv.isEmpty
         ? const <String>[]
@@ -195,7 +196,7 @@ class XboardConfig {
       bootstrapUrls: urls,
       bootstrapAesKeyBytes: aesBytes,
       subscriptionAesKeyBytes: subAesBytes,
-      formA: formA,
+      formA: brandShellEnabled,
     );
   }
 
