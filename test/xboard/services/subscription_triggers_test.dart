@@ -15,6 +15,8 @@ import 'package:mocktail/mocktail.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/models/xb_result.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/providers/account_refresh.dart';
+import 'package:fl_clash/xboard/providers/xboard_connectivity_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
@@ -64,9 +66,11 @@ void main() {
   ProviderContainer makeContainer({
     required bool ready,
     required AuthState auth,
+    Duration Function()? clock,
   }) {
     final c = ProviderContainer(
       overrides: [
+        if (clock != null) accountClockProvider.overrideWithValue(clock),
         xboardServiceProvider.overrideWithValue(service),
         bootstrapReadyProvider.overrideWith(() => _ReadyStub(ready)),
         authStateProvider.overrideWith(() => _AuthStub(auth)),
@@ -139,13 +143,79 @@ void main() {
     expect(getSubCalls, greaterThan(before));
   });
 
-  test('onResume 24h 节流：首次放行，紧接第二次被节流', () async {
+  testWidgets('账号资料满 30 分钟复查，切页和回前台不重复请求', (t) async {
+    final start = t.binding.clock.now();
+    final c = makeContainer(
+      ready: true, auth: AuthState.authenticated,
+      clock: () => t.binding.clock.now().difference(start),
+    );
+    await c.read(userProfileProvider.future);
+    final active = c.listen(accountAutoRefreshProvider, (_, _) {});
+    await t.pump(const Duration(minutes: 29, seconds: 59));
+    expect(getSubCalls, 1);
+    await t.pump(const Duration(seconds: 1));
+    await t.pump();
+    expect(getSubCalls, 2);
+    await t.pump(const Duration(minutes: 15));
+    c.invalidate(userProfileProvider);
+    await c.read(userProfileProvider.future);
+    await t.pump(const Duration(minutes: 15));
+    expect(getSubCalls, 3);
+    active.close();
+    await t.pump();
+    await t.pump(const Duration(hours: 1));
+    expect(getSubCalls, 3);
+    final again = c.listen(accountAutoRefreshProvider, (_, _) {});
+    await t.pump(Duration.zero);
+    expect(getSubCalls, 4);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await t.pump();
+    await t.pump(const Duration(hours: 1));
+    expect(getSubCalls, 4);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    SubscriptionTriggers.onResume(c);
+    await t.pump();
+    await t.pump();
+    expect(getSubCalls, 5);
+    again.close();
+    await t.pump();
+  });
+
+  testWidgets('离线暂停，联网仅补一次，退出账号后不再定时拉取', (t) async {
+    final start = t.binding.clock.now();
+    final c = makeContainer(
+      ready: true, auth: AuthState.authenticated,
+      clock: () => t.binding.clock.now().difference(start),
+    );
+    await c.read(userProfileProvider.future);
+    final active = c.listen(accountAutoRefreshProvider, (_, _) {});
+    c.read(interfaceUnavailableProvider.notifier).set(true);
+    await t.pump();
+    await t.pump(const Duration(hours: 2));
+    expect(getSubCalls, 1);
+    c.read(interfaceUnavailableProvider.notifier).set(false);
+    await t.pump(Duration.zero);
+    await t.pump(Duration.zero);
+    expect(getSubCalls, 2);
+    c.read(authStateProvider.notifier).markUnauthenticated();
+    await t.pump();
+    await t.pump(const Duration(hours: 1));
+    expect(getSubCalls, 2);
+    active.close();
+  });
+
+  test('onResume 不重复拉取刚成功的资料', () async {
     final c = makeContainer(ready: true, auth: AuthState.authenticated);
     await settle(c);
 
-    SubscriptionTriggers.onResume(c); // 首次放行 → invalidate
+    SubscriptionTriggers.onResume(c);
     await settle(c); // 重拉
     final afterFirst = getSubCalls;
+    expect(afterFirst, 1);
 
     SubscriptionTriggers.onResume(c); // 节流窗口内 → no-op
     await settle(c);
@@ -166,8 +236,9 @@ void main() {
       return XbResult.success(const XbDomainSubscription(
         email: 'fixture@example.invalid', uuid: 'fixture', totalBytes: 1, usedBytes: 0));
     });
-    final c = makeContainer(ready: true, auth: AuthState.authenticated);
+    final c = makeContainer(ready: true, auth: AuthState.authenticated, clock: () => now);
     await c.read(userProfileProvider.future);
+    now = accountRefreshInterval;
     fail = true;
     SubscriptionTriggers.onResume(c);
     await expectLater(c.read(userProfileProvider.future), throwsA(isA<StateError>()));
@@ -192,8 +263,10 @@ void main() {
         when(() => clock.elapsed).thenAnswer((_) => now - began);
         return clock;
       });
-      final c = makeContainer(ready: true, auth: AuthState.authenticated);
+      final c = makeContainer(ready: true, auth: AuthState.authenticated, clock: () => now);
+      now = -accountRefreshInterval;
       await settle(c);
+      now = Duration.zero;
       final race = EndpointRaceController(probe: (_) async => false);
       addTearDown(race.dispose);
       final obs = XboardLifecycleObserver(
@@ -223,6 +296,7 @@ void main() {
       await settle(c);
       expect(getSubCalls, first + 2);
       SubscriptionTriggers.resetResumeThrottle();
+      now += accountRefreshInterval;
       obs.didChangeAppLifecycleState(AppLifecycleState.resumed);
       await settle(c);
       expect(getSubCalls, first + 3);

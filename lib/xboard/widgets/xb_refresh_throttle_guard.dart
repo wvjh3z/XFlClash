@@ -1,10 +1,6 @@
 /// 形态 A「刷新节流」守卫 mixin（行为层抽象，§1.5 单一来源 / §11.4 防复制）。
 ///
-/// **背景**：「点刷新 → 60s 内禁用 + 倒计时 + 冷却内再点弹提示」这套节流在
-/// `nodes_tab`（刷新节点）与 `mine_tab`（刷新信息）**逐字重复**了一份
-/// （`Stopwatch _throttle` + `Timer _ticker` + `_cooldownSec` + `_remainingSec` +
-/// `_startCooldownTicker` + `dispose` cancel）。手写易漏 `mounted` / 漏 cancel /
-/// 双 timer 叠加。本 mixin 收口，保证行为正确、单一来源。
+/// 节点刷新使用页面级冷却；首页与我的账号资料刷新共享 accountCooldownProvider。
 ///
 /// **与 [XbCooldownGuard] 的区别（为何两个）**：
 /// - [XbCooldownGuard]：`setState` 倒计时变体，从 N 递减，支持 [XbCooldownGuard.resetCooldown]

@@ -18,6 +18,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../providers/auth_state_provider.dart';
+import '../providers/account_refresh.dart';
 import '../providers/network_recovery_provider.dart';
 import '../providers/xboard_connectivity_provider.dart';
 import 'dart:async';
@@ -138,7 +139,7 @@ class SubscriptionTriggers {
       );
   }
 
-  /// onResume（切前台）：24h 节流——距上次 resume 触发 ≥24h 才真拉订阅 + 刷新账号信息。
+  /// 前台订阅同步仍按 24 小时节流；资料复用在途请求和半小时内的成功结果。
   static void onResume(ProviderContainer container) {
     if (!_readyContainer(container) || container.read(interfaceUnavailableProvider) || _resumeOwner != null ||
         (_resumeThrottle?.elapsed ?? kSubscriptionResumeThrottle) < kSubscriptionResumeThrottle) {
@@ -147,7 +148,12 @@ class SubscriptionTriggers {
     final owner = _resumeOwner = Object();
     final revision = container.read(authStateProvider.notifier).sessionRevision;
     _fireSyncContainer(container, force: false);
-    container.invalidate(userProfileProvider);
+    final profile = container.read(userProfileProvider);
+    final stamp = container.read(accountReceivedAtProvider);
+    if (!profile.isLoading && (profile.hasError || stamp == null ||
+        container.read(accountClockProvider)() - stamp >= accountRefreshInterval)) {
+      container.invalidate(userProfileProvider);
+    }
     unawaited(container.read(userProfileProvider.future).then<void>((_) {
       if (identical(owner, _resumeOwner) && _readyContainer(container) &&
           container.read(authStateProvider.notifier).sessionRevision == revision) {

@@ -33,6 +33,7 @@ import '../../widgets/xb_content_header.dart';
 import '../../widgets/xb_login_progress.dart';
 import '../../widgets/xb_responsive.dart';
 import 'xb_connect_orb.dart';
+import 'xb_account_orb.dart';
 import 'xb_home_quota.dart';
 import 'home_latency_provider.dart';
 import 'xb_ip_card.dart';
@@ -282,7 +283,9 @@ class _HomeTabState extends ConsumerState<HomeTab> {
           // AppBar 标题「MyClient」+ 右侧更新提示（有新版时）。
           const _HomeHeader(),
           SizedBox(height: short ? 12 : 24),
-          Center(
+          XbAccountOrb(
+            enabled: !isGuest && !preparing,
+            quotaGap: 8,
             child: Stack(
               alignment: Alignment.center,
               children: [
@@ -314,7 +317,6 @@ class _HomeTabState extends ConsumerState<HomeTab> {
               ],
             ),
           ),
-          const SizedBox(height: 8),
           _quota(isGuest, preparing),
           const SizedBox(height: 12),
           XbSpeedCard(latencyMs: latencyMs),
@@ -377,7 +379,9 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                                 child: Column(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Center(
+                                    XbAccountOrb(
+                                      enabled: !isGuest && !preparing,
+                                      quotaGap: 14,
                                       child: XbConnectOrb(
                                         size: 196,
                                         showLock: isGuest && !preparing,
@@ -389,7 +393,6 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                                         onBlocked: _checkConnectBlock,
                                       ),
                                     ),
-                                    const SizedBox(height: 14),
                                     _quota(isGuest, preparing),
                                     const SizedBox(height: 20),
                                     XbSpeedCard(latencyMs: latencyMs, desktop: true),

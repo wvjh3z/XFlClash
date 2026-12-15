@@ -14,6 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' show AppUpdateModel;
 
 import 'package:fl_clash/xboard/config/xboard_config.dart';
+import 'package:fl_clash/xboard/providers/account_refresh.dart';
 import 'package:fl_clash/xboard/providers/auth_expiry_notice_provider.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
@@ -171,6 +172,10 @@ class _XboardAppShellState extends ConsumerState<XboardAppShell> {
 
   @override
   Widget build(BuildContext context) {
+    if ((_tab == _ShellTab.home || _tab == _ShellTab.mine) &&
+        !_contentCanPop && ModalRoute.isCurrentOf(context) != false) {
+      ref.watch(accountAutoRefreshProvider);
+    }
     ref.listen<AuthState>(authStateProvider, (previous, next) {
       if (previous == next || (_nodeTargetGroup == null && _nodeTargetNode == null)) {
         return;

@@ -8,6 +8,10 @@
 
 本地 `tool/test/native_hook_environment_test.py` 15 项、`dart_package_test.py` 3 项、`tool/check_release_workflow.py` 286 项通过。隔离 `setup_hooks` 测试须保留 `../../../tool/native_toolchain.json`，传入已安装的 `SENTRY_CLI` 供离线 debug-files check；补齐后 50 项通过。发布预检复用 CMake 3.31.6。真实 Actions、macOS 容量与跨平台草稿汇合需从新提交手动运行验证。
 
+### v0.9.5 · 首页账号刷新位置与时钟验收（2026-12-16）
+
+过期补读的零延时 Timer 测试必须推进虚拟时钟；暂停和恢复按框架 `inactive → hidden → paused → hidden → inactive → resumed` 驱动，不能直接 `paused → resumed`。切走后验证无请求，回到可见页面后仅一次。使用已有字形、字号和转圈组件。按球心对齐的初版移到双胶囊上方，窄屏正常字号改为横排，按钮热区保持 48 dp；对比旧图，仅 10 张图的刷新文字和图标区域变化。相关回归 1781 项通过；按钮禁用水波纹后另验手机浅深色及桌面，61 项通过。
+
 <a id="构建失败经验索引"></a>
 
 ### v0.9.5 · 云雾白主题截图验收（2026-12-16）

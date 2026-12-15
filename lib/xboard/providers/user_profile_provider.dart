@@ -3,8 +3,7 @@
 /// **职责**：调反腐层 `getSubscription()`（getSubscribe 单端点 D27）拉账号订阅信息。
 ///
 /// **keepAlive + Property 21**：keepAlive（不随 UI 重建丢数据）；endpoint 变化**不**自动
-/// invalidate（Property 21：endpoint 热替换不重建已加载 UI），仅主动 `refresh()` / 下拉刷新
-/// （R6.4）才重发。
+/// invalidate（Property 21：endpoint 热替换不重建已加载 UI）。前台定时与手动刷新共用本资料。
 ///
 /// **F14 防御（design L1467）**：调用方 UI 必须先 gate `authState == authenticated` 再 watch
 /// 本 provider —— 游客态不应触发 getSubscription（会撞 R10 banner 误弹「登录已过期」）。
@@ -151,8 +150,16 @@ final knownNodeSubscriptionProvider = Provider.autoDispose<NodeProfileRestrictio
   };
 });
 
+/// Monotonic time shared by foreground freshness and manual cooldown.
+final accountClockProvider = Provider<Duration Function()>((ref) {
+  final clock = Stopwatch()..start();
+  return () => clock.elapsed;
+});
+
 /// Display only. Never use this snapshot for connection, ordering or renewal.
-typedef AccountDisplay = ({int revision, XboardService service, XbDomainSubscription data});
+typedef AccountDisplay = ({
+  int revision, XboardService service, XbDomainSubscription data, Duration? receivedAt,
+});
 final lastAccountDisplayProvider = NotifierProvider<LastAccountDisplay, AccountDisplay?>(LastAccountDisplay.new);
 class LastAccountDisplay extends Notifier<AccountDisplay?> {
   @override
@@ -162,7 +169,7 @@ class LastAccountDisplay extends Notifier<AccountDisplay?> {
   }
   void remember(int revision, XboardService service, XbDomainSubscription data) {
     if (ref.read(authStateProvider) == AuthState.authenticated) {
-      state = (revision: revision, service: service, data: data);
+      state = (revision: revision, service: service, data: data, receivedAt: ref.read(accountClockProvider)());
     }
   }
 }
@@ -195,7 +202,7 @@ final _diskDisplay = FutureProvider.autoDispose<AccountDisplay?>((ref) async {
         !identical(ref.read(xboardServiceProvider), service)) {
       return null;
     }
-    return (revision: revision, service: service, data: data);
+    return (revision: revision, service: service, data: data, receivedAt: null);
   } catch (_) {
     return null;
   }

@@ -45,7 +45,7 @@ import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbSecondaryAction, 
 import 'package:fl_clash/xboard/widgets/xb_plan_notice_card.dart';
 import 'package:fl_clash/xboard/widgets/xb_feedback.dart'
     show xbConfirm, xbBrandColor, xbToast, xbRefreshSuccess, xbRefreshFailure;
-import 'package:fl_clash/xboard/widgets/xb_refresh_throttle_guard.dart';
+import 'package:fl_clash/xboard/providers/account_refresh.dart';
 import 'package:fl_clash/xboard/widgets/xb_theme.dart'
     show xbDialogRoute, xbPush, xbShowDialog, XbTokens;
 import 'package:fl_clash/xboard/pages/xb_about_page.dart';
@@ -101,9 +101,7 @@ class MineTab extends ConsumerStatefulWidget {
   ConsumerState<MineTab> createState() => _MineTabState();
 }
 
-/// 刷新信息节流窗口默认 60s（节流逻辑见 XbRefreshThrottleGuard）。
-
-class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
+class _MineTabState extends ConsumerState<MineTab> {
   /// 按钮与下拉共用刷新中状态和 60 秒冷却。
   bool _refreshing = false;
   bool _retrying = false;
@@ -113,7 +111,7 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
       profile.isLoading && !profile.hasValue;
 
   bool get _accountBusy =>
-      _refreshing || _retrying || _skeletonLoading(ref.read(userProfileProvider));
+      _refreshing || _retrying || ref.read(userProfileProvider).isLoading;
 
   // xbRefreshSuccess/Failure check the tab route. A root dialog covers its
   // enclosing shell while the nested navigator still considers the tab current.
@@ -131,7 +129,7 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
       xbRefreshFailure(context, '未检测到网络连接，请连接网络后重试');
       return;
     }
-    if (!retry && throttled) {
+    if (!retry && ref.read(accountCooldownProvider) > 0) {
       xbToast(context, '信息刚刷新过，请稍后再试');
       return;
     }
@@ -146,7 +144,7 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
       if (mounted && ref.read(authStateProvider.notifier).sessionRevision == revision) {
         if (!retry) {
           ref.invalidate(_rebateRateProvider);
-          startThrottle();
+          ref.read(accountCooldownProvider.notifier).start();
         }
         if (_canShowRefreshFeedback) xbRefreshSuccess(context, '个人信息已安全更新');
       }
@@ -181,7 +179,6 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
   Widget build(BuildContext context) {
     ref.listen<AuthState>(authStateProvider, (previous, next) {
       if (previous != next) {
-        resetThrottle();
         setState(() {
           _refreshing = false;
           _retrying = false;
@@ -190,6 +187,7 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
       }
     });
     final isGuest = ref.watch(authStateProvider) != AuthState.authenticated;
+    final cooldownSeconds = ref.watch(accountCooldownProvider);
     if (widget.active && !isGuest) _visited = true;
     final rebateRate = _visited && !isGuest
         ? ref.watch(_rebateRateProvider).asData?.value

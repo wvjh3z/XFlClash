@@ -90,6 +90,7 @@ Future<void> pumpShell(
   bool unselected = false,
   XbDomainSubscription? subscription,
   XboardService? service,
+  bool useServiceProfile = false,
   XboardConfig? config,
   DateTime? expiryNow,
   XbNoticeState noticeFeed = XbNoticeState.empty,
@@ -112,6 +113,7 @@ Future<void> pumpShell(
   addTearDown(XboardConfig.resetForTest);
 
   final tab = unselected ? const ProxiesTabState(groups: [],currentGroupName: null,proxyCardType: ProxyCardType.standard) : _tab();
+  final started = tester.binding.clock.now();
   final container = ProviderContainer(
     overrides: [
       if (expiryNow != null) expiryClockProvider.overrideWithValue(() => expiryNow),
@@ -126,9 +128,11 @@ Future<void> pumpShell(
       netDetectionOverride(ip: core == CoreStatus.connected ? '47.243.10.20' : '113.96.10.20', countryCode: core == CoreStatus.connected ? 'HK' : 'CN'),
       fixtureDelayCoreOverride(),
       if (service != null) xboardServiceProvider.overrideWithValue(service),
-      userProfileProvider.overrideWith(
-        (ref) => Future.value(subscription ?? _sub(expired: expired)),
-      ),
+      accountClockProvider.overrideWithValue(() => tester.binding.clock.now().difference(started)),
+      if (!useServiceProfile)
+        userProfileProvider.overrideWith(
+          (ref) => Future.value(subscription ?? _sub(expired: expired)),
+        ),
       groupsProvider.overrideWithValue(tab.groups),
       selectedMapProvider.overrideWith(
         (ref) => unselected ? const {} : const {'优选': '🇭🇰 香港 IEPL 专线 01', '香港': '🇭🇰 香港 BGP 02'},

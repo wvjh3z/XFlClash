@@ -12,6 +12,8 @@ import '../../../widgets/xb_ui_kit.dart';
 import '../../../providers/subscription_expiry.dart';
 import 'xb_traffic_notice.dart';
 
+const homeQuotaMaxWidth = 392.0;
+
 /// One slot between the connection status and speed strip in both layouts.
 class XbHomeQuota extends ConsumerWidget {
   const XbHomeQuota({
@@ -87,7 +89,7 @@ class XbHomeQuota extends ConsumerWidget {
     );
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 392),
+        constraints: const BoxConstraints(maxWidth: homeQuotaMaxWidth),
         child: LayoutBuilder(
           builder: (context, constraints) {
             final scaled = MediaQuery.textScalerOf(context).scale(13);
