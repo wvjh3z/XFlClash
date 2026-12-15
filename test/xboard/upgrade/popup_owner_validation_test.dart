@@ -19,7 +19,11 @@ void main() {
   for (final scenario in ['single', 'double-before-repaint', 'owner-removed']) {
     testWidgets('real ConfigOptionsItem popup $scenario', (tester) async {
       final semantics = tester.ensureSemantics();
-      final container = ProviderContainer();
+      // The settings provider can be disposed before the owner route mounts.
+      // Give each recreation the fixture's initial choice, not the app default.
+      final container = ProviderContainer(overrides: [
+        appSettingProvider.overrideWithBuild((_, _) => const AppSettingProps(delayTestTimeout: 8000)),
+      ]);
       final navigator = GlobalKey<NavigatorState>();
       material.MaterialPageRoute<void>? ownerRoute;
       late StateSetter replaceOwner;
@@ -30,9 +34,6 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       container.read(viewSizeProvider.notifier).value = const Size(1200, 900);
-      container.read(appSettingProvider.notifier).value = const AppSettingProps(
-        delayTestTimeout: 8000,
-      );
       try {
         await tester.pumpWidget(UncontrolledProviderScope(container: container,
           child: prism.PrismApp(

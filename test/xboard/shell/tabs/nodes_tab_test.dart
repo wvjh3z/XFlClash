@@ -112,6 +112,128 @@ Future<void> pumpNodes(
 }
 
 void main() {
+  testWidgets('自动分组手选后，当前线路和对勾等待内核回读，定位目标不变', (tester) async {
+    final now = StateProvider<String>((_) => '');
+    final lock = StateProvider<String?>((_) => null);
+    const group = Group(name: '优选', type: GroupType.URLTest, now: 'A', all: [
+      Proxy(name: 'A', type: 'ss'), Proxy(name: 'B', type: 'ss'),
+    ]);
+    final c = ProviderContainer(overrides: [
+      confirmedNodeProfile,
+      authStateProvider.overrideWith(() => _FakeAuth(AuthState.authenticated)),
+      groupsProvider.overrideWithBuild((ref, _) => [group.copyWith(now: ref.watch(now))]),
+      selectedMapProvider.overrideWith((ref) => {'优选': ?ref.watch(lock)}),
+      patchClashConfigProvider.overrideWithBuild((_, _) => const PatchClashConfig(mode: Mode.rule)),
+      proxiesTabStateProvider.overrideWith((_) => const ProxiesTabState(
+        groups: [group], currentGroupName: '优选', proxyCardType: ProxyCardType.standard,
+      )),
+      for (final p in group.all) delayProvider(proxyName: p.name, testUrl: null).overrideWithValue(48),
+    ]);
+    addTearDown(c.dispose);
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: c,
+      child: const MaterialApp(home: Scaffold(body: NodesTab(
+        targetGroup: '优选', targetNode: 'A', targetNonce: 1,
+      ))),
+    ));
+    void expectRoute(String name) {
+      final row = find.ancestor(of: find.text(name, findRichText: true), matching: find.byType(InkWell)).first;
+      expect(find.descendant(of: row, matching: find.text('当前线路')), findsOneWidget);
+      expect(find.descendant(of: row, matching: find.byIcon(Icons.check)), findsOneWidget);
+      expect(find.text('当前线路'), findsOneWidget);
+      expect(tester.widget<XbNodeGroup>(find.byType(XbNodeGroup)).scrollToNode, 'A');
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('当前线路'), findsNothing);
+    expect(find.text('自动'), findsNothing);
+    expect(find.byIcon(Icons.check), findsNothing);
+    c.read(lock.notifier).state = 'B';
+    await tester.pumpAndSettle();
+    expect(find.text('当前线路'), findsNothing);
+    expect(find.byIcon(Icons.check), findsNothing);
+    c.read(lock.notifier).state = null;
+    c.read(now.notifier).state = 'A';
+    await tester.pumpAndSettle();
+    expectRoute('A');
+    expect(find.text('自动'), findsOneWidget);
+    c.read(lock.notifier).state = 'B';
+    await tester.pumpAndSettle();
+    expectRoute('A');
+    expect(find.text('自动'), findsNothing);
+    c.read(now.notifier).state = 'B';
+    await tester.pumpAndSettle();
+    expectRoute('B');
+    c.read(now.notifier).state = '已移除';
+    await tester.pumpAndSettle();
+    expect(find.text('当前线路'), findsNothing);
+    expect(find.byIcon(Icons.check), findsNothing);
+  });
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+    testWidgets('$platform 当前线路跟随生效分组和节点，不跟随浏览或首页定位', (tester) async {
+      final selected = StateProvider<String>((_) => 'A');
+      final now = StateProvider<String>((_) => 'A');
+      const members = [Proxy(name: 'A', type: 'ss'), Proxy(name: 'B', type: 'ss')];
+      const groups = [
+        Group(name: '入口', type: GroupType.Selector, all: [
+          ...members, Proxy(name: '其他', type: 'Selector'),
+        ]),
+        Group(name: '其他', type: GroupType.Selector, now: 'B', all: members),
+      ];
+      final c = ProviderContainer(overrides: [
+        confirmedNodeProfile,
+        authStateProvider.overrideWith(() => _FakeAuth(AuthState.authenticated)),
+        groupsProvider.overrideWithBuild((ref, _) => [
+          groups.first.copyWith(now: ref.watch(now)), groups.last,
+        ]),
+        selectedMapProvider.overrideWith((ref) => {'入口': ref.watch(selected), '其他': 'B'}),
+        patchClashConfigProvider.overrideWithBuild((_, _) => const PatchClashConfig(mode: Mode.rule)),
+        proxiesTabStateProvider.overrideWith((_) => const ProxiesTabState(
+          groups: groups, currentGroupName: '入口', proxyCardType: ProxyCardType.standard,
+        )),
+        for (final p in groups.first.all) delayProvider(proxyName: p.name, testUrl: null).overrideWithValue(48),
+      ]);
+      addTearDown(c.dispose);
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: c,
+        child: MaterialApp(theme: ThemeData(platform: platform),
+          home: const Scaffold(body: NodesTab(targetGroup: '入口', targetNode: 'A', targetNonce: 1))),
+      ));
+      await tester.pumpAndSettle();
+      Finder row(String name) => find.ancestor(of: find.text(name, findRichText: true), matching: find.byType(InkWell)).first;
+      Finder label(String name) => find.descendant(of: row(name), matching: find.text('当前线路'));
+      expect(label('A'), findsOneWidget);
+      c.read(selected.notifier).state = 'B';
+      await tester.pumpAndSettle();
+      expect(label('A'), findsOneWidget);
+      expect(find.descendant(of: row('A'), matching: find.byIcon(Icons.check)), findsOneWidget);
+      expect(find.descendant(of: row('B'), matching: find.byIcon(Icons.check)), findsNothing);
+      c.read(now.notifier).state = 'B';
+      await tester.pumpAndSettle();
+      expect(label('B'), findsOneWidget);
+      expect(label('A'), findsNothing);
+      await tester.tap(find.text('其他', findRichText: true).first);
+      await tester.pumpAndSettle();
+      expect(find.text('当前线路'), findsNothing);
+      expect(find.descendant(of: row('B'), matching: find.byIcon(Icons.check)), findsOneWidget);
+      c.read(selected.notifier).state = '其他';
+      await tester.pumpAndSettle();
+      expect(find.text('当前线路'), findsNothing);
+      c.read(now.notifier).state = '其他';
+      await tester.pumpAndSettle();
+      expect(label('B'), findsOneWidget);
+      await tester.tap(find.text('入口', findRichText: true).first);
+      await tester.pumpAndSettle();
+      expect(find.text('当前线路'), findsNothing);
+      final list = find.byType(XbNodeGroup);
+      expect(tester.widget<XbNodeGroup>(list).scrollToNode, isNull);
+      expect(find.descendant(of: list, matching: find.byIcon(Icons.check)), findsOneWidget);
+      c.read(now.notifier).state = 'B';
+      await tester.pumpAndSettle();
+      expect(label('B'), findsOneWidget);
+    });
+  }
+
   testWidgets('游客态 → 登录引导（R4.7）', (tester) async {
     await pumpNodes(tester, auth: AuthState.unauthenticated);
     expect(find.text('登录后查看专属线路', findRichText: true), findsOneWidget);
@@ -451,11 +573,11 @@ void main() {
 
   for (final (now, saved, expected) in [
     ('', null, '自动选择'),
-    ('DIRECT', null, '自动选择'),
+    ('DIRECT', null, 'DIRECT'),
     ('DIRECT', 'DIRECT', 'DIRECT'),
-    // Both branches end at the same leaf. Only a saved member overrides now.
+    // Both branches end at the same leaf. Only Core confirms the first hop.
     ('香港组', '订阅已移除的组', '香港组'),
-    ('香港组', '自动选择', '自动选择'),
+    ('香港组', '自动选择', '香港组'),
   ]) {
     testWidgets('首页点击：GLOBAL now="$now" 手选=$saved，定位首跳 $expected', (tester) async {
       tester.view.physicalSize = const Size(390, 700);
@@ -513,6 +635,10 @@ void main() {
       final visible = tester.widget<XbNodeGroup>(list);
       expect(visible.group.name, 'GLOBAL');
       expect(visible.scrollToNode, expected);
+      expect(visible.currentNode, now.isEmpty ? isNull : now);
+      final marks = now.isEmpty ? findsNothing : findsOneWidget;
+      expect(find.descendant(of: list, matching: find.text('当前线路')), marks);
+      expect(find.descendant(of: list, matching: find.byIcon(Icons.check)), marks);
       expect(find.descendant(of: list, matching: find.text(expected, findRichText: true)).hitTestable(),
           findsOneWidget);
     });
@@ -577,12 +703,12 @@ void main() {
     expect(find.text('刷新节点', findRichText: true), findsOneWidget);
   });
 
-  testWidgets('新增分组关闭旧菜单所有者时，当前组节点滚动位置保留', (tester) async {
+  testWidgets('首页定位后手动滚动，换选回读及新增分组都保留滚动位置', (tester) async {
     tester.view.physicalSize = const Size(390, 760);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final groups = [
-      Group(type: GroupType.Selector, name: '长列表',
+      Group(type: GroupType.Selector, name: '长列表', now: '节点0',
         all: List.generate(40, (i) => Proxy(name: '节点$i', type: 'ss'))),
       const Group(type: GroupType.Selector, name: '其他组', all: [Proxy(name: '其他节点', type: 'ss')]),
       const Group(type: GroupType.Selector, name: '新增组', all: [Proxy(name: '新增节点', type: 'ss')]),
@@ -594,6 +720,8 @@ void main() {
       userProfileProvider.overrideWith((ref) async => const XbDomainSubscription(
         email: 'fixture@example.com', uuid: 'fixture', totalBytes: 1000,
         usedBytes: 0, planId: 1)),
+      groupsProvider.overrideWithBuild((ref, _) => ref.watch(source)),
+      selectedMapProvider.overrideWith((_) => const {}),
       proxiesTabStateProvider.overrideWith((ref) => ProxiesTabState(
         groups: ref.watch(source), currentGroupName: '长列表', proxyCardType: ProxyCardType.standard)),
       patchClashConfigProvider.overrideWithBuild((ref, _) => const PatchClashConfig(mode: Mode.rule)),
@@ -610,14 +738,21 @@ void main() {
     });
     await tester.pumpWidget(UncontrolledProviderScope(container: container,
       child: MaterialApp(theme: ThemeData(platform: TargetPlatform.android),
-        home: const Scaffold(body: NodesTab()))));
+        home: const Scaffold(body: NodesTab(
+          targetGroup: '长列表', targetNode: '节点0', targetNonce: 1,
+        )))));
     await tester.pumpAndSettle();
     final scrollable = find.descendant(of: find.byType(XbNodeGroup), matching: find.byType(Scrollable));
     await tester.drag(scrollable, const Offset(0, -600));
     await tester.pumpAndSettle();
     final before = tester.state<ScrollableState>(scrollable).position.pixels;
     expect(before, greaterThan(0));
-    container.read(source.notifier).state = groups;
+    final changed = groups.first.copyWith(now: '节点35');
+    container.read(source.notifier).state = [changed, groups[1]];
+    await tester.pumpAndSettle();
+    expect(tester.widget<XbNodeGroup>(find.byType(XbNodeGroup)).currentNode, '节点35');
+    expect(tester.state<ScrollableState>(scrollable).position.pixels, closeTo(before, 0.1));
+    container.read(source.notifier).state = [changed, ...groups.skip(1)];
     await tester.pumpAndSettle();
     expect(tester.state<ScrollableState>(scrollable).position.pixels, closeTo(before, 0.1));
     expect(tester.takeException(), isNull);

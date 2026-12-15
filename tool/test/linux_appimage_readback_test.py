@@ -168,6 +168,8 @@ class RealSquashFSReadbackTests(unittest.TestCase):
         for name in ('FlClash','FlClashCore','FlClashHelperService'):
             (bundle/name).write_bytes(b'\x7fELF'+(brand+arch+name).encode());(bundle/name).chmod(0o755)
         (bundle/'manifest.json').write_bytes(core_manifest((bundle/'FlClashCore').read_bytes()))
+        # Both the DEB and AppImage fixtures bypass staging permission normalization.
+        (bundle/'manifest.json').chmod(0o644)
         relative = f'flavors/{brand}/assets/fallback.bin'
         for base in (root, bundle/'data/flutter_assets'):
             asset = base/relative

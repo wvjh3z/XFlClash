@@ -27,7 +27,7 @@ XbGroupSummary _group(
   );
 }
 
-Future<void> pump(WidgetTester tester, XbGroupSummary group, {ThemeData? theme, String? target}) async {
+Future<void> pump(WidgetTester tester, XbGroupSummary group, {ThemeData? theme, String? target, String? current}) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -43,7 +43,7 @@ Future<void> pump(WidgetTester tester, XbGroupSummary group, {ThemeData? theme, 
       child: MaterialApp(
         theme: theme,
         home: Scaffold(
-          body: XbNodeGroup(group: group, scrollToNode: target),
+          body: XbNodeGroup(group: group, currentNode: current, scrollToNode: target),
         ),
       ),
     ),
@@ -53,11 +53,11 @@ Future<void> pump(WidgetTester tester, XbGroupSummary group, {ThemeData? theme, 
 
 void main() {
   for (final target in [null, 'A', 'B']) {
-    testWidgets('手机只标记首页定位且已选中的线路：$target', (tester) async {
+    testWidgets('手机当前线路与首页定位目标无关：$target', (tester) async {
       await pump(tester, _group(XbGroupKind.selector, nodeNames: ['A', 'B']),
-          theme: ThemeData(platform: TargetPlatform.android), target: target);
+          theme: ThemeData(platform: TargetPlatform.android), target: target, current: 'A');
       await tester.pumpAndSettle();
-      expect(find.text('当前线路'), target == 'A' ? findsOneWidget : findsNothing);
+      expect(find.text('当前线路'), findsOneWidget);
       expect(find.text('已选'), findsNothing);
     });
   }
@@ -114,7 +114,7 @@ void main() {
             delayProvider(proxyName: n.name, testUrl: null)
                 .overrideWithValue(38),
         ],
-        child: MaterialApp(home: Scaffold(body: XbNodeGroup(group: group))),
+        child: MaterialApp(home: Scaffold(body: XbNodeGroup(group: group, currentNode: '🇯🇵 东京 02'))),
       ),
     );
     await tester.pump();
@@ -124,6 +124,7 @@ void main() {
       of: find.text('自动'),
       matching: find.byType(Row),
     );
+    expect(find.descendant(of: autoRow.first, matching: find.text('当前线路')), findsOneWidget);
     expect(
       find.descendant(
         of: autoRow.first,

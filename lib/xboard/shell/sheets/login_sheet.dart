@@ -23,6 +23,7 @@ import 'package:fl_clash/xboard/widgets/xb_submit_guard.dart';
 import 'auth_network_hint.dart';
 import 'forgot_pwd_sheet.dart';
 import 'register_sheet.dart';
+import '../../widgets/xb_theme.dart' show XbTokens;
 import '../../widgets/xb_ui_kit.dart' show XbGradientAction;
 import 'sheet_scaffold.dart';
 
@@ -30,6 +31,7 @@ import 'sheet_scaffold.dart';
 Future<void> showLoginSheet(BuildContext context) {
   return showXbBottomSheet(
     context: context,
+    barrierColor: XbTokens.loginScrim,
     builder: (_) => const LoginSheet(),
   );
 }
@@ -240,9 +242,12 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
     ref.listen(injectedRaceControllerProvider, (_, _) => _invalidateCheck());
     ref.listen(bootstrapReadyProvider, (_, _) => _invalidateCheck());
 
+    final tokens = XbTokens.of(context);
     return XbSheetScaffold(
       title: '登录 ${XboardConfig.current.appName}',
       subtitle: '登录后同步你的专属节点',
+      fieldFillColor: tokens.actionSurface,
+      fieldBorderColor: tokens.actionEdge,
       banner: _canRecheck ? null : _banner,
       footer: XbAuthLinks(
         prompt: '还没有账号？',

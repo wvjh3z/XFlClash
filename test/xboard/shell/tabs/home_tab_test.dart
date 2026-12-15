@@ -27,6 +27,13 @@ import 'package:fl_clash/providers/providers.dart'
         currentSSIDProvider,
         currentGroupsStateProvider;
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/models/bootstrap_payload.dart';
+import 'package:fl_clash/xboard/models/xb_notice.dart';
+import 'package:fl_clash/xboard/services/endpoint_race_controller.dart';
+import 'package:fl_clash/xboard/providers/notice_provider.dart';
+import 'package:fl_clash/xboard/providers/xboard_connectivity_provider.dart';
+import 'package:fl_clash/xboard/widgets/xb_announcement.dart';
+import 'package:fl_clash/xboard/widgets/xb_panel_notice.dart';
 import 'package:fl_clash/xboard/models/xb_domain_error.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/models/xb_result.dart';
@@ -107,6 +114,8 @@ Future<void> pumpHome(
   Future<LoginProfileKind> Function()? lookupProfile,
   String Function()? selectedNode,
   NodeReadPhase phase = NodeReadPhase.idle,
+  Future<XbNoticeState> Function()? notices,
+  Future<XbDomainSubscription> Function()? readAccount,
 }) async {
   final sync = _Sync();
   when(() => sync.isSyncing).thenReturn(false);
@@ -116,6 +125,8 @@ Future<void> pumpHome(
   final container = ProviderContainer(
     overrides: [
       authStateProvider.overrideWith(() => _FakeAuth(auth)),
+      if (notices != null) noticeStateProvider.overrideWith((_) => notices()),
+      if (readAccount != null) userProfileProvider.overrideWith((_) => readAccount()),
       if (profile != null) userProfileProvider.overrideWith((_) async => profile),
       if (service != null) xboardServiceProvider.overrideWithValue(service),
       if (clock != null) expiryClockProvider.overrideWithValue(clock),
@@ -177,6 +188,123 @@ class _RecordingSetup extends SetupAction {
 }
 
 void main() {
+  testWidgets('窄屏大字：品牌名与异常操作不重叠，离线确认仅本轮有效', (tester) async {
+    tester.view.physicalSize = const Size(320, 800);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.4;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await pumpHome(tester, auth: AuthState.unauthenticated);
+    final scope = ProviderScope.containerOf(tester.element(find.byType(HomeTab)), listen: false);
+    final network = scope.read(interfaceUnavailableProvider.notifier);
+    final orb = tester.getRect(find.byType(XbConnectOrb));
+    for (var i = 0; i < 2; i++) {
+      network.set(true);
+      await tester.pump();
+      final pill = tester.getRect(find.byType(XbStatusPill));
+      expect(tester.getRect(find.text(XboardConfig.current.appName)).right, lessThan(pill.left));
+      expect(pill.right, lessThanOrEqualTo(320 - 18));
+      expect(pill.bottom, lessThan(orb.top));
+      expect(tester.getRect(find.byType(XbConnectOrb)), orb);
+      await tester.tap(find.text('知道了'));
+      await tester.pump();
+      expect(find.byType(XbStatusPill), findsNothing);
+      network.set(false);
+      await tester.pump();
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final width in [320.0, 390.0, 1100.0]) {
+    testWidgets('首页异常胶囊不挤压正文，刷新后恢复公告入口 $width', (tester) async {
+      tester.view.physicalSize = Size(width, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      var fail = false;
+      var reads = 0;
+      var accountFail = false;
+      final feed = XbNoticeState(
+        notices: [XbNotice(id: 1, title: '通知', content: '正文', createdAt: DateTime(2026), updatedAt: 1)],
+        unreadIds: const {},
+        userIdHash: 'fixture-owner',
+      );
+      await pumpHome(tester, auth: AuthState.authenticated,
+          readAccount: () async {
+            if (accountFail) throw StateError('offline');
+            return _activePlan;
+          },
+          notices: () async {
+            reads++;
+            if (fail) throw StateError('offline');
+            return feed;
+          });
+      await tester.pump();
+      expect(find.text('查看公告'), findsOneWidget);
+      final scope = ProviderScope.containerOf(tester.element(find.byType(HomeTab)), listen: false);
+      final notice = tester.state(find.byType(XbNoticePill));
+      List<Rect> positions() => [
+        for (final type in [XbConnectOrb, XbSpeedCard, XbLineCard, XbModeSegment])
+          tester.getRect(find.byType(type)),
+      ];
+      final normal = positions();
+      scope.read(interfaceUnavailableProvider.notifier).set(true);
+      await tester.pump();
+      expect(positions(), normal);
+      expect(find.text('网络断开'), findsOneWidget);
+      await tester.tap(find.text('知道了'));
+      await tester.pump();
+      expect(find.text('网络断开'), findsNothing);
+      scope.read(interfaceUnavailableProvider.notifier).set(false);
+      fail = true;
+      scope.invalidate(noticeStateProvider);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('公告未更新'), findsOneWidget);
+      expect(find.text('查看公告'), findsNothing);
+      expect(positions(), normal);
+      final before = reads;
+      fail = false;
+      await tester.tap(find.text('刷新').first);
+      await tester.pump();
+      await tester.pump();
+      expect(reads, before + 1);
+      expect(find.text('公告未更新'), findsNothing);
+      expect(find.text('查看公告'), findsOneWidget);
+      accountFail = true;
+      scope.invalidate(userProfileProvider);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('资料未更新'), findsOneWidget);
+      expect(positions(), normal);
+      accountFail = false;
+      await tester.tap(find.text('资料未更新'));
+      await tester.pump();
+      await tester.pump();
+      expect(reads, before + 1);
+      final pending = Completer<bool>();
+      var calls = 0;
+      final race = EndpointRaceController(
+        probe: (_) => ++calls == 1 ? Future.value(false) : pending.future,
+      );
+      addTearDown(race.dispose);
+      scope.read(injectedRaceControllerProvider.notifier).set(race);
+      await race.raceApi(const [BootstrapEndpoint(url: 'https://panel.invalid')]);
+      await tester.pump();
+      expect(positions(), normal);
+      await tester.tap(find.text('面板异常'));
+      await tester.pump();
+      expect(find.text('检测中'), findsOneWidget);
+      expect(positions(), normal);
+      pending.complete(true);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('查看公告'), findsOneWidget);
+      expect(tester.state(find.byType(XbNoticePill)), same(notice));
+      expect(positions(), normal);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   for (final kind in LoginProfileKind.values) {
     testWidgets('Home only samples an applied, confirmed profile: $kind', (tester) async {
       final answer = Completer<LoginProfileKind>();

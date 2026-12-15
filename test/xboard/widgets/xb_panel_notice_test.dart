@@ -44,7 +44,7 @@ void main() {
         ),
       );
       final notice = tester.element(find.byType(XbPanelNotice));
-      await tester.tap(find.text('重新检测'));
+      await tester.tap(find.text('重试'));
       await tester.pump();
       expect(calls, 2);
       if (tab != 'stay') {
@@ -70,6 +70,9 @@ void main() {
     testWidgets(
       'panel retry coalesces, offline wins, business errors stay separate: $desktop',
       (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(desktop ? 1100 : 320, 800);
+        addTearDown(tester.view.reset);
         final manual = Completer<bool>();
         var calls = 0;
         final race = EndpointRaceController(
@@ -87,10 +90,9 @@ void main() {
                 brandColor: Colors.blue,
                 brightness: Brightness.light,
               ),
-              home: Scaffold(
+              home: const Scaffold(
                 body: XbPanelNotice(
-                  centered: desktop,
-                  child: const Text('公告暂未更新'),
+                  child: Text('公告暂未更新'),
                 ),
               ),
             ),
@@ -100,23 +102,23 @@ void main() {
         expect(calls, 0);
         await race.raceApi(endpoints);
         await tester.pump();
-        expect(find.text('暂时无法连接面板'), findsOneWidget);
+        expect(find.text('面板异常'), findsOneWidget);
         expect(find.text('公告暂未更新'), findsNothing);
         c.read(interfaceUnavailableProvider.notifier).set(true);
         await tester.pump();
-        expect(find.textContaining('未检测到网络'), findsOneWidget);
-        expect(find.text('重新检测'), findsNothing);
+        expect(find.textContaining('网络断开'), findsOneWidget);
+        expect(find.text('重试'), findsNothing);
         c.read(interfaceUnavailableProvider.notifier).set(false);
         await tester.pump();
-        await tester.tap(find.text('重新检测'));
+        await tester.tap(find.text('重试'));
         await tester.pump();
-        expect(find.text('正在检测服务线路'), findsOneWidget);
+        expect(find.text('服务线路'), findsOneWidget);
         await tester.tap(find.text('检测中'));
         expect(calls, 2);
         manual.complete(true);
         await tester.pumpAndSettle();
         expect(find.text('公告暂未更新'), findsOneWidget);
-        expect(find.text('暂时无法连接面板'), findsNothing);
+        expect(find.text('面板异常'), findsNothing);
         await tester.pump(const Duration(minutes: 10));
         expect(calls, 2);
       },
@@ -143,9 +145,9 @@ void main() {
         child: const MaterialApp(home: Scaffold(body: XbPanelNotice())),
       ),
     );
-    expect(find.text('重新检测'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
     await tester.pump(const Duration(minutes: 6));
-    expect(find.text('重新检测'), findsNothing);
+    expect(find.text('重试'), findsNothing);
     expect(calls, 1);
   });
 }

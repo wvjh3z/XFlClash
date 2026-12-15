@@ -218,7 +218,7 @@ class _MineTabState extends ConsumerState<MineTab> with XbRefreshThrottleGuard {
           );
           final isDesktop = xbIsDesktopWidth(constraints.maxWidth);
           final accountBlock = isGuest
-              ? _GuestCard(onTapLogin: widget.onTapLogin)
+              ? _GuestCard(large: isDesktop, onTapLogin: widget.onTapLogin)
               : stale != null
                   ? Semantics(
                       label: '上次同步的账号资料',
@@ -855,8 +855,9 @@ class _AccountStatus extends StatelessWidget {
 
 /// 游客只有登录入口，不提前读取或推测账号资料。
 class _GuestCard extends ConsumerWidget {
-  const _GuestCard({this.onTapLogin});
+  const _GuestCard({required this.large, this.onTapLogin});
 
+  final bool large;
   final VoidCallback? onTapLogin;
 
   @override
@@ -864,6 +865,8 @@ class _GuestCard extends ConsumerWidget {
     final scheme = Theme.of(context).colorScheme;
     final t = XbTokens.of(context);
     final card = Container(
+      key: const ValueKey('mine-account-surface'),
+      constraints: _accountCardSize(context, large),
       padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(XbTokens.rLg),
@@ -872,6 +875,7 @@ class _GuestCard extends ConsumerWidget {
         boxShadow: t.shadow1,
       ),
       child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Row(children: [

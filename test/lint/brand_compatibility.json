@@ -194,8 +194,6 @@
       "icon: Icons.tune,",
       "icon: Icons.public,",
       "icon: Icons.settings_ethernet,",
-      "icon: Icons.warning_amber_rounded,",
-      "centered: centered, urgent: false, icon: Icons.access_time,",
       "icon: Icon(Icons.circle, size: 6, color: ink),",
       "Icon(Icons.storefront_outlined, color: t.onv),",
       "Icon(Icons.chevron_right, color: t.onv),",
@@ -373,9 +371,6 @@
     ],
     "lib/xboard/widgets/xb_feedback.dart": [
       "XbCenterToast.show(context, message, icon: success ? Icons.check_circle_outline_rounded : Icons.error_outline_rounded,"
-    ],
-    "lib/xboard/widgets/xb_panel_notice.dart": [
-      "icon: Icons.cloud_off_outlined,"
     ],
     "lib/xboard/widgets/xb_plan_details.dart": [
       "child: Icon(Icons.data_usage, size: 16, color: t.onv),",

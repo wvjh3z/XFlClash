@@ -83,9 +83,12 @@ class XbNoticeVisibility extends InheritedWidget {
 
 /// 首页标题旁的未读公告入口。
 class XbNoticePill extends ConsumerStatefulWidget {
-  const XbNoticePill({super.key, this.large = false});
+  const XbNoticePill({super.key, this.large = false, this.slotBuilder});
 
   final bool large;
+  /// Keep the feed's recovery listener and polling timer mounted while the
+  /// home header temporarily displays a different action.
+  final Widget Function(Widget pill)? slotBuilder;
 
   @override
   ConsumerState<XbNoticePill> createState() => _XbNoticePillState();
@@ -244,6 +247,11 @@ class _XbNoticePillState extends ConsumerState<XbNoticePill> {
 
   @override
   Widget build(BuildContext context) {
+    final pill = _buildPill(context);
+    return widget.slotBuilder?.call(pill) ?? pill;
+  }
+
+  Widget _buildPill(BuildContext context) {
     final auth = ref.watch(authStateProvider);
     final owner = (
       auth,

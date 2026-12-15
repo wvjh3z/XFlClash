@@ -68,7 +68,7 @@ void main() {
               ),
             ),
           );
-          expect(find.text(enable ? '系统代理设置未完成' : '系统代理关闭未完成'), findsOneWidget);
+          expect(find.text(enable ? '代理未开启' : '代理未关闭'), findsOneWidget);
           final pending = Completer<bool>();
           proxy.reply = () => pending.future;
           await tester.tap(find.text('重试'));

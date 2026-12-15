@@ -48,7 +48,7 @@ class _NodeActions extends ProxiesAction {
   }
 
   @override
-  Future<Delay?> proxyDelayTest(Proxy proxy, [String? testUrl]) async {
+  Future<Delay?> fixedProxyDelayTest(Proxy proxy, String? testUrl, {required bool Function() isCurrent}) async {
     tests.add(proxy.name);
     return Delay(name: proxy.name, url: testUrl ?? '', value: 80);
   }

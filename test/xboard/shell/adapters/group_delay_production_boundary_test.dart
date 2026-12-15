@@ -2,6 +2,9 @@
 library;
 
 import 'dart:async';
+import 'package:fl_clash/common/constant.dart' show maxConcurrentDelayTests;
+import 'package:fl_clash/core/method.dart';
+import 'package:fl_clash/core/spill.dart' show CoreResultModel;
 import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -10,6 +13,7 @@ import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/providers/config.dart';
 import 'package:fl_clash/providers/core.dart';
 import 'package:fl_clash/providers/database.dart';
+import 'package:fl_clash/providers/providers.dart' show ProxiesAction, proxiesActionProvider;
 import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
@@ -22,16 +26,242 @@ import 'package:fl_clash/xboard/shell/tabs/nodes/xb_node_group.dart';
 import 'package:fl_clash/xboard/widgets/xb_components.dart' show XbSpinner;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
+import 'package:flutter_xboard_sdk/src/core/auth/memory_token_storage.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../helpers/test_profiles.dart';
 import '../_node_profile_stub.dart';
 
 class _Core extends Mock implements CoreHandlerInterface {}
+
+class _GuardProbe extends CoreHandlerInterface {
+  final guards = <Duration?>[];
+
+  @override
+  Future<Object?> invokeMethod({
+    required CoreMethod method,
+    Object? arguments,
+    Duration? timeout,
+    CoreResultModel? model,
+  }) async {
+    guards.add(timeout);
+    return {'name': 'A', 'url': _url, 'value': 100};
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _GroupReads extends ProxiesAction {
+  int reads = 0;
+  @override
+  Future<void> updateGroups() async {
+    reads++;
+  }
+}
 const _url = 'https://fixture.invalid/delay';
 
 void main() {
   setUpAll(() => registerFallbackValue(
     const TestDelayParams(proxyName: 'fixture', testUrl: _url, timeout: 100)));
+
+  test('legacy request keeps 30s; fixed probe gets queue + probe + 5s', () async {
+    final old = Delay.fromJson({'name': 'A', 'url': _url, 'value': 8000});
+    expect(old.timeout, isNull);
+    expect(old.toJson(), isNot(contains('timeout')));
+    final handler = _GuardProbe();
+    const request = TestDelayParams(proxyName: 'A', testUrl: _url, timeout: 8000);
+    await handler.testDelay(request);
+    await handler.testDelay(request.copyWith(timeout: 15000, fixed: true));
+    expect(handler.guards, const [Duration(seconds: 30), Duration(seconds: 35)]);
+  });
+
+  testWidgets('主动测速回执合并分组刷新，断核后不再调用', (tester) async {
+    final reads = _GroupReads();
+    final c = ProviderContainer(overrides: [
+      proxiesActionProvider.overrideWith(() => reads),
+      profilesProvider.overrideWith(() => TestProfiles([])),
+      coreHandlerProvider.overrideWithValue(CoreController.scoped(_Core())),
+    ]);
+    addTearDown(c.dispose);
+    c.read(initProvider.notifier).value = true;
+    c.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+    final actions = c.read(proxiesActionProvider.notifier);
+    const sample = Delay(url: _url, name: 'A', value: 123, timeout: 15000);
+    actions.publishFixedDelay(sample);
+    await tester.pump(const Duration(seconds: 4));
+    actions.publishFixedDelay(sample);
+    await tester.pump(const Duration(seconds: 4));
+    expect(reads.reads, 0);
+    await tester.pump(const Duration(seconds: 1));
+    expect(reads.reads, 1);
+    actions.publishFixedDelay(sample);
+    c.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+    c.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+    await tester.pump(const Duration(seconds: 6));
+    expect(reads.reads, 1);
+  });
+
+  for (final (single, replies, expected) in [
+    (true, [8000], 8000),
+    (true, [14249], 14249),
+    (true, [14250, 124], 124),
+    (true, [-1, 14251], 14251),
+    (true, [14999, -1], -1),
+    (true, [-2], -2),
+    (false, [8000], 8000),
+    (false, [14250, 120], 120),
+    (false, [-1, 14999, 150], 150),
+    (false, [14999, 14998, 14997], 14997),
+    (false, [14999, -1, -1], -1),
+  ]) {
+    testWidgets('fixed 15s single=$single replies=$replies', (tester) async {
+      final core = _Core();
+      final requests = <TestDelayParams>[];
+      when(() => core.testDelay(any())).thenAnswer((call) async {
+        final params = call.positionalArguments.single as TestDelayParams;
+        requests.add(params);
+        return Delay.fromJson({
+          'name': params.proxyName, 'url': params.testUrl,
+          'value': replies[requests.length - 1], 'timeout': 15000,
+        });
+      });
+      const group = Group(name: 'G', type: GroupType.Selector, testUrl: _url,
+          all: [Proxy(name: 'A', type: 'ss')]);
+      final c = ProviderContainer(overrides: [
+        confirmedNodeProfile,
+        coreStatusProvider.overrideWithBuild((_, _) => CoreStatus.connected),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
+        appSettingProvider.overrideWithBuild((_, _) => const AppSettingProps(delayTestTimeout: 2000)),
+        profilesProvider.overrideWith(() => TestProfiles([])),
+        groupsProvider.overrideWithValue(const [group]),
+        proxiesTabStateProvider.overrideWith((_) => const ProxiesTabState(
+          groups: [group], currentGroupName: 'G', proxyCardType: ProxyCardType.standard,
+        )),
+        realTestUrlProvider(_url).overrideWithValue(_url),
+      ]);
+      addTearDown(c.dispose);
+      c.read(authStateProvider.notifier).markAuthenticated();
+      late WidgetRef owner;
+      await tester.pumpWidget(UncontrolledProviderScope(container: c, child: Consumer(
+        builder: (_, ref, _) {
+          owner = ref;
+          return const SizedBox.shrink();
+        },
+      )));
+      const adapter = XbNodesAdapter();
+      final progress = <int>[];
+      if (single) {
+        final result = await adapter.testNode(owner, proxyName: 'A', type: 'ss', testUrl: _url);
+        expect(result?.timeout, 15000);
+        expect(result?.value, expected);
+      } else {
+        await adapter.testGroupDelay(owner, 'G', onProgress: (done, _) => progress.add(done));
+        expect(progress, [1]);
+      }
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(requests, hasLength(replies.length));
+      for (final request in requests) {
+        expect(request.toJson(), containsPair('fixed', true));
+        expect(request.timeout, 15000);
+      }
+      expect(c.read(delayProvider(proxyName: 'A', testUrl: _url)), expected);
+      expect(c.read(xbMeasuringNodesProvider), isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+  for (final single in [true, false]) {
+    for (final queued in [true, false]) {
+      testWidgets('临界复测失效：single=$single，${queued ? '排队时换网' : 'SDK 已换号但客户端未完成登录'}', (tester) async {
+        final core = _Core();
+        final first = Completer<int>();
+        final blockers = Completer<int>();
+        var probes = 0, occupied = 0;
+        when(() => core.testDelay(any())).thenAnswer((call) async {
+          final params = call.positionalArguments.single as TestDelayParams;
+          final int value;
+          if (params.proxyName == 'A') {
+            value = ++probes == 1 ? await first.future : 120;
+          } else {
+            occupied++;
+            value = await blockers.future;
+          }
+          return Delay(name: params.proxyName, url: params.testUrl, value: value, timeout: 15000);
+        });
+        const group = Group(name: 'G', type: GroupType.Selector, testUrl: _url,
+            all: [Proxy(name: 'A', type: 'ss')]);
+        final c = ProviderContainer(overrides: [
+          confirmedNodeProfile,
+          coreStatusProvider.overrideWithBuild((_, _) => CoreStatus.connected),
+          coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
+          profilesProvider.overrideWith(() => TestProfiles([])),
+          groupsProvider.overrideWithValue(const [group]),
+          proxiesTabStateProvider.overrideWith((_) => const ProxiesTabState(
+            groups: [group], currentGroupName: 'G', proxyCardType: ProxyCardType.standard,
+          )),
+          realTestUrlProvider(_url).overrideWithValue(_url),
+        ]);
+        final auth = c.read(authStateProvider.notifier);
+        if (queued) {
+          auth.markAuthenticated();
+        } else {
+          SharedPreferences.setMockInitialValues({});
+          final instance = sdk.XBoardSDK.instance;
+          await tester.runAsync(() async {
+            await instance.initialize('https://fixture.invalid', customStorage: MemoryTokenStorage());
+            await instance.saveToken('fixture-A');
+          });
+          addTearDown(instance.dispose);
+          auth.bindSdkSessions(instance);
+          expect(await tester.runAsync(() => auth.completeAuthentication()), isTrue);
+        }
+        addTearDown(c.dispose);
+        final revision = auth.sessionRevision;
+        late WidgetRef owner;
+        await tester.pumpWidget(UncontrolledProviderScope(container: c, child: Consumer(
+          builder: (_, ref, _) {
+            owner = ref;
+            return const SizedBox.shrink();
+          },
+        )));
+        const adapter = XbNodesAdapter();
+        Future<Delay?> manual(String name) =>
+            adapter.testNode(owner, proxyName: name, type: 'ss', testUrl: _url);
+        final operation = single ? manual('A') : adapter.testGroupDelay(owner, 'G');
+        await tester.pump();
+        expect(probes, 1);
+        final others = [
+          if (queued) for (var i = 0; i < maxConcurrentDelayTests; i++) manual('other$i'),
+        ];
+        if (!queued) {
+          await tester.runAsync(() async => sdk.XBoardSDK.instance.saveToken('fixture-B'));
+          expect(auth.sessionRevision, revision);
+          expect(auth.isSessionCurrent(revision), isFalse);
+        }
+        first.complete(14250);
+        await tester.pump();
+        if (queued) {
+          expect(occupied, maxConcurrentDelayTests);
+          expect(probes, 1);
+          c.read(verifiedRouteEpochProvider.notifier).advance();
+          blockers.complete(200);
+        }
+        await tester.pump();
+        await operation;
+        await Future.wait(others);
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(probes, 1);
+        expect(c.read(delayProvider(proxyName: 'A', testUrl: _url)), queued ? 14250 : isNull);
+        expect(c.read(delayProvider(proxyName: 'other0', testUrl: _url)), isNull);
+        expect(c.read(pendingDelayTestsProvider), isEmpty);
+        expect(c.read(xbMeasuringNodesProvider), isEmpty);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      });
+    }
+  }
+
   testWidgets('a verified route change stops the pool but keeps the 60s cooldown', (tester) async {
     final core = _Core();
     final release = Completer<void>();
@@ -79,6 +309,55 @@ void main() {
     expect(find.text('测延迟 60s'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
+  for (final sameUrl in [true, false]) {
+    testWidgets('直接节点与嵌套组仅在叶子和 URL 均相同时共用三次预算：$sameUrl', (tester) async {
+      final core = _Core();
+      final seen = <TestDelayParams>[];
+      when(() => core.testDelay(any())).thenAnswer((call) async {
+        final params = call.positionalArguments.single as TestDelayParams;
+        seen.add(params);
+        return Delay(name: params.proxyName, url: params.testUrl, value: 14999, timeout: 15000);
+      });
+      const leaf = Proxy(name: 'A', type: 'ss');
+      const parent = Group(name: 'G', type: GroupType.Selector, testUrl: _url,
+          all: [leaf, Proxy(name: 'child', type: 'Selector')]);
+      final child = Group(name: 'child', type: GroupType.Selector, now: 'A',
+          testUrl: sameUrl ? _url : '$_url/other', all: const [leaf]);
+      final c = ProviderContainer(overrides: [
+        confirmedNodeProfile,
+        coreStatusProvider.overrideWithBuild((_, _) => CoreStatus.connected),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
+        profilesProvider.overrideWith(() => TestProfiles([])),
+        groupsProvider.overrideWithValue([parent, child]),
+        proxiesTabStateProvider.overrideWith((_) => ProxiesTabState(
+          groups: [parent, child], currentGroupName: 'G', proxyCardType: ProxyCardType.standard,
+        )),
+        realTestUrlProvider(_url).overrideWithValue(_url),
+      ]);
+      addTearDown(c.dispose);
+      c.read(authStateProvider.notifier).markAuthenticated();
+      late WidgetRef owner;
+      await tester.pumpWidget(UncontrolledProviderScope(container: c, child: Consumer(
+        builder: (_, ref, _) {
+          owner = ref;
+          return const SizedBox.shrink();
+        },
+      )));
+      const adapter = XbNodesAdapter();
+      final progress = <(int, int)>[];
+      await adapter.testGroupDelay(owner, 'G', onProgress: (done, total) => progress.add((done, total)));
+      expect(progress, [(1, 2), (2, 2)]);
+      expect(seen.map((p) => p.proxyName), everyElement('A'));
+      expect(seen.where((p) => p.testUrl == _url), hasLength(3));
+      expect(seen.where((p) => p.testUrl == '$_url/other'), hasLength(sameUrl ? 0 : 3));
+      expect(c.read(xbMeasuringNodesProvider), isEmpty);
+      seen.clear();
+      await adapter.refresh(owner);
+      expect(seen, hasLength(sameUrl ? 3 : 6));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('nested selector retries keep the initial leaf and URL', (tester) async {
     final core = _Core();
     final first = Completer<Delay>();

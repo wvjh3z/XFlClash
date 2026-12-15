@@ -54,6 +54,40 @@ void main() {
   // Respect that production guard instead of disabling it in widget fixtures.
   setUp(() => Future<void>.delayed(const Duration(milliseconds: 550)));
 
+  for (final width in [284.0, 326.0, 392.0]) {
+    testWidgets('双胶囊文字独立居中，图标与箭头等距 $width', (t) async {
+      brand('brand_b');
+      addTearDown(XboardConfig.resetForTest);
+      await t.pumpWidget(ProviderScope(
+        overrides: [
+          authStateProvider.overrideWith(_Auth.new),
+          userProfileProvider.overrideWith((_) async => sub(57.5).copyWith(
+            expiredAt: DateTime.now().add(const Duration(days: 184, hours: 12)),
+          )),
+        ],
+        child: MaterialApp(home: Scaffold(body: Center(
+          child: SizedBox(width: width, child: XbHomeQuota(onTapAccount: () {})),
+        ))),
+      ));
+      await t.pumpAndSettle();
+      final insets = <double>[];
+      for (final (id, label, icon) in [
+        ('home-volume', '剩余 42.5 GB', Icons.data_usage),
+        ('home-expiry', '184 天到期', Icons.schedule),
+      ]) {
+        final chip = find.byKey(ValueKey(id));
+        final box = t.getRect(chip);
+        final left = t.getCenter(find.descendant(of: chip, matching: find.byIcon(icon)));
+        final right = t.getCenter(find.descendant(of: chip, matching: find.byIcon(Icons.chevron_right)));
+        expect(t.getCenter(find.text(label)).dx, closeTo(box.center.dx, .01));
+        expect(left.dx - box.left, closeTo(box.right - right.dx, .01));
+        insets.add(left.dx - box.left);
+      }
+      expect(insets.first, closeTo(insets.last, .01));
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   test('exact byte thresholds, exhausted, invalid total and negative use', () {
     for (final row in [
       (799, 1000, null),
@@ -134,10 +168,10 @@ void main() {
                       platform: platform,
                       brightness: dark ? Brightness.dark : Brightness.light,
                     ),
-                    home: Scaffold(
+                    home: const Scaffold(
                       body: XbBrandTheme(
-                        brandColor: const Color(0xffd92e1a),
-                        child: const XbHomeQuota(),
+                        brandColor: Color(0xffd92e1a),
+                        child: XbHomeQuota(),
                       ),
                     ),
                   ),

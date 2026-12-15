@@ -169,6 +169,16 @@ void main() {
       _groups(manualNow: manualNow, includeGlobal: false);
 
   group('rule 模式 · 同组内节点切换', () {
+    testWidgets('保存了新意向，首页仍跟随实际回读，确认后再切换', (t) async {
+      for (final now in [_hk, _jp]) {
+        final route = await sel(t,
+            mode: Mode.rule,
+            groups: ruleGroups(manualNow: now),
+            selectedMap: {'omofly 手动选择': _jp});
+        expect(route.node, now);
+      }
+    });
+
     testWidgets('选香港 → 显示香港', (t) async {
       final r = await sel(t,
           mode: Mode.rule,
@@ -226,14 +236,13 @@ void main() {
       expect(r.group, 'GLOBAL');
     });
 
-    testWidgets('GLOBAL 未显式选(now=DIRECT) → 回退真实节点，不默认直连', (t) async {
+    testWidgets('GLOBAL 未显式选但已回读 DIRECT → 显示真实首跳', (t) async {
       final r = await sel(t,
           mode: Mode.global,
           groups: _groups(globalNow: 'DIRECT'),
           selectedMap: const {}); // 无显式
-      // GLOBAL 跳过 DIRECT → 经子组下钻到真实节点；关键是绝不停在 DIRECT。
-      expect(r.node, isNot('DIRECT'));
-      expect(r.node, _hk);
+      expect(r.node, 'DIRECT');
+      expect(r.group, 'GLOBAL');
     });
 
     testWidgets('GLOBAL 用户显式选 DIRECT → 尊重显示 DIRECT', (t) async {
@@ -328,14 +337,12 @@ void main() {
       expect(r.node, isNot('DIRECT'));
     });
 
-    testWidgets('未手选 + now=DIRECT（core 默认直连）→ 不接受，回退真实节点', (t) async {
-      // 模拟 core 把 now 设成 DIRECT，但用户没显式选 → 不应显示 DIRECT。
+    testWidgets('规则入口已回读 DIRECT → 不用候选代理冒充已生效节点', (t) async {
       final r = await sel(t,
           mode: Mode.rule,
           groups: ruleGroups(manualNow: 'DIRECT'),
           selectedMap: const {}); // 无显式选择
-      expect(r.node, isNot('DIRECT'), reason: '非用户显式选 DIRECT → 回退真实节点');
-      expect(r.node, _hk);
+      expect(r.node, 'DIRECT');
     });
 
     testWidgets('用户显式选 DIRECT → 尊重，显示 DIRECT', (t) async {
@@ -346,12 +353,11 @@ void main() {
       expect(r.node, 'DIRECT', reason: '用户主动选 DIRECT 应尊重');
     });
 
-    testWidgets('组内只有 DIRECT（无真实节点）+ 未显式 → 视为未选 (null)', (t) async {
+    testWidgets('组内只有 DIRECT 且没有回读 → 视为未选 (null)', (t) async {
       final r = await sel(t, mode: Mode.rule, groups: [
         const Group(
           type: GroupType.Selector,
           name: 'omofly 手动选择',
-          now: 'DIRECT',
           all: [Proxy(name: 'DIRECT', type: 'Direct')],
         ),
       ]);

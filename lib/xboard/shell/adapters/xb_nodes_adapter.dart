@@ -6,7 +6,7 @@
 /// - `selectNode`：复用新版 changeProxyDebounce，由底座统一保存乐观选择、切换与回滚。
 /// - 节点页面继续使用 Xboard 自有组件；旧的未使用 groupView helper 已退役。
 /// - `refresh` / `testGroupDelay`：并发池竞速（`runPooledConcurrent`，始终保持并发 10、
-///   慢节点不阻塞其余），调单节点 `proxyDelayTest`（不碰上游 `delayTest` 的 100 并发实现）。
+///   慢节点不阻塞其余），经 `fixedProxyDelayTest` 复用底座任务队列。
 library;
 
 import 'dart:async';
@@ -14,6 +14,8 @@ import 'dart:collection';
 
 import 'package:fl_clash/common/compute.dart'
     show computeRealSelectedProxyState;
+import 'package:fl_clash/common/constant.dart'
+    show fixedDelayTestTimeout, delayTimedOutValue;
 import 'package:fl_clash/models/models.dart'
     show Delay, Group, GroupExt, GroupsExt, Proxy, TestDelayParams;
 import 'package:fl_clash/core/method.dart'
@@ -29,6 +31,7 @@ import '../../services/xboard_subscription_service.dart' show LoginProfileKind;
 import '../../services/profile_start_guard.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'xb_confirmed_route.dart';
 import '../tabs/home/home_latency_provider.dart';
 import '../../util/pooled_concurrent.dart';
 
@@ -81,6 +84,18 @@ class XbDelaySession {
   late final ProviderSubscription<int?> _profile;
   bool _lost = false;
   bool get current => !_lost && _alive();
+
+  // Unlike the cooldown, a probe is also bound to the network and live SDK
+  // session. The returned guard can run after waiting for a shared Core slot.
+  bool Function() probeGuard(ProviderContainer owner, int epoch) {
+    final auth = owner.read(authStateProvider.notifier);
+    final revision = auth.sessionRevision;
+    return () => current &&
+        owner.read(verifiedRouteEpochProvider) == epoch &&
+        identical(owner.read(authStateProvider.notifier), auth) &&
+        auth.isSessionCurrent(revision);
+  }
+
   void close() {
     _profile.close();
     _subscription.close();
@@ -351,15 +366,26 @@ class _LoginProfileKind extends Notifier<LoginProfileKind> {
   }
 }
 
-// Follow the same leaf as the line card, including a Core `now` change with
-// no profile write. Unrelated group updates do not invalidate a home sample.
-final _homeNodeProvider = Provider.autoDispose<String?>((ref) {
+// The line card, its navigation destination and automatic measurements must
+// agree even before VPN start. A saved pick is only a fallback without `now`.
+final _homeRouteProvider = Provider.autoDispose<({String? group, String? node})>((ref) {
+  final groups = ref.watch(groupsProvider);
+  if (groups.isEmpty) return (group: null, node: null);
+  final mode = ref.watch(patchClashConfigProvider.select((s) => s.mode));
+  final actual = xbConfirmedRouteHop(groups, mode);
+  if (actual != null && (actual.node == 'DIRECT' || !_isBuiltinName(actual.node, groups))) return actual;
+  return XbNodesAdapter._resolveSelection(mode, groups, ref.watch(selectedMapProvider));
+});
+
+final _homeNodeProvider = Provider.autoDispose<String?>((ref) => ref.watch(_homeRouteProvider).node);
+
+// An explicit probe also needs to notice a rollback of the pending write,
+// which need not produce a new Core readback.
+final _requestedNodeProvider = Provider.autoDispose<String?>((ref) {
   final groups = ref.watch(groupsProvider);
   if (groups.isEmpty) return null;
   return XbNodesAdapter._resolveSelection(
-    ref.watch(patchClashConfigProvider.select((s) => s.mode)),
-    groups,
-    ref.watch(selectedMapProvider),
+    ref.watch(patchClashConfigProvider.select((s) => s.mode)), groups, ref.watch(selectedMapProvider),
   ).node;
 });
 
@@ -444,17 +470,43 @@ class XbNodesAdapter {
     );
   }
 
+  /// The tab projection clears `now`. Only the raw Core snapshot can confirm
+  /// a pick; the profile already contains the next request during debounce.
+  String? confirmedMember(WidgetRef ref, String group) => ref.watch(
+    groupsProvider.select((groups) => groups.getGroup(group)?.now),
+  );
+
+  /// Match the home route's entry, but never substitute a saved pick or the
+  /// first usable candidate for a missing readback. Only return a visible row.
+  ({String group, String node})? confirmedRoute(
+    WidgetRef ref, {
+    required bool isGlobal,
+    required List<XbGroupSummary> entries,
+  }) {
+    final visible = {for (final entry in entries) entry.name: entry};
+    return xbConfirmedRouteHop(
+      ref.watch(groupsProvider),
+      isGlobal ? Mode.global : Mode.rule,
+      firstHopOnly: isGlobal,
+      visible: (group, member) {
+        final entry = visible[group.name];
+        return (isGlobal || group.hidden != true) &&
+            entry != null && entry.isSelectable &&
+            entry.nodes.any((node) => node.name == member);
+      },
+    );
+  }
+
   /// 当前生效的「叶子节点名 + 所属分组名」（首页线路卡用）。
   ///
-  /// **数据源（多重回退，保证总能给出节点）**：
+  /// **数据源（先读实际选路，未回读才使用候选）**：
   /// 1. 用 `groupsProvider`（原始，保留 core 写入的 `now`），而非 `proxiesTabState`
   ///    （后者把 `now` 清空，未连接时取不到生效节点）。
   /// 2. 入口组**与节点页默认打开的组一致**：global → `GLOBAL` 组；rule → 首个非 GLOBAL 可见组。
   ///    **不用 `currentGroupName`**：它切 global 时被 FlClash 永久写成 "GLOBAL"，切回 rule 不复位，
   ///    会导致 rule 模式误显示 GLOBAL（污染）。
-  /// 3. 每层选中：`getCurrentSelectedName(selectedMap[组名])`（computed 组用 now、否则 selectedMap）；
-  ///    **若为空 → 回退该组首个真实节点**（覆盖「全局首次未手选、selectedMap 无该组」场景，
-  ///    避免显示不了）。
+  /// 3. 完整有效的回读优先于正在提交的选点，包括 DIRECT。没有回读时，首页
+  ///    可以使用已保存的选择或首个真实候选，节点列表不把候选标成当前线路。
   /// 4. 沿链下钻到真实节点（非分组名）：`node`=叶子节点名，`group`=叶子的直接父分组名。
   ///    [firstHopOnly] 在入口组完成同一次选择解析后即返回，供全局节点列表定位。
   ///
@@ -463,10 +515,12 @@ class XbNodesAdapter {
     WidgetRef ref, {
     bool firstHopOnly = false,
   }) {
+    if (!firstHopOnly) return ref.watch(_homeRouteProvider);
     final groups = ref.watch(groupsProvider);
     if (groups.isEmpty) return (node: null, group: null);
-    return _resolveSelection(
-      ref.watch(patchClashConfigProvider.select((s) => s.mode)),
+    final mode = ref.watch(patchClashConfigProvider.select((s) => s.mode));
+    return xbConfirmedRouteHop(groups, mode, firstHopOnly: true) ?? _resolveSelection(
+      mode,
       groups,
       ref.watch(selectedMapProvider),
       firstHopOnly: firstHopOnly,
@@ -635,7 +689,7 @@ class XbNodesAdapter {
     final actions = container.read(proxiesActionProvider.notifier);
     final measuring = container.read(xbMeasuringNodesProvider.notifier);
     final generation = home.startMeasuring(
-      route: _homeNodeProvider,
+      route: explicitNode == null ? _homeNodeProvider : _requestedNodeProvider,
       explicitNode: explicitNode,
     );
     final network = container.read(verifiedRouteEpochProvider);
@@ -652,9 +706,6 @@ class XbNodesAdapter {
         auth.isSessionCurrent(revision);
     final proxyName = target.proxyName;
     final testUrl = target.testUrl;
-    final timeout = Duration(
-      milliseconds: container.read(appSettingProvider).delayTestTimeout,
-    );
     int? best;
     // Home owns its own progress indicator. Do not hide a manual list result
     // while refreshing the independent home latency.
@@ -670,7 +721,8 @@ class XbNodesAdapter {
           delay = await core.testDelay(TestDelayParams(
             proxyName: proxyName,
             testUrl: testUrl,
-            timeout: timeout.inMilliseconds,
+            timeout: fixedDelayTestTimeout,
+            fixed: true,
           ));
         } catch (error) {
           // v0.9.2 returned null for unanswered calls; keep the bounded rounds.
@@ -686,7 +738,7 @@ class XbNodesAdapter {
         }
       }
       if (current()) {
-        actions.setDelay(
+        actions.publishFixedDelay(
           Delay(url: testUrl, name: proxyName, value: best ?? -1),
         );
         home.finish(generation, best);
@@ -781,18 +833,21 @@ class XbNodesAdapter {
   /// 比上游 `delayTest` 的 100 并发更克制（避免瞬时打满连接）；慢节点只占 1 个槽不阻塞其余。
   static const int _kDelayConcurrency = 10;
 
-  /// 分组测延迟时只依据本次结果：成功即停，负数或无结果有限重试，
-  /// 累计最多 [_kDelayGroupMaxAttempts] 次（含首次），不沿用旧延迟判定成功。
-  /// 仅用于**分组测速**（`_delayTestPooled`），单节点 `testNode` 不受此约束（仍测 1 次）。
+  /// 临界复测与失败重试共用预算，避免在慢节点上嵌套重试。
   static const int _kDelayGroupMaxAttempts = 3;
 
+  // A positive result in the last 5% is tentative, not a timeout. If the
+  // final probe is also slow, keep its actual value. Older replies omit timeout.
+  static bool _nearDeadline(Delay? result) {
+    final value = result?.value;
+    if (value == null || value <= 0) return false;
+    final timeout = result?.timeout;
+    final limit = timeout != null && timeout > 0 ? timeout : fixedDelayTestTimeout;
+    return value * 100 >= limit * 95;
+  }
+
   /// 并发池竞速：按 [proxies] 原始顺序取任务，**始终保持 [_kDelayConcurrency] 个在跑**，
-  /// 任一节点测完立刻补下一个进来。调单节点 `proxyDelayTest`（不碰上游 `delayTest` 的 100
-  /// 并发实现，守上游零侵入）。
-  ///
-  /// **为何用并发池而非固定批次**（用户反馈「一个卡住会阻塞后面」）：固定批次（Future.wait
-  /// 每批 N 个、批间串行）下，一批里若有 1 个节点测速卡住（core 超时 ~5s），其余早测完也得
-  /// 干等它，后续批全被阻塞，进度卡死。并发池下慢节点只占 1 个槽，其余槽继续推进，整体快得多。
+  /// 单节点在重试期间只占一个槽；其他节点完成即补位，不等待整批慢节点。
   ///
   /// [onProgress]：每个节点测速 future 完成时回调 `(done, total)`，done 单调递增到 total。
   /// 用于「测速中 N/M」进度——**基于完成计数而非读延迟表**：重测时节点已有上次延迟值，
@@ -802,20 +857,43 @@ class XbNodesAdapter {
     List<Proxy> proxies,
     String? testUrl, {
     void Function(int done, int total)? onProgress,
+    Map<_SampleKey, Future<void>>? sharedProbes,
   }) async {
     // 容器由公共入口在 await 前捕获，跨组刷新和关闭页面后不再读取 WidgetRef。
-    final profileId = container.read(currentProfileIdProvider);
-    final auth = container.read(authStateProvider.notifier);
-    final revision = auth.sessionRevision;
     final network = container.read(verifiedRouteEpochProvider);
     final session = XbDelaySession.start(container);
     if (session == null) return;
-    bool current() => session.current &&
-        container.read(verifiedRouteEpochProvider) == network &&
-        container.read(currentProfileIdProvider) == profileId &&
-        identical(container.read(authStateProvider.notifier), auth) &&
-        auth.sessionRevision == revision;
+    final current = session.probeGuard(container, network);
     final measuring = container.read(xbMeasuringNodesProvider.notifier);
+    // A group member may be an alias of another row. Share the entire retry
+    // budget (including completed work), never the row's progress or spinner.
+    final probes = sharedProbes ?? <_SampleKey, Future<void>>{};
+    Future<void> measure(_SampleKey key, String type) async {
+      final (name, url) = key;
+      Delay? result;
+      for (var attempt = 0; attempt < _kDelayGroupMaxAttempts; attempt++) {
+        if (!current()) return;
+        try {
+          result = await testNodeInContainer(
+            container, proxyName: name, type: type, testUrl: url, isCurrent: current,
+          );
+        } catch (_) {
+          if (!current()) return;
+          rethrow;
+        }
+        if (!current()) return;
+        if ((result?.value ?? -1) >= 0 && !_nearDeadline(result)) break;
+      }
+      if (result?.value == null && name.isNotEmpty) {
+        container.read(delayDataSourceProvider.notifier).setDelay(
+          Delay(name: name, url: url, value: -1),
+        );
+      }
+      if (current()) {
+        container.read(_verifiedNodeDelays.notifier).put(key, result?.value ?? -1, network);
+      }
+    }
+
     final total = proxies.length;
     var done = 0;
     await runPooledConcurrent<Proxy>(proxies, _kDelayConcurrency, (p) async {
@@ -827,28 +905,8 @@ class XbNodesAdapter {
       // 整轮（含失败重试）保持测速态，避免 -1 → 转圈 → 延迟的中间跳变。
       measuring.start(p.name);
       try {
-        Delay? result;
-        for (var attempt = 1; attempt <= _kDelayGroupMaxAttempts; attempt++) {
-          if (!current()) return;
-          try {
-            result = await testNodeInContainer(
-              container, proxyName: target.proxyName, type: p.type, testUrl: targetUrl);
-          } catch (_) {
-            if (!current()) return;
-            rethrow;
-          }
-          if (!current()) return;
-          if ((result?.value ?? -1) >= 0) break;
-        }
-        if (result?.value == null && current() && target.proxyName.isNotEmpty) {
-          // All attempts had no answer: never display an old successful sample
-          // as this round's result. The transport/action still owns real replies.
-          container.read(delayDataSourceProvider.notifier).setDelay(
-            Delay(name: target.proxyName, url: targetUrl, value: -1));
-        }
-        if (current()) {
-          container.read(_verifiedNodeDelays.notifier).put((target.proxyName, targetUrl), result?.value ?? -1, network);
-        }
+        final key = (target.proxyName, targetUrl);
+        await probes.putIfAbsent(key, () => measure(key, p.type));
       } finally {
         measuring.finish(p.name);
       }
@@ -859,7 +917,7 @@ class XbNodesAdapter {
 
   /// 测速本分组所有节点（点分组头「测延迟」触发，只测该组，不波及其它组）。
   /// **从上到下顺序 + 并发 10**；各节点延迟着色经 delayProvider 自动更新。
-  /// 单节点本次成功只测1次；负数或无结果最多尝试[_kDelayGroupMaxAttempts]次。
+  /// 正常成功即停；失败、无结果或临界延迟最多共尝试 [_kDelayGroupMaxAttempts] 次。
   ///
   /// [onProgress]：进度回调 `(done, total)`，UI 据此显示「测速中 N/M」（可靠完成计数，不横跳）。
   Future<void> testGroupDelay(
@@ -882,7 +940,7 @@ class XbNodesAdapter {
     );
   }
 
-  /// 单节点测速（点击节点行延迟数字触发）。复用 `proxyDelayTest`。
+  /// 单点只在超时或临界时复测一次。两次请求必须指向同一叶子及 URL。
   Future<Delay?> testNode(
     WidgetRef ref, {
     required String proxyName,
@@ -892,15 +950,19 @@ class XbNodesAdapter {
     if (!canUseNodes(ref)) return null;
     final c = ProviderScope.containerOf(ref.context, listen: false);
     final epoch = c.read(verifiedRouteEpochProvider);
-    final revision = c.read(authStateProvider.notifier).sessionRevision;
-    final profile = c.read(currentProfileIdProvider);
     final key = c.read(_sampleKey((proxyName, testUrl)));
     final session = XbDelaySession.start(c);
     if (session == null) return null;
+    final current = session.probeGuard(c, epoch);
+    Future<Delay?> probe() => testNodeInContainer(
+      c, proxyName: key.$1, type: type, testUrl: key.$2, isCurrent: current,
+    );
     try {
-      final result = await testNodeInContainer(c, proxyName: proxyName, type: type, testUrl: testUrl);
-      if (session.current && c.read(verifiedRouteEpochProvider) == epoch &&
-          c.read(currentProfileIdProvider) == profile && c.read(authStateProvider.notifier).sessionRevision == revision) {
+      var result = await probe();
+      if (current() && (result?.value == delayTimedOutValue || _nearDeadline(result))) {
+        result = await probe();
+      }
+      if (current()) {
         c.read(_verifiedNodeDelays.notifier).put(key, result?.value ?? -1, epoch);
       }
       return result;
@@ -912,13 +974,14 @@ class XbNodesAdapter {
   /// A group retains the owner container, never a WidgetRef across awaits.
   Future<Delay?> testNodeInContainer(
     ProviderContainer container, {
+    required bool Function() isCurrent,
     required String proxyName,
     required String type,
     String? testUrl,
   }) {
     return container
         .read(proxiesActionProvider.notifier)
-        .proxyDelayTest(Proxy(name: proxyName, type: type), testUrl);
+        .fixedProxyDelayTest(Proxy(name: proxyName, type: type), testUrl, isCurrent: isCurrent);
   }
 
   /// 选择节点：复用 v0.9.1 changeProxyDebounce。底座统一管理乐观选择、
@@ -954,6 +1017,9 @@ class XbNodesAdapter {
       hops: hops,
     );
     if (!hops.containsKey(groupName) || (next.isNotEmpty && hops[groupName] != next)) return;
+    // A pending selection can still roll back. The route listener and
+    // visible home will sample the new leaf once the readback confirms it.
+    if (route.node != ref.read(_homeNodeProvider)) return;
     unawaited(measureCurrentNodeBest(ref, explicitNode: route.node));
   }
 
@@ -964,23 +1030,17 @@ class XbNodesAdapter {
     if (!canUseNodes(ref)) return;
     final tabState = ref.read(proxiesTabStateProvider);
     final container = ProviderScope.containerOf(ref.context, listen: false);
-    final profileId = container.read(currentProfileIdProvider);
-    final auth = container.read(authStateProvider.notifier);
-    final revision = auth.sessionRevision;
     final groups = groupName == null
         ? tabState.groups
         : tabState.groups.where((g) => g.name == groupName);
     final session = XbDelaySession.start(container);
     if (session == null) return;
+    final current = session.probeGuard(container, container.read(verifiedRouteEpochProvider));
+    final sharedProbes = <_SampleKey, Future<void>>{};
     try {
       for (final group in groups) {
-        if (!session.current ||
-            container.read(currentProfileIdProvider) != profileId ||
-            !identical(container.read(authStateProvider.notifier), auth) ||
-            auth.sessionRevision != revision) {
-          break;
-        }
-        await _delayTestPooled(container, group.all, group.testUrl);
+        if (!current()) break;
+        await _delayTestPooled(container, group.all, group.testUrl, sharedProbes: sharedProbes);
       }
     } finally {
       session.close();

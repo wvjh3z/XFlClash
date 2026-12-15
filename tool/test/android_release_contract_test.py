@@ -30,6 +30,17 @@ class InstallerContractTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     contract.verify_installer_aot(installer_aot(other), 'x86_64', package)
 
+    def test_packed_dart_installer_literals_require_exact_length_and_width(self):
+        channel = b'com.follow.clash/apk_installer'
+        packed = b'previous\xbc' + channel + b'\x94installApk\x90nextItem'
+        for package in self.packages:
+            contract.verify_installer_aot(minimal_aot(rodata=packed), 'arm64-v8a', package)
+            for bad in (packed.replace(b'\xbc', b'\xbd'), packed.replace(b'\xbc', b'\x3c'),
+                        packed.replace(b'\xbc' + channel, b'\xc0' + channel + b'_2'),
+                        packed.replace(b'\x94installApk', b'\x96XinstallApk')):
+                with self.assertRaises(ValueError):
+                    contract.verify_installer_aot(minimal_aot(rodata=bad), 'arm64-v8a', package)
+
     def test_only_allocated_aot_literals_count(self):
         for package in self.packages:
             for abi in ('armeabi-v7a', 'arm64-v8a', 'x86_64'):
@@ -46,6 +57,26 @@ class InstallerContractTest(unittest.TestCase):
                           (package + '/apk_installer').encode()):
                 with self.assertRaises(ValueError):
                     contract.verify_installer_aot(minimal_aot(rodata=value + b'\0installApk\0'), 'arm64-v8a', package)
+
+    def test_outlined_install_error_must_throw_without_returning(self):
+        helper = """  Class descriptor  : 'Lb9;'
+      name          : 'q'
+      type          : '(Ljava/lang/String;)V'
+      access        : 0x0009 (PUBLIC STATIC)
+000100: 2200 |0000: new-instance v0, Ljava/lang/IllegalStateException;
+000104: 7020 |0002: invoke-direct {v0, v1}, Ljava/lang/IllegalStateException;.<init>:(Ljava/lang/String;)V
+00010a: 2700 |0005: throw v0
+"""
+        listing = DISASSEMBLY.replace('|0006: throw v1', '''|0006: invoke-static {v1}, Lb9;.q:(Ljava/lang/String;)V
+00063e: 0e00 |0009: return-void''')
+        def verify(text):
+            contract.verify_installer_disassembly(text.encode().splitlines(), self.packages[1])
+        verify(helper + listing)
+        verify(listing + '\n' + helper)
+        for bad in ('', helper.replace('throw v0', 'return-void'), helper.replace('throw v0', 'throw v1'),
+                    helper.replace('STATIC', 'FINAL'), helper.replace('Lb9;', 'Lc9;')):
+            with self.assertRaises(ValueError):
+                verify(bad + listing)
 
     def test_registered_but_unbound_channel_is_not_an_installer(self):
         no_binding = '\n'.join(line for line in DISASSEMBLY.splitlines() if 'setMethodCallHandler' not in line)

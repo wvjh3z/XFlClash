@@ -2,7 +2,31 @@
 
 <a id="构建失败经验索引"></a>
 
+### v0.9.5 · build 55 后本地组合验收（2026-12-16）
+
+基线：Android/Windows `f9cebd2d463a`，Linux `f849e0a063ea` 另含两个打包测试权限修正。使用用户级 Flutter 3.50.1、固定字体和编辑器测试库，隔离副本按 `xboard-ci.yml` 的 `Test (xboard + contract)` 清单追加 `test/lint/`、`test/core/protocol_contract_test.dart`、`test/models/core_test.dart` 及锚点和白名单反例。使用 `python3 tool/flutter_check.py --no-pub --reporter expanded`；不启动业务原生编译或远端打包。
+
+1. 修前组合 5770 通过、17 跳过、4 失败。原版相同专项 13 通过、2 跳过；只带入超时常量和双胶囊布局即复现。`popup_owner_validation_test.dart` 在路由挂载前丢失了自动释放的测试设置；改为每次创建时注入初值，不修改上游菜单。`update_dialog_normal`、`update_dialog_force` 各差 196 像素，`notice_sheet_light` 差 614 像素，均在弹窗背后的首页余量／到期行。核对差分后同步三张基线，不放宽阈值。手机及桌面游客卡等高后另审阅 `page_mine_guest` 和 `desktop_guest_mine` 两张截图。原有上游诊断跳过项保留。
+2. 负控：占满 32 个槽后换网、真实 SDK 内存换会话的 4 个用例修前均失败。增加出队和回执校验，合并无归属事件后，初版刷新再次触发全局 600 ms 计时器，6 项退出检查失败；改由动作持有可取消的 5 秒计时器，513 项通过。两品牌三种分组遇到“旧锁已删除且无回读”的 6 个断言仍期待候选勾选；改测候选可见、无勾、回读后恢复且不改原存储。首轮全组合 5794 通过、17 跳过、0 失败。
+3. 复审增加直接节点与嵌套组同目标、不同 URL 两个反例，修前均见重复测速。按单次刷新中的叶子和 URL 共享 Future，进度仍按列表成员计。并分离 30/35 秒传输保护，按原始回读统一首页和节点页。相关 310 项通过；最终全组合结果见 Docs/STATUS。Go 只跑了隔离标准库协议、计时及回调夹具，未验证正式原生包和设备网络。
+
+### v0.9.5 · Jenkins Linux AMD64 #3–#7：品牌 B build 55（2026-12-15）
+
+- [#3](https://jenkins.daishu.icu/job/xflclash/job/linux-amd64/3/) 检出 `f9cebd2d463a`，旧 `v091/run` 在 preflight 报 ValueError，未提供具体版本错误。经授权仅替换任务 RUNNER，同快照 [#4](https://jenkins.daishu.icu/job/xflclash/job/linux-amd64/4/) 预检通过，Flutter `ae9b586f`。配置及恢复见构建机手册。
+- [#5](https://jenkins.daishu.icu/job/xflclash/job/linux-amd64/5/) 失败于 linux-maker，未归档内层日志。[#6](https://jenkins.daishu.icu/job/xflclash/job/linux-amd64/6/) 临时诊断 `4d0333360a33`：73 项中 18 失败、4 错误，回读因清单权限先于预期的负控失败。两套测试手工组装 AppDir 时绕过正式打包器的权限规范化。真实 SquashFS 夹具在 umask 077 下复现 10 失败、4 错误，022 通过。只改 AppDir 仍有 DEB 共享夹具失败；改为复制前固定共享清单 0644，另一套固定手工 AppDir 清单 0644，两个掩码各 9 项通过。未调整系统掩码或放宽验收。
+- [#7](https://jenkins.daishu.icu/job/xflclash/job/linux-amd64/7/) 使用 `f849e0a063ea`，相对 B55 安卓、Windows 快照仅改两份 Linux 测试，已去除临时诊断。正式预检和打包通过，AppImage、DEB、RPM 各 17 模块验收，符号处理完成，三包下载后大小及 SHA-256 匹配发行清单；未实际安装。
+
+### v0.9.5 · Jenkins Android ARM64 #24–#27：品牌 B build 55 安装器验收（2026-12-15）
+
+SDK `ac37dae`、Docs `76122d9`。前三次均未归档 APK，产品号 55 不变，逐次更换快照和运行号。
+
+- [#24](https://jenkins.daishu.icu/job/xflclash/job/android-arm64/24/) `267f624047aa`：flutter-apk 退出 0，验收报 Dart installer literal missing。B54 实包复现：`.rodata` 的通道和方法名前为 `bc`、`94`，即短单字节串的长度编码，不是零。按长度及宽度识别，保留原对齐格式。错长度、错宽度及前后缀反例拒绝。B54 仍是旧 Provider，不能作新版完整合同正控。
+- [#25](https://jenkins.daishu.icu/job/xflclash/job/android-arm64/25/) `4b56f92c276d`：AOT 通过，DEX 安装器联合条件失败。[#26](https://jenkins.daishu.icu/job/xflclash/job/android-arm64/26/) `bce12e1141c1` 临时诊断确认注册、绑定和分派成立，启动检查未识别 R8 提取的异常分支。两个错误路径调用同一个静态方法后接 return，正常路径有 startActivity。只认可同一 DEX 方法标识下直接构造、初始化、抛出同一 IllegalStateException 的三条指令，不按混淆名放行。正常返回、抛错寄存器不符、非静态或缺失方法均拒绝。
+- [#27](https://jenkins.daishu.icu/job/xflclash/job/android-arm64/27/) `f9cebd2d463aec82b502b36c69e4fa29b136b8b2`：基于 `267f6240` 仅带验收脚本和测试修正，无临时诊断。合同 31 项、本地发行自动化 73 项通过。正式 Jenkins 成功，成品回读 SHA-256、B54/B55 独立验签比对、完整安装器合同与 1295 项资源通过。未做真机安装或发布。
+
 ### v0.9.5 · Xboard CI #8 生成后白名单（2026-12-15）
+
+**远端复验通过**：[常规 CI #9](https://github.com/wvjh3z/XFlClash/actions/runs/49512438102) 使用客户端 `267f6240`、Docs `76122d9`、SDK `ac37dae`。Ubuntu 完整生成后的白名单及后续客户端分析、lint、模块与安装器测试通过，Windows 任务通过。未执行正式打包。
 
 [运行 49509496715](https://github.com/wvjh3z/XFlClash/actions/runs/49509496715) 是 `main` 普通模块 CI（客户端 `c8d6c10a`、SDK `ac37dae`、Docs `81dd6ad`），无产品编号、未打包。[Windows 任务](https://github.com/wvjh3z/XFlClash/actions/runs/49509496715/job/152420225096) 的计数与输出流检查、跨安装目录双进程验证均通过。[Ubuntu 任务](https://github.com/wvjh3z/XFlClash/actions/runs/49509496715/job/152420224206) 已通过共享预检、SDK 检出/生成/分析/测试、客户端依赖与生成及锚点检查，首个失败步骤为 `Check seam whitelist`。其后的客户端检查尚未在本次运行中验收。
 

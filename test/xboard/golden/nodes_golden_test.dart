@@ -135,7 +135,7 @@ void main() {
         debugShowCheckedModeBanner: false,
         theme: buildXbTheme(brandColor: const Color(0xffd92e1a), brightness: Brightness.light)
             .copyWith(platform: columns == 1 ? TargetPlatform.android : TargetPlatform.windows),
-        home: Scaffold(body: XbNodeGroup(group:group, columns:columns, showDelayAction:false)),
+        home: Scaffold(body: XbNodeGroup(group:group, currentNode:names[1], columns:columns, showDelayAction:false)),
       ))));
       await t.pumpAndSettle();
       await prepareGoldenFrame(t);
@@ -172,6 +172,7 @@ void main() {
     expect(find.text('香港', findRichText: true), findsWidgets);
     expect(find.descendant(of: capsule, matching: find.text('测延迟')), findsOneWidget);
     expect(find.text('自动', findRichText: true), findsOneWidget); // url-test 首项「自动」标
+    expect(find.text('当前线路'), findsOneWidget);
     expect(find.textContaining('url-test', findRichText: true),
         findsNothing); // 类型说明已按产品要求移除，PNG基线需另外论证与验收。
     expect(find.text('🇯🇵 东京 IEPL 02', findRichText: true), findsOneWidget);

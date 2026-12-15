@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -15,6 +16,7 @@ const (
 	delayTestConcurrency    = 50
 	defaultTestURL          = "https://www.gstatic.com/generate_204"
 	defaultDelayTestTimeout = 5 * time.Second
+	fixedDelayTestTimeout   = 15 * time.Second
 )
 
 var (
@@ -47,13 +49,56 @@ const (
 
 func delayValue(delay uint16, timedOut bool) int32 {
 	switch {
-	case delay > 0:
-		return int32(delay)
+	// A second HEAD can exhaust the deadline after the first succeeded.
+	// The callback and the direct reply must agree even for a positive delay.
 	case timedOut:
 		return delayTimedOut
+	case delay > 0:
+		return int32(delay)
 	default:
 		return delayFailed
 	}
+}
+
+// Brand probes use a fixed budget regardless of saved or provider timeouts.
+func manualDelayTimeout(params *TestDelayParams, name, url string) time.Duration {
+	if params.Fixed {
+		return fixedDelayTestTimeout
+	}
+	if timeout, configured := configuredTestTimeout(name, url); configured {
+		return timeout
+	}
+	return timeoutFromMillis(params.Timeout, defaultDelayTestTimeout)
+}
+
+// URLTest reports to the process-wide hook before returning to its caller.
+// Only the direct reply has a request owner. Concurrent probes for the same
+// target share the suppression window, including any overlapping health check.
+type probeTarget struct{ name, url string }
+
+var fixedProbes = struct {
+	sync.Mutex
+	active map[probeTarget]int
+}{active: make(map[probeTarget]int)}
+
+func holdFixedProbe(target probeTarget) func() {
+	fixedProbes.Lock()
+	fixedProbes.active[target]++
+	fixedProbes.Unlock()
+	return func() {
+		fixedProbes.Lock()
+		defer fixedProbes.Unlock()
+		fixedProbes.active[target]--
+		if fixedProbes.active[target] == 0 {
+			delete(fixedProbes.active, target)
+		}
+	}
+}
+
+func hasFixedProbe(target probeTarget) bool {
+	fixedProbes.Lock()
+	defer fixedProbes.Unlock()
+	return fixedProbes.active[target] != 0
 }
 
 // A name the tunnel does not know is what an apply that fell back to the
@@ -85,15 +130,17 @@ func handleTestDelay(params *TestDelayParams) *Delay {
 		return result
 	}
 
-	timeout, configured := configuredTestTimeout(proxy.Name(), url)
-	if !configured {
-		timeout = timeoutFromMillis(params.Timeout, defaultDelayTestTimeout)
-	}
+	timeout := manualDelayTimeout(params, proxy.Name(), url)
+	result.Timeout = timeout.Milliseconds()
 	if !delayTestSlots.acquireWithin(context.Background(), timeout) {
 		return nil
 	}
 	defer delayTestSlots.release()
 
+	if params.Fixed {
+		release := holdFixedProbe(probeTarget{proxy.Name(), url})
+		defer release()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	delay, err := proxy.URLTest(ctx, url, anyDelayTestStatus)

@@ -6,6 +6,7 @@ import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
+import 'package:fl_clash/xboard/shell/tabs/home/xb_line_card.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/nodes_tab.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/xb_node_group.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/xb_group_delay_action.dart';
@@ -29,6 +30,70 @@ void main() {
       TargetPlatform.macOS,
       TargetPlatform.linux,
     ]) {
+      testWidgets('$brand $platform 直接进入和首页定位都标在最深可见跳', (tester) async {
+        tester.view.physicalSize = platform == TargetPlatform.android
+            ? const Size(390, 760)
+            : const Size(1280, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        XboardConfig.bind(XboardConfig(
+          subscribeUserAgent: 'test', devApiEndpoint: '', devSubscriptionEndpoint: '',
+          debug: false, kIsTest: true, flavorId: brand == 'Daishu' ? 'brand_b' : 'brand_a',
+        ));
+        addTearDown(XboardConfig.resetForTest);
+        const groups = [
+          Group(name: 'Root', type: GroupType.Selector, hidden: false, now: 'Branch',
+            all: [Proxy(name: 'Branch', type: 'Selector')]),
+          Group(name: 'Branch', type: GroupType.Selector, hidden: false, now: 'Auto',
+            all: [Proxy(name: 'Auto', type: 'URLTest')]),
+          Group(name: 'Auto', type: GroupType.URLTest, hidden: true, now: 'Tokyo',
+            all: [Proxy(name: 'Tokyo', type: 'ss')]),
+        ];
+        final c = ProviderContainer(overrides: [
+          authStateProvider.overrideWith(_SignedIn.new),
+          confirmedNodeProfile,
+          userProfileProvider.overrideWith((_) async => const XbDomainSubscription(
+            email: 'fixture@example.test', uuid: 'fixture', totalBytes: 1000, usedBytes: 0, planId: 1,
+          )),
+          groupsProvider.overrideWithValue(groups),
+          selectedMapProvider.overrideWith((_) => const {}),
+          patchClashConfigProvider.overrideWithBuild((_, _) => const PatchClashConfig(mode: Mode.rule)),
+          proxiesTabStateProvider.overrideWith((ref) => ProxiesTabState(
+            groups: ref.watch(currentGroupsStateProvider).value,
+            currentGroupName: 'Root', proxyCardType: ProxyCardType.standard,
+          )),
+          for (final group in groups)
+            delayProvider(proxyName: group.now!, testUrl: null).overrideWithValue(48),
+        ]);
+        addTearDown(c.dispose);
+        Future<void> show(Widget body) async {
+          await tester.pumpWidget(UncontrolledProviderScope(
+            container: c,
+            child: MaterialApp(theme: ThemeData(platform: platform), home: Scaffold(body: body)),
+          ));
+          await tester.pumpAndSettle();
+        }
+        void expectBranch({String? scroll}) {
+          final list = tester.widget<XbNodeGroup>(find.byType(XbNodeGroup));
+          expect(list.group.name, 'Branch');
+          expect(list.currentNode, 'Auto');
+          expect(list.scrollToNode, scroll);
+          expect(find.text('Tokyo', findRichText: true), findsNothing);
+          expect(find.text('当前线路'), findsOneWidget);
+          expect(find.byIcon(Icons.check), findsOneWidget);
+        }
+        await show(const NodesTab());
+        expectBranch();
+        NodesTab? target;
+        await show(XbLineCard(onTapToNodes: (group, node) {
+          target = NodesTab(targetGroup: group, targetNode: node, targetNonce: 1);
+        }));
+        await tester.tap(find.text('Tokyo', findRichText: true));
+        expect(target?.targetGroup, 'Auto');
+        await show(target!);
+        expectBranch(scroll: 'Auto');
+      });
+
       testWidgets(
         '$brand $platform uses its mode-specific group policy',
         (tester) async {
@@ -88,6 +153,7 @@ void main() {
                 groupsProvider.overrideWithBuild(
                   (ref, _) => ref.watch(sourceGroups),
                 ),
+                selectedMapProvider.overrideWith((_) => const {}),
                 patchClashConfigProvider.overrideWithBuild(
                   (ref, _) => PatchClashConfig(mode: ref.watch(mode)),
                 ),
@@ -164,15 +230,21 @@ void main() {
             active(),
             'GLOBAL',
           ); // Initial entry, even though business is first.
+          expect(find.text('当前线路'), findsOneWidget);
+          expect(find.byIcon(Icons.check), findsOneWidget);
           container.read(mode.notifier).state = Mode.rule;
           await tester.pumpAndSettle();
           expect(active(), business);
+          expect(find.text('当前线路'), findsOneWidget);
+          expect(find.text('node-a', findRichText: true), findsOneWidget);
           expect(find.text('主策略'), findsOneWidget);
           expect(find.text('GLOBAL', findRichText: true), findsNothing);
           expect(find.text('Hidden', findRichText: true), findsNothing);
           container.read(mode.notifier).state = Mode.global;
           await tester.pumpAndSettle();
           expect(active(), 'GLOBAL');
+          expect(find.text('当前线路'), findsOneWidget);
+          expect(find.text('node-b', findRichText: true), findsOneWidget);
           expect(find.text('当前无可用线路'), findsNothing);
           expect(find.text('Hidden', findRichText: true), findsWidgets);
           // The Android toolbar reserves space for the delay action; a retained

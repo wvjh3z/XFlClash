@@ -365,6 +365,7 @@ Future<void> main(List<String> args) async {
                     self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                     for name in ('AppRun','FlClash','FlClashCore','FlClashHelperService'):
                         (appdir/name).chmod(0o755)
+                    (appdir/'manifest.json').chmod(0o644)
                     (appdir/(app+'.svg')).write_text('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>',encoding='utf-8')
                     image=case/'dist/fixture.AppImage'
                     env={k:v for k,v in os.environ.items() if k not in ('APPIMAGE','APPDIR','VERSION','SOURCE_DATE_EPOCH')}

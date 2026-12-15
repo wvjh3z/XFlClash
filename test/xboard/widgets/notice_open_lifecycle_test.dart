@@ -149,10 +149,10 @@ void main() {
     await tester.pumpWidget(UncontrolledProviderScope(container: container,
         child: const MaterialApp(home: Scaffold(body: Column(children: [XbNoticePill(), XbHomeSyncNotice()])))));
     await tester.pumpAndSettle();
-    expect(find.text('公告暂未更新'), findsOneWidget);
+    expect(find.text('公告未更新'), findsOneWidget);
     container.read(networkRecoveryProvider.notifier).publish();
     await tester.pumpAndSettle();
-    expect(find.text('公告暂未更新'), findsNothing);
+    expect(find.text('公告未更新'), findsNothing);
     expect(find.text('查看公告'), findsNothing);
     container.read(networkRecoveryProvider.notifier).publish();
     await tester.pumpAndSettle();

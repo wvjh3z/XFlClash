@@ -101,25 +101,37 @@ class _NodesTabState extends ConsumerState<NodesTab>
   ({String group, String node})? _scrollTarget;
   int? _handledNonce;
 
-  void _applyTarget(XbNodesAdapter adapter, XbNodesView view, XbGroupSummary entry) {
+  void _applyTarget(
+    XbNodesAdapter adapter,
+    XbNodesView view,
+    ({String group, String node})? route,
+  ) {
     if (_handledNonce == widget.targetNonce) return;
+    final initial = _handledNonce == null;
     _handledNonce = widget.targetNonce;
     _scrollTarget = null;
     final group = widget.targetGroup;
     final node = widget.targetNode;
-    if (group == null) return;
-    if (!view.isGlobal) _selectedGroup = group;
-    if (node == null) return;
-    if (!view.isGlobal || group == entry.name) {
-      _scrollTarget = (group: group, node: node);
+    if (group == null) {
+      if (initial && !view.isGlobal) _selectedGroup = route?.group;
       return;
     }
-
-    // GLOBAL only displays the first hop. Use home's effective selection,
-    // not the optimistic highlight, which can outlive a subscription change.
-    final (group: root, node: member) = adapter.currentSelection(ref, firstHopOnly: true);
-    if (root != entry.name || member == null) return;
-    _scrollTarget = (group: entry.name, node: member);
+    if (node == null) {
+      if (!view.isGlobal) _selectedGroup = group;
+      return;
+    }
+    // A home target can name a hidden leaf or a default candidate. Prefer
+    // the visible readback; a candidate is only a navigation hint.
+    if (view.isGlobal && route == null) {
+      final hint = adapter.currentSelection(ref, firstHopOnly: true);
+      if (hint case (group: final root?, node: final member?)) {
+        _scrollTarget = (group: root, node: member);
+      }
+      return;
+    }
+    final target = route ?? (group: group, node: node);
+    _scrollTarget = target;
+    if (!view.isGlobal) _selectedGroup = target.group;
   }
 
   /// 刷新 = 重拉订阅并解密写入新节点（2-A）。await sync(force) 拿状态码：
@@ -406,7 +418,9 @@ class _NodesTabState extends ConsumerState<NodesTab>
       return _emptyShell(const XbEmptyState(icon: Icons.hourglass_empty,
         title: '线路准备中', description: '正在等待全局策略组。'));
     }
-    _applyTarget(adapter, view, entries.first);
+    // Resolve every change, independently of the one-shot scroll request.
+    final route = adapter.confirmedRoute(ref, isGlobal: view.isGlobal, entries: entries);
+    _applyTarget(adapter, view, route);
     // Preserve browsing, then use the upstream entry if the selected group disappeared.
     final current = entries.firstWhere(
       (g) => g.name == _selectedGroup,
@@ -416,12 +430,13 @@ class _NodesTabState extends ConsumerState<NodesTab>
       ),
     );
 
-    // Preserve home-to-node navigation after switching groups.
+    // Do not replay an old home tap when returning to a page or mode.
     final target = _scrollTarget;
-    final scrollNode = target != null && current.name == target.group &&
-            current.nodes.any((n) => n.name == target.node)
-        ? target.node
-        : null;
+    if (target != null && (current.name != target.group ||
+        !current.nodes.any((n) => n.name == target.node))) {
+      _scrollTarget = null;
+    }
+    final scrollNode = _scrollTarget?.node;
     final revision = ref.read(authStateProvider.notifier).sessionRevision;
     final android = Theme.of(context).platform == TargetPlatform.android;
     final updating = _refreshing || (_readOwner == null &&
@@ -485,6 +500,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
                     child: XbNodeGroup(
                       key: ValueKey(group.name),
                       group: group,
+                      currentNode: group.name == route?.group ? route?.node : null,
                       columns: group.kind == XbGroupKind.relay ? 1 : columns,
                       showDelayAction: false,
                       scrollToNode: group.name == current.name

@@ -245,6 +245,49 @@ func TestIsProxyGroupType(t *testing.T) {
 	}
 }
 
+func TestFixedProbeOverlap(t *testing.T) {
+	target := probeTarget{"A", "https://fixture.invalid/test"}
+	first := holdFixedProbe(target)
+	second := holdFixedProbe(target)
+	if !hasFixedProbe(target) || hasFixedProbe(probeTarget{"B", target.url}) ||
+		hasFixedProbe(probeTarget{target.name, target.url + "-other"}) {
+		t.Error("only identical node and URL should share the hook suppression")
+	}
+	first()
+	if !hasFixedProbe(target) {
+		t.Error("the second in-flight probe still owns this target")
+	}
+	second()
+	if hasFixedProbe(target) {
+		t.Error("passive reporting should resume after the last reply")
+	}
+}
+
+func TestManualDelayTimeout(t *testing.T) {
+	const url = "https://fixture.invalid/delay"
+	node := namedProxy("node")
+	health := provider.NewHealthCheck([]constant.Proxy{node}, url, 8000, 0, true, nil)
+	group, err := provider.NewCompatibleProvider("group", []constant.Proxy{node}, health)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tunnel.UpdateProxies(map[string]constant.Proxy{"node": node}, map[string]cp.ProxyProvider{"group": group})
+	t.Cleanup(func() { tunnel.UpdateProxies(nil, nil) })
+	params := &TestDelayParams{Timeout: 2000}
+	if got := manualDelayTimeout(params, "node", url); got != 8*time.Second {
+		t.Errorf("provider got %v, want 8s", got)
+	}
+	if got := manualDelayTimeout(params, "other", url); got != 2*time.Second {
+		t.Errorf("ordinary probe got %v, want 2s", got)
+	}
+	for _, requested := range []int64{0, 2000, 8000, 15000, 30000} {
+		params := &TestDelayParams{Fixed: true, Timeout: requested}
+		if got := manualDelayTimeout(params, "node", url); got != 15*time.Second {
+			t.Errorf("fixed probe got %v, want 15s", got)
+		}
+	}
+}
+
 func TestDelayValue(t *testing.T) {
 	tests := []struct {
 		delay    uint16
@@ -255,7 +298,9 @@ func TestDelayValue(t *testing.T) {
 		{delay: 0, timedOut: true, want: delayTimedOut},
 		{delay: 1, want: 1},
 		{delay: 250, want: 250},
-		{delay: 250, timedOut: true, want: 250},
+		{delay: 250, timedOut: true, want: delayTimedOut},
+		{delay: 8000, timedOut: false, want: 8000},
+		{delay: 15000, timedOut: true, want: delayTimedOut},
 		{delay: 65535, want: 65535},
 	}
 	for _, test := range tests {

@@ -229,6 +229,24 @@ void main() {
     expect(find.text('未选择线路', findRichText: true), findsNothing);
   });
 
+  testWidgets('已连接 GLOBAL 的 DIRECT 回读不被首个代理候选替代', (tester) async {
+    await pumpCard(
+      tester,
+      isStart: true,
+      mode: Mode.global,
+      groups: const [
+        Group(
+          type: GroupType.Selector,
+          name: 'GLOBAL',
+          now: 'DIRECT',
+          all: [Proxy(name: 'DIRECT', type: 'Direct'), Proxy(name: '香港01', type: 'ss')],
+        ),
+      ],
+    );
+    expect(find.text('DIRECT', findRichText: true), findsOneWidget);
+    expect(find.text('香港01', findRichText: true), findsNothing);
+  });
+
   testWidgets('全局模式首次 → 入口取 GLOBAL 组 + 回退默认节点', (tester) async {
     await pumpCard(
       tester,

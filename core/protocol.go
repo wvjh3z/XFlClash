@@ -301,12 +301,15 @@ type TestDelayParams struct {
 	ProxyName string `json:"proxy-name"`
 	TestUrl   string `json:"test-url"`
 	Timeout   int64  `json:"timeout"`
+	Fixed     bool   `json:"fixed,omitempty"`
 }
 
 type Delay struct {
 	Url   string `json:"url"`
 	Name  string `json:"name"`
 	Value int32  `json:"value"`
+	// Effective per-probe deadline in milliseconds, absent on passive events.
+	Timeout int64 `json:"timeout,omitempty"`
 }
 
 type Traffic struct {

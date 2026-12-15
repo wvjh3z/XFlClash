@@ -745,6 +745,7 @@ _TestDelayParams _$TestDelayParamsFromJson(Map<String, dynamic> json) =>
       proxyName: json['proxy-name'] as String,
       testUrl: json['test-url'] as String,
       timeout: (json['timeout'] as num).toInt(),
+      fixed: json['fixed'] as bool?,
     );
 
 Map<String, dynamic> _$TestDelayParamsToJson(_TestDelayParams instance) =>
@@ -752,18 +753,21 @@ Map<String, dynamic> _$TestDelayParamsToJson(_TestDelayParams instance) =>
       'proxy-name': instance.proxyName,
       'test-url': instance.testUrl,
       'timeout': instance.timeout,
+      'fixed': ?instance.fixed,
     };
 
 _Delay _$DelayFromJson(Map<String, dynamic> json) => _Delay(
   name: json['name'] as String,
   url: json['url'] as String,
   value: (json['value'] as num?)?.toInt(),
+  timeout: (json['timeout'] as num?)?.toInt(),
 );
 
 Map<String, dynamic> _$DelayToJson(_Delay instance) => <String, dynamic>{
   'name': instance.name,
   'url': instance.url,
   'value': instance.value,
+  'timeout': ?instance.timeout,
 };
 
 _OutboundIpParams _$OutboundIpParamsFromJson(Map<String, dynamic> json) =>

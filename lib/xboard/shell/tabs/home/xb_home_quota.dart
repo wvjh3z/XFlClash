@@ -187,18 +187,19 @@ class _QuotaChip extends StatelessWidget {
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final roomy = constraints.maxWidth >= 136;
+                  final showIcon = !stale && (roomy || action == null);
+                  final gap = roomy ? XbTokens.s1 : XbTokens.s1 / 2;
                   return Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      if (roomy && !stale) ...[
+                      if (showIcon) ...[
                         Icon(
                           icon,
                           size: 16,
                           color: action == null ? t.onv : ink,
                         ),
-                        const SizedBox(width: 4),
+                        SizedBox(width: gap),
                       ],
-                      Flexible(
+                      Expanded(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -241,8 +242,11 @@ class _QuotaChip extends StatelessWidget {
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                      ] else if (onTap != null)
+                      ] else if (onTap != null) ...[
+                        SizedBox(width: gap),
                         Icon(Icons.chevron_right, size: 16, color: t.onv),
+                      ] else if (showIcon)
+                        SizedBox(width: 16 + gap),
                     ],
                   );
                 },

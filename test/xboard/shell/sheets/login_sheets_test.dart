@@ -19,6 +19,7 @@ import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/shell/sheets/login_sheet.dart';
 import 'package:fl_clash/xboard/shell/sheets/register_sheet.dart';
 import 'package:fl_clash/xboard/shell/sheets/forgot_pwd_sheet.dart';
+import 'package:fl_clash/xboard/widgets/xb_theme.dart' show XbTokens;
 
 class _MockService extends Mock implements XboardService {}
 
@@ -26,6 +27,7 @@ Future<void> pumpWithSheet(
   WidgetTester tester, {
   required bool ready,
   List<String> suffixes = const [],
+  ThemeData? theme,
   required Future<void> Function(BuildContext) open,
 }) async {
   final service = _MockService();
@@ -37,6 +39,7 @@ Future<void> pumpWithSheet(
         emailSuffixesProvider.overrideWith((ref) async => suffixes),
       ],
       child: MaterialApp(
+        theme: theme,
         home: Builder(
           builder: (context) => Scaffold(
             body: Center(
@@ -92,6 +95,45 @@ void main() {
   });
 
   for (final width in [599.0, 1280.0]) {
+    for (final brightness in Brightness.values) {
+      testWidgets('登录专用遮罩和输入框配色不影响注册 $width $brightness', (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width, 800);
+        addTearDown(tester.view.reset);
+        await pumpWithSheet(
+          tester,
+          ready: true,
+          theme: ThemeData(brightness: brightness),
+          open: showLoginSheet,
+        );
+        final tokens =
+            brightness == Brightness.dark ? XbTokens.dark : XbTokens.light;
+        final context = tester.element(find.byType(LoginSheet));
+        final scheme = Theme.of(context).colorScheme;
+        final login = ModalRoute.of(context)!;
+        expect(login.barrierColor, XbTokens.loginScrim);
+        expect(login.barrierDismissible, isTrue);
+        final fields = find.byType(InputDecorator);
+        expect(fields, findsNWidgets(2));
+        for (final field in tester.widgetList<InputDecorator>(fields)) {
+          final decoration = field.decoration;
+          expect(decoration.filled, isTrue);
+          expect(decoration.fillColor, tokens.actionSurface);
+          expect(decoration.enabledBorder?.borderSide.color, tokens.actionEdge);
+          expect(decoration.focusedBorder?.borderSide.color, scheme.primary);
+          expect(decoration.errorBorder?.borderSide.color, scheme.error);
+        }
+
+        await tester.tap(find.text('立即注册'));
+        await tester.pumpAndSettle();
+        final register = ModalRoute.of(tester.element(find.byType(RegisterSheet)))!;
+        expect(register.barrierColor, Colors.black54);
+        final password = tester.widget<InputDecorator>(fields.last).decoration;
+        expect(password.fillColor, tokens.sfc);
+        expect(password.enabledBorder?.borderSide.color, tokens.line);
+      });
+    }
+
     testWidgets('登录弹窗 $width：注册/忘记密码切换与返回', (tester) async {
       tester.view.physicalSize = Size(width, 800);
       tester.view.devicePixelRatio = 1;

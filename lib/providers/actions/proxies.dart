@@ -45,10 +45,12 @@ class _ProxySelectionRequest {
 }
 
 class _DelayTestJob {
-  _DelayTestJob(Iterable<String> keys, this.timeout) : held = keys.toSet();
+  _DelayTestJob(Iterable<String> keys, this.timeout, this.isCurrent) : held = keys.toSet();
 
   final Set<String> held;
   final Duration timeout;
+  final bool Function()? isCurrent;
+  bool get active => !cancelled && (isCurrent?.call() ?? true);
   final Set<String> startedOnDispatch = {};
   bool cancelled = false;
   final List<Delay> results = [];
@@ -69,6 +71,7 @@ class ProxiesAction extends _$ProxiesAction {
   final List<String> _bufferedFinishes = [];
 
   Timer? _delayFlushTimer;
+  Timer? _probeGroupRefresh;
 
   final Map<String, _ProxySelectionRequest> _pendingSelections = {};
   final Map<String, _ProxySelectionRequest> _latestSelections = {};
@@ -99,6 +102,7 @@ class ProxiesAction extends _$ProxiesAction {
   }
 
   void cancelDelayTests() {
+    _probeGroupRefresh?.cancel();
     for (final job in _delayTestJobs) {
       job.cancelled = true;
       job.held.clear();
@@ -156,6 +160,7 @@ class ProxiesAction extends _$ProxiesAction {
       (FunctionTag.changeProxy, this, groupName);
 
   void _invalidateSelections() {
+    _probeGroupRefresh?.cancel();
     _selectionEpoch++;
     for (final group in _pendingSelections.keys) {
       debouncer.cancel(_selectionTag(group));
@@ -267,6 +272,20 @@ class ProxiesAction extends _$ProxiesAction {
   void setDelay(Delay delay) {
     _bufferedDelays.add(delay);
     _scheduleDelayFlush();
+  }
+
+  /// The duplicate Core event is suppressed for fixed probes. Commit the
+  /// owned result now and retain the normal delayed refresh of group picks.
+  void publishFixedDelay(Delay delay) {
+    setDelay(delay);
+    _flushDelayResults();
+    _probeGroupRefresh?.cancel();
+    _probeGroupRefresh = Timer(const Duration(seconds: 5), () {
+      if (ref.mounted && ref.read(initProvider) &&
+          ref.read(coreStatusProvider) == CoreStatus.connected) {
+        unawaited(updateGroups());
+      }
+    });
   }
 
   Future<void> changeProxy({
@@ -444,10 +463,20 @@ class ProxiesAction extends _$ProxiesAction {
     dialogs.showBanner(appLocalizations.addedToLocalProxies(name));
   }
 
-  Future<Delay?> proxyDelayTest(Proxy proxy, [String? testUrl]) async {
+  Future<Delay?> proxyDelayTest(Proxy proxy, [String? testUrl]) =>
+      _probe(proxy, testUrl, null);
+
+  /// Check ownership again after queueing and before publishing the reply.
+  Future<Delay?> fixedProxyDelayTest(
+    Proxy proxy,
+    String? testUrl, {
+    required bool Function() isCurrent,
+  }) => _probe(proxy, testUrl, isCurrent);
+
+  Future<Delay?> _probe(Proxy proxy, String? testUrl, bool Function()? isCurrent) async {
     final results = await _runDelayTests([
       (proxies: [proxy], testUrl: testUrl),
-    ]);
+    ], isCurrent: isCurrent);
     return results.firstOrNull;
   }
 
@@ -525,7 +554,10 @@ class ProxiesAction extends _$ProxiesAction {
     return targets;
   }
 
-  Future<List<Delay>> _runDelayTests(List<_DelayTestBatch> batches) async {
+  Future<List<Delay>> _runDelayTests(
+    List<_DelayTestBatch> batches, {
+    bool Function()? isCurrent,
+  }) async {
     final targets = _resolveDelayTestTargets(batches);
     if (targets.isEmpty) {
       return const [];
@@ -533,7 +565,10 @@ class ProxiesAction extends _$ProxiesAction {
     final pending = ref.read(pendingDelayTestsProvider.notifier);
     final job = _DelayTestJob(
       targets.map((target) => target.key),
-      Duration(milliseconds: ref.read(appSettingProvider).delayTestTimeout),
+      Duration(milliseconds: isCurrent == null
+          ? ref.read(appSettingProvider).delayTestTimeout
+          : fixedDelayTestTimeout),
+      isCurrent,
     );
     _delayTestJobs.add(job);
     // TaskPool.run starts a task synchronously while it has an idle slot.
@@ -563,7 +598,7 @@ class ProxiesAction extends _$ProxiesAction {
   }
 
   Future<void> _runDelayTest(_DelayTestJob job, _DelayTestTarget target) async {
-    if (job.cancelled) {
+    if (!job.active) {
       return;
     }
     if (!job.startedOnDispatch.contains(target.key)) {
@@ -576,11 +611,16 @@ class ProxiesAction extends _$ProxiesAction {
           proxyName: target.proxyName,
           testUrl: target.testUrl,
           timeout: job.timeout.inMilliseconds,
+          fixed: job.isCurrent == null ? null : true,
         ),
       );
-      if (!job.cancelled) {
+      if (job.active) {
         job.results.add(delay);
-        setDelay(delay);
+        if (job.isCurrent == null) {
+          setDelay(delay);
+        } else {
+          publishFixedDelay(delay);
+        }
       }
     } catch (error) {
       if (error is CoreMethodException && error.isCoreUnavailable) {

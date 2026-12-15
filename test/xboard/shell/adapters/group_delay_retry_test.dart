@@ -43,7 +43,7 @@ class _Actions extends ProxiesAction {
     selection[groupName] = proxyName;
     ref.invalidate(selectedMapProvider);
   }
-  @override void setDelay(Delay delay) => ref.read(delayDataSourceProvider.notifier).setDelay(delay);
+  @override void publishFixedDelay(Delay delay) => ref.read(delayDataSourceProvider.notifier).setDelay(delay);
 }
 
 class _ControlledAdapter extends XbNodesAdapter {
@@ -61,6 +61,7 @@ class _ControlledAdapter extends XbNodesAdapter {
   @override
   Future<Delay?> testNodeInContainer(
     ProviderContainer owner, {
+    required bool Function() isCurrent,
     required String proxyName,
     required String type,
     String? testUrl,

@@ -279,8 +279,13 @@ def verify_installer_aot(data, abi, package):
     if data.find((package + '/apk_installer').encode(), start, end) >= 0:
         raise ValueError('APK Dart uses branded native channel: apk_installer')
     for literal in (INSTALLER_CHANNEL, 'installApk'):
-        # AOT one-byte strings have a non-text header and alignment padding.
-        pattern = re.compile(re.escape(literal.encode()) + rb'(?![A-Za-z0-9_./])')
+        # Dart clustered snapshots pack short Latin-1 strings back to back.
+        # The final varint byte marks the end (0x80); bit 0 selects width.
+        raw = literal.encode('ascii')
+        if len(raw) < 64 and data.find(bytes([0x80 | (len(raw) << 1)]) + raw, start, end) >= 0:
+            continue
+        # Also accept aligned, zero-padded strings.
+        pattern = re.compile(re.escape(raw) + rb'(?![A-Za-z0-9_./])')
         if not any(match.start() == start or data[match.start() - 1] == 0
                    for match in pattern.finditer(data, start, end)):
             raise ValueError('APK Dart installer literal missing: ' + literal)
@@ -464,7 +469,7 @@ def dispatch_path(ops, offsets, owner, first, *, matches):
     return False
 
 
-def launches_installer(ops):
+def launches_installer(ops, throwing_helpers=()):
     """No normal exit may bypass startActivity. Invalid context/file paths throw."""
     offsets = {pc: index for index, (pc, _) in enumerate(ops)}
     if len(offsets) != len(ops):
@@ -484,6 +489,9 @@ def launches_installer(ops):
             continue
         if op.startswith('throw '):
             continue
+        helper = re.fullmatch(r'invoke-static(?:/range)? \{v\d+\}, (L[^;]+;\.[^:]+:\(Ljava/lang/String;\)V)', op)
+        if helper and helper[1] in throwing_helpers:
+            continue
         if op.startswith(('return', 'packed-switch', 'sparse-switch')):
             return False
         if op.startswith(('if-', 'goto')):
@@ -497,14 +505,24 @@ def launches_installer(ops):
     return launched
 
 
+def throws_install_error(ops):
+    """Recognize only straight-line R8 outlines constructing and throwing the same exception."""
+    if len(ops) != 3 or ops[0][0] != 0:
+        return False
+    new = re.fullmatch(r'new-instance (v\d+), Ljava/lang/IllegalStateException;', ops[0][1])
+    return bool(new and re.fullmatch(
+        rf'invoke-direct(?:/range)? \{{{new[1]}, v\d+\}}, Ljava/lang/IllegalStateException;\.<init>:\(Ljava/lang/String;\)V',
+        ops[1][1]) and ops[2][1] == 'throw ' + new[1])
+
+
 def installer_methods(lines, definitions):
     """Stream dexdump, retaining only one relevant method at a time."""
-    owner, name, interfaces, header, ops = '', '', set(), {}, []
+    owner, name, interfaces, header, ops, candidate = '', '', set(), {}, [], ''
     for line in itertools.chain(lines, [b'  Class descriptor']):
         if line.startswith((b'  Class descriptor', b'      name ')):
             if ops:
                 yield owner, interfaces, name, header, ops
-            name, header, ops = '', {}, []
+            name, header, ops, candidate = '', {}, [], ''
             value = line.partition(b"'")[2].partition(b"'")[0].decode('utf-8', 'replace')
             if line.startswith(b'  Class descriptor'):
                 owner, interfaces = value, set()
@@ -513,6 +531,13 @@ def installer_methods(lines, definitions):
             elif (owner == REGISTRANT and value == 'registerWith' or
                   HANDLER in interfaces and value in ('onAttachedToEngine', 'onMethodCall', 'installApk')):
                 name = value
+            else:
+                candidate = value
+        elif candidate and line.startswith(b'      type '):
+            if line.partition(b"'")[2].partition(b"'")[0] == b'(Ljava/lang/String;)V':
+                name = candidate
+                header['type'] = '(Ljava/lang/String;)V'
+            candidate = ''
         elif line.startswith(b'    #'):
             interface = re.fullmatch(rb"    #\d+\s+: '(L[^;]+;)'\s*", line)
             if interface:
@@ -530,13 +555,16 @@ def installer_methods(lines, definitions):
 def verify_installer_disassembly(lines, package):
     provider = 'L' + UPDATE_PROVIDER.replace('.', '/') + ';'
     definitions = {provider: 0, REGISTRANT: 0}
-    registered, bound, handlers, installers = set(), set(), set(), set()
+    registered, bound, handlers = set(), set(), set()
+    install_methods, throwing_helpers = {}, set()
     for owner, interfaces, name, header, ops in installer_methods(lines, definitions):
         access, signature = header.get('access', ''), header.get('type', '')
+        if 'STATIC' in access and signature == '(Ljava/lang/String;)V' and throws_install_error(ops):
+            throwing_helpers.add(f'{owner}.{name}:{signature}')
+            continue
         if name == 'installApk':
-            if ('PRIVATE' in access and 'STATIC' not in access and name + ':' + signature == INSTALL
-                    and launches_installer(ops)):
-                installers.add(owner)
+            if 'PRIVATE' in access and 'STATIC' not in access and name + ':' + signature == INSTALL:
+                install_methods[owner] = ops
             continue
         if 'PUBLIC' not in access or ('STATIC' in access) != (name == 'registerWith'):
             continue
@@ -561,8 +589,12 @@ def verify_installer_disassembly(lines, package):
         raise ValueError('APK update provider DEX class missing or duplicated')
     if definitions[REGISTRANT] != 1 or not registered:
         raise ValueError('APK Flutter generated plugin registration missing or ambiguous')
-    if len({owner for owner, _ in registered & bound} & handlers & installers) != 1:
-        raise ValueError('APK registered installer MethodChannel binding or handler implementation missing')
+    installers = {owner for owner, ops in install_methods.items() if launches_installer(ops, throwing_helpers)}
+    attached = {owner for owner, _ in registered & bound}
+    if len(attached & handlers & installers) != 1:
+        raise ValueError('APK registered installer MethodChannel binding or handler implementation missing: '
+                         f'bound={len(attached)}, dispatched={len(attached & handlers)}, '
+                         f'launched={len(attached & installers)}')
 
 
 def verify_installer_dex(apk, aapt, package):

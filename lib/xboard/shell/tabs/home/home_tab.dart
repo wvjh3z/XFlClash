@@ -15,7 +15,6 @@ import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import '../../../providers/subscription_expiry.dart';
 import '../../../providers/user_profile_provider.dart';
 import '../../../providers/notice_provider.dart';
-import '../../../widgets/xb_plan_notice_card.dart';
 import '../../../widgets/xb_panel_notice.dart';
 import '../../../providers/xboard_connectivity_provider.dart';
 import '../../../services/xboard_subscription_service.dart';
@@ -282,8 +281,6 @@ class _HomeTabState extends ConsumerState<HomeTab> {
         children: [
           // AppBar 标题「MyClient」+ 右侧更新提示（有新版时）。
           const _HomeHeader(),
-          const XbProxyFailureNotice(),
-          XbPanelNotice(child: isGuest ? null : const XbHomeSyncNotice()),
           SizedBox(height: short ? 12 : 24),
           Center(
             child: Stack(
@@ -350,7 +347,7 @@ class _HomeTabState extends ConsumerState<HomeTab> {
         // 固定标题栏（原型 .chd）：标题「首页」+ 右侧更新胶囊，底部分隔线。
         XbContentHeader(
           title: '首页',
-          trailing: _HomeUpdatePill(
+          trailing: _HomeHeaderAction(
             large: true,
             noticeInset: ((availWidth - 56 - xbContentMaxWidth(availWidth)) / 2).clamp(0.0, double.infinity),
           ),
@@ -366,11 +363,6 @@ class _HomeTabState extends ConsumerState<HomeTab> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const XbProxyFailureNotice(centered: true),
-                    XbPanelNotice(
-                      centered: true,
-                      child: isGuest ? null : const XbHomeSyncNotice(centered: true),
-                    ),
                     const SizedBox(height: 8),
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -460,27 +452,25 @@ class _HomeTabState extends ConsumerState<HomeTab> {
 }
 
 class XbProxyFailureNotice extends ConsumerWidget {
-  const XbProxyFailureNotice({super.key, this.centered = false});
-  final bool centered;
+  const XbProxyFailureNotice({super.key, this.child = const SizedBox.shrink()});
+  final Widget child;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final queue = ref.watch(xbProxyQueueProvider);
-    if (queue == null) return const SizedBox.shrink();
+    if (queue == null) return child;
     return ValueListenableBuilder<SystemProxyResult?>(
       valueListenable: queue.result,
       builder: (_, result, _) {
         final enabling = result == SystemProxyResult.enableFailed;
         if (!enabling && result != SystemProxyResult.disableFailed) {
-          return const SizedBox.shrink();
+          return child;
         }
-        return XbPlanNoticeCard(
-          centered: centered,
+        return XbStatusPill(
           urgent: true,
-          icon: Icons.warning_amber_rounded,
-          title: enabling ? '系统代理设置未完成' : '系统代理关闭未完成',
-          desc: enabling ? '部分应用可能未使用代理' : '部分应用可能仍在使用代理',
-          actionLabel: '重试',
+          title: enabling ? '代理未开启' : '代理未关闭',
+          detail: enabling ? '系统代理设置未完成，部分应用可能未使用代理' : '系统代理关闭未完成，部分应用可能仍在使用代理',
+          action: '重试',
           onTap: () => ref.read(xbTakeoverAdapterProvider).retrySystemProxy(ref),
         );
       },
@@ -491,23 +481,22 @@ class XbProxyFailureNotice extends ConsumerWidget {
 /// One notice for independent account and announcement reads. The underlying
 /// providers still own recovery, and a successful source is never retried here.
 class XbHomeSyncNotice extends ConsumerWidget {
-  const XbHomeSyncNotice({super.key, this.centered = false});
-  final bool centered;
+  const XbHomeSyncNotice({super.key, this.child = const SizedBox.shrink()});
+  final Widget child;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final account = ref.watch(userProfileProvider);
     final notice = ref.watch(noticeStateProvider);
-    if (!account.hasError && !notice.hasError) return const SizedBox.shrink();
+    if (!account.hasError && !notice.hasError) return child;
+    if (ref.watch(interfaceUnavailableProvider)) return child;
     final both = account.hasError && notice.hasError;
-    final offline = ref.watch(interfaceUnavailableProvider);
     final busy = (account.hasError && account.isLoading) || (notice.hasError && notice.isLoading);
-    return XbPlanNoticeCard(
-      centered: centered, urgent: false, icon: Icons.access_time,
-      title: both ? '资料暂未更新' : account.hasError ? '账号资料暂未更新' : '公告暂未更新',
-      desc: offline ? '请连接网络后刷新' : both ? '账号资料和公告未能同步' : '未能同步，可稍后刷新',
-      actionLabel: busy ? '刷新中' : '刷新',
-      onTap: offline || busy ? null : () {
+    return XbStatusPill(
+      title: both ? '同步异常' : account.hasError ? '资料未更新' : '公告未更新',
+      detail: both ? '账号资料和公告未能同步' : account.hasError ? '账号资料暂未更新' : '公告暂未更新',
+      action: busy ? '刷新中' : '刷新',
+      onTap: busy ? null : () {
         final a = ref.read(userProfileProvider);
         final n = ref.read(noticeStateProvider);
         if (a.hasError && !a.isLoading) ref.invalidate(userProfileProvider);
@@ -551,37 +540,45 @@ class _HomeHeader extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          // 右：更新可用时优先展示版本提示。
-          const _HomeUpdatePill(),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * .53, maxHeight: 52),
+            child: const _HomeHeaderAction(),
+          ),
         ],
       ),
     );
   }
 }
 
-/// 有更新时打开更新弹窗，否则显示公告入口。
-/// 桌面 [large]=true：字号 13 + 更大内距（PC 空间充裕，提示更醒目，原型 .update-pill）。
-class _HomeUpdatePill extends StatelessWidget {
-  const _HomeUpdatePill({this.large = false, this.noticeInset = 0});
+/// 异常只替换标题栏右侧的操作，不改变正文高度。
+class _HomeHeaderAction extends ConsumerWidget {
+  const _HomeHeaderAction({this.large = false, this.noticeInset = 0});
 
   final bool large;
   final double noticeInset;
 
   @override
-  Widget build(BuildContext context) {
-    return Consumer(
-      builder: (ctx, r, _) {
-        final update = r.watch(availableUpdateProvider);
-        if (update == null) {
-          return Padding(padding: EdgeInsetsDirectional.only(end: noticeInset), child: XbNoticePill(large: large));
-        }
-        final ink = XbTokens.of(ctx).onOk;
-        return TextButton.icon(
-          onPressed: () => showXbUpdateDialog(ctx, update),
+  Widget build(BuildContext context, WidgetRef ref) {
+    final guest = ref.watch(authStateProvider) != AuthState.authenticated;
+    final update = ref.watch(availableUpdateProvider);
+    final ink = XbTokens.of(context).onOk;
+    return XbNoticePill(
+      large: large,
+      slotBuilder: (notice) {
+        final normal = update == null ? notice : TextButton.icon(
+          onPressed: () => showXbUpdateDialog(context, update),
           icon: Icon(Icons.circle, size: 6, color: ink),
           label: Text(
             '有新版本啦',
             style: TextStyle(fontSize: large ? 13 : 12, fontWeight: FontWeight.w500, color: ink),
+          ),
+        );
+        return Padding(
+          padding: EdgeInsetsDirectional.only(end: noticeInset),
+          child: XbProxyFailureNotice(
+            child: XbPanelNotice(
+              child: guest ? normal : XbHomeSyncNotice(child: normal),
+            ),
           ),
         );
       },

@@ -26,6 +26,7 @@ import '../../widgets/xb_ui_kit.dart' show XbBrandTheme;
 Future<T?> showXbBottomSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
+  Color? barrierColor,
 }) {
   final t = Theme.of(context).brightness == Brightness.dark
       ? XbTokens.dark
@@ -40,7 +41,8 @@ Future<T?> showXbBottomSheet<T>({
   if (wide) {
     return showDialog<T>(
       context: context,
-      barrierColor: DialogTheme.of(context).barrierColor ?? Colors.black54,
+      barrierColor:
+          barrierColor ?? DialogTheme.of(context).barrierColor ?? Colors.black54,
       builder: (ctx) => Dialog(
         backgroundColor: t.sf2,
         surfaceTintColor: Colors.transparent,
@@ -63,7 +65,9 @@ Future<T?> showXbBottomSheet<T>({
   // 移动 / 窄窗：底部 sheet（随键盘抬升 + 可滚动）。
   return showModalBottomSheet<T>(
     context: context,
-    barrierColor: Theme.of(context).bottomSheetTheme.modalBarrierColor ?? Colors.black54,
+    barrierColor: barrierColor ??
+        Theme.of(context).bottomSheetTheme.modalBarrierColor ??
+        Colors.black54,
     isScrollControlled: true,
     backgroundColor: t.sf2,
     elevation: 0,
@@ -90,10 +94,16 @@ class XbSheetScaffold extends StatelessWidget {
     this.badge,
     this.banner,
     this.footer,
+    this.fieldFillColor,
+    this.fieldBorderColor,
   });
 
   final String title;
   final List<Widget> children;
+
+  /// 仅覆盖表单填充和常态描边，聚焦与错误状态沿用品牌主题。
+  final Color? fieldFillColor;
+  final Color? fieldBorderColor;
 
   /// 可选副标题（标题下方居中小字，原型 .s2）。
   final String? subtitle;
@@ -113,11 +123,15 @@ class XbSheetScaffold extends StatelessWidget {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
     final fieldBorder = OutlineInputBorder(
       borderRadius: BorderRadius.circular(XbTokens.rMd),
-      borderSide: BorderSide(color: XbTokens.of(context).line, width: 1.5),
+      borderSide: BorderSide(
+        color: fieldBorderColor ?? XbTokens.of(context).line,
+        width: 1.5,
+      ),
     );
     final theme = Theme.of(context);
     return Theme(
       data: theme.copyWith(inputDecorationTheme: theme.inputDecorationTheme.copyWith(
+        fillColor: fieldFillColor,
         border: fieldBorder, enabledBorder: fieldBorder,
       )),
       child: Padding(

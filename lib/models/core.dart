@@ -510,6 +510,7 @@ abstract class TestDelayParams with _$TestDelayParams {
     @JsonKey(name: 'proxy-name') required String proxyName,
     @JsonKey(name: 'test-url') required String testUrl,
     required int timeout,
+    @JsonKey(includeIfNull: false) bool? fixed,
   }) = _TestDelayParams;
 
   factory TestDelayParams.fromJson(Map<String, Object?> json) =>
@@ -518,8 +519,12 @@ abstract class TestDelayParams with _$TestDelayParams {
 
 @freezed
 abstract class Delay with _$Delay {
-  const factory Delay({required String name, required String url, int? value}) =
-      _Delay;
+  const factory Delay({
+    required String name,
+    required String url,
+    int? value,
+    @JsonKey(includeIfNull: false) int? timeout,
+  }) = _Delay;
 
   factory Delay.fromJson(Map<String, Object?> json) => _$DelayFromJson(json);
 }

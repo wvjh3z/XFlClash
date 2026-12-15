@@ -162,8 +162,16 @@ void main() {
               await t.pump();
               expect(_line(_b.name), findsOneWidget);
               await _show(t, c, _rows(_entry));
-              expect(find.byIcon(Icons.check), findsOneWidget);
+              // The remaining candidate is not a confirmed selection until
+              // Core reports it again. A removed saved lock is not evidence.
+              expect(find.text(_b.name, findRichText: true), findsOneWidget);
+              expect(find.byIcon(Icons.check), findsNothing);
+              expect(find.text('当前线路'), findsNothing);
               expect(find.text('自动'), findsNothing);
+              c.read(groupsProvider.notifier).value = core.groups;
+              await t.pump();
+              await t.pump();
+              expect(find.byIcon(Icons.check), findsOneWidget);
               expect(c.read(selectedMapProvider)[_entry], _a.name);
             }
             expect(core.picks, isEmpty);

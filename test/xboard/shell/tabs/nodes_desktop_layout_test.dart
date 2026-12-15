@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart' show ProxiesTabState, Group, Proxy;
 import 'package:fl_clash/providers/state.dart';
+import 'package:fl_clash/providers/app.dart' show groupsProvider;
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/nodes_tab.dart';
 import '../_node_profile_stub.dart';
@@ -49,6 +50,8 @@ Future<void> pumpDesktopNodes(WidgetTester tester) async {
     authStateProvider.overrideWith(() => _FakeAuth(AuthState.authenticated)),
     confirmedNodeProfile,
     proxiesTabStateProvider.overrideWith((ref) => state),
+    groupsProvider.overrideWithValue(state.groups),
+    selectedMapProvider.overrideWith((_) => const {'香港': '港A', '日本': '日A'}),
   ];
   for (final g in state.groups) {
     overrides.add(selectedProxyNameProvider(g.name).overrideWithValue(g.now));
@@ -89,8 +92,8 @@ void main() {
       // 选中「香港」组的两节点都在，双列并排。
       final aRect = tester.getRect(find.text('港A', findRichText: true));
       final bRect = tester.getRect(find.text('港B', findRichText: true));
-      expect(find.text('已选'), findsOneWidget);
-      expect(find.text('当前线路'), findsNothing);
+      expect(find.text('已选'), findsNothing);
+      expect(find.text('当前线路'), findsOneWidget);
       expect(find.text('12 ms'), findsNWidgets(2));
       expect(find.text('48 ms'), findsNothing);
       expect(

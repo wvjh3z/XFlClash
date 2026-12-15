@@ -38,6 +38,7 @@ class XbNodeGroup extends ConsumerStatefulWidget {
   const XbNodeGroup({
     super.key,
     required this.group,
+    this.currentNode,
     this.scrollToNode,
     this.scrollNonce = 0,
     this.columns = 1,
@@ -45,6 +46,9 @@ class XbNodeGroup extends ConsumerStatefulWidget {
   });
 
   final XbGroupSummary group;
+
+  /// Effective member of this group only. A navigation target may be stale.
+  final String? currentNode;
 
   /// 节点行列数：移动端 1（单列，默认，行为不变）；桌面 master-detail 右栏传 2（双列网格）。
   final int columns;
@@ -74,10 +78,7 @@ class _XbNodeGroupState extends ConsumerState<XbNodeGroup> {
   @override
   void initState() {
     super.initState();
-    if (widget.scrollToNode != null) {
-      // 首帧布局完成后把目标行滚动到视口中央（不强制：clamp 到可滚范围 → 靠边就近）。
-      WidgetsBinding.instance.addPostFrameCallback((_) => _centerTarget());
-    }
+    _scheduleTarget();
   }
 
   @override
@@ -85,11 +86,27 @@ class _XbNodeGroupState extends ConsumerState<XbNodeGroup> {
     super.didUpdateWidget(oldWidget);
     // 同组重复定位（State 复用、不重跑 initState）：scrollToNode 变化或 scrollNonce 自增
     // 都重新居中。首页点线路卡时即便目标节点/分组都没变也能再次触发（修「定位失效」）。
-    if (widget.scrollToNode != null &&
-        (widget.scrollToNode != oldWidget.scrollToNode ||
-            widget.scrollNonce != oldWidget.scrollNonce)) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _centerTarget());
+    if (widget.scrollToNode != oldWidget.scrollToNode ||
+        widget.scrollNonce != oldWidget.scrollNonce) {
+      _scheduleTarget();
     }
+  }
+
+  void _scheduleTarget() {
+    final name = widget.scrollToNode;
+    if (name == null) return;
+    final nonce = widget.scrollNonce;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.scrollNonce != nonce || widget.scrollToNode != name) return;
+      // Reordering groups recreates the pager. Restore the user's position
+      // instead of centering the same home request again in the new State.
+      final bucket = PageStorage.maybeOf(context);
+      final key = (XbNodeGroup, group.name);
+      final request = (nonce, name);
+      if (bucket?.readState(context, identifier: key) == request) return;
+      bucket?.writeState(context, request, identifier: key);
+      _centerTarget();
+    });
   }
 
   @override
@@ -142,9 +159,14 @@ class _XbNodeGroupState extends ConsumerState<XbNodeGroup> {
   @override
   Widget build(BuildContext context) {
     final adapter = ref.watch(xbNodesAdapterProvider);
+    final unlocked = adapter.isAutoMode(ref, group.name);
+    final autoMode = group.isComputed && unlocked;
+    // Without an explicit pick selectedName follows Core. A pending pick can
+    // highlight immediately, but never moves the check before the readback.
     final selected = adapter.selectedName(ref, group.name);
-    // computed 组（url-test/fallback）是否自动模式（未手动锁定）：决定「自动」标签标在哪个节点。
-    final autoMode = group.isComputed && adapter.isAutoMode(ref, group.name);
+    final marked = widget.currentNode ??
+        (unlocked ? selected : adapter.confirmedMember(ref, group.name));
+    final highlighted = unlocked ? marked : selected ?? marked;
 
     // 节点行（单列直排 / 多列网格）。
     final firstRowHasBadge = group.nodes.take(math.max(1, widget.columns)).any(_hasExclusiveBadge);
@@ -154,12 +176,12 @@ class _XbNodeGroupState extends ConsumerState<XbNodeGroup> {
             key: widget.scrollToNode == n.name ? _targetKey : null,
             node: n,
             large: widget.columns > 1,
-            targeted: widget.scrollToNode == n.name,
-            // 计算选择组：选中=当前生效节点；selector：选中=手选名。
-            isSelected: group.isSelectable && selected == n.name,
-            // 「自动」标签：computed 组自动模式下，标在 core 当前命中的那个节点（=selected），
-            // 而非固定第一项（修「自动恒在第一个、不随延迟变」）。
-            isAutoHit: autoMode && selected == n.name,
+            isCurrent: widget.currentNode == n.name,
+            highlighted: group.isSelectable && highlighted == n.name,
+            // 选中勾只跟随已确认的组内成员。
+            isSelected: group.isSelectable && marked == n.name,
+            // 「自动」跟随内核命中，不固定在首项。
+            isAutoHit: autoMode && marked == n.name,
             onTap: group.isSelectable
                 ? () => adapter.selectNode(
                       ref,
@@ -219,7 +241,8 @@ class _NodeRow extends ConsumerWidget {
     this.isAutoHit = false,
     this.onTap,
     this.large = false,
-    required this.targeted,
+    required this.isCurrent,
+    required this.highlighted,
   });
 
   final XbNodeItem node;
@@ -227,7 +250,8 @@ class _NodeRow extends ConsumerWidget {
 
   /// Desktop grid spacing and latency presentation.
   final bool large;
-  final bool targeted;
+  final bool isCurrent;
+  final bool highlighted;
 
   /// computed 组自动模式下，本节点是否 core 当前命中节点（标「自动」标签）。
   final bool isAutoHit;
@@ -241,7 +265,6 @@ class _NodeRow extends ConsumerWidget {
     final adapter = ref.watch(xbNodesAdapterProvider);
 
     final mobile = Theme.of(context).platform == TargetPlatform.android;
-    final selection = mobile ? (targeted ? '当前线路' : null) : '已选';
     final topInset = math.max(11.0, MediaQuery.textScalerOf(context).scale(11));
     final name = XbEmojiText(
       node.name,
@@ -256,8 +279,8 @@ class _NodeRow extends ConsumerWidget {
     final nameAndSelection = !isSelected ? name : LayoutBuilder(
       builder: (context, bounds) {
         final labels = [
-          if (selection != null)
-            Text(selection, style: TextStyle(
+          if (isCurrent)
+            Text('当前线路', style: TextStyle(
               fontSize: mobile ? 11 : 12, fontWeight: FontWeight.w600,
               color: scheme.primary,
             )),
@@ -270,7 +293,7 @@ class _NodeRow extends ConsumerWidget {
           ),
         ];
         final scale = MediaQuery.textScalerOf(context);
-        final labelWidth = (selection == null ? 0 : scale.scale(mobile ? 44 : 24)) +
+        final labelWidth = (isCurrent ? scale.scale(mobile ? 44 : 48) : 0) +
             (isAutoHit ? scale.scale(24) + 18 : 0) + 30;
         // 窄屏或大字号把标记移到名称下方，测速保持单独的点击区域。
         if (bounds.maxWidth < labelWidth + scale.scale(56)) {
@@ -293,7 +316,7 @@ class _NodeRow extends ConsumerWidget {
         boxShadow: t.shadow1,
       ),
       child: Material(
-        color: isSelected
+        color: highlighted
             ? Color.alphaBlend(scheme.primary.withValues(alpha: 0.07), t.card)
             : t.card,
         borderRadius: BorderRadius.circular(XbTokens.rMd),
@@ -304,8 +327,8 @@ class _NodeRow extends ConsumerWidget {
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(XbTokens.rMd),
               border: Border.all(
-                color: isSelected ? scheme.primary : t.line,
-                width: isSelected ? 1.4 : 1,
+                color: highlighted ? scheme.primary : t.line,
+                width: highlighted ? 1.4 : 1,
               ),
             ),
             padding: EdgeInsets.fromLTRB(14, topInset - 8, 6, 3),

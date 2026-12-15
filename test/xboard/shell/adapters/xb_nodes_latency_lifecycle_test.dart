@@ -23,7 +23,7 @@ class _Actions extends ProxiesAction {
   @override
   void build() {}
   @override
-  void setDelay(Delay delay) {
+  void publishFixedDelay(Delay delay) {
     if (fail) {
       throw StateError('controlled write failure');
     }
@@ -47,7 +47,8 @@ void main() {
   Matcher paramsFor(String name) => isA<TestDelayParams>()
       .having((value) => value.proxyName, 'proxy', name)
       .having((value) => value.testUrl, 'url', url)
-      .having((value) => value.timeout, 'milliseconds', greaterThan(0));
+      .having((value) => value.timeout, 'milliseconds', 15000)
+      .having((value) => value.fixed, 'fixed probe budget', true);
   for (final brand in ['brand_a', 'brand_b']) {
     for (final scenario in [
       'newer',

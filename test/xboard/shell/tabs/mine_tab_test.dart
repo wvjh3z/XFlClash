@@ -101,8 +101,8 @@ void main() {
   setUpAll(() => registerFallbackValue(() => true));
   const urlChannel = MethodChannel('plugins.flutter.io/url_launcher');
 
-  for (final width in [390.0, 1100.0]) {
-    testWidgets('账号卡首次加载、失败与正常外框同尺寸 $width', (tester) async {
+  for (final width in [360.0, 390.0, 1100.0]) {
+    testWidgets('游客、首次加载、失败与正常账号卡外框同尺寸 $width', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width, 900);
       addTearDown(tester.view.reset);
@@ -110,6 +110,10 @@ void main() {
       await pumpMine(tester, auth: AuthState.authenticated,
           sub: _sub(total: gb, used: 0).copyWith(resetDay: 6));
       final normal = tester.getSize(surface);
+      await tester.pumpWidget(const SizedBox());
+      await pumpMine(tester, auth: AuthState.unauthenticated);
+      expect(find.text('未登录'), findsOneWidget);
+      expect(tester.getSize(surface), normal);
       await tester.pumpWidget(const SizedBox());
       final pending = Completer<XbDomainSubscription>();
       await tester.pumpWidget(ProviderScope(
@@ -543,6 +547,26 @@ void main() {
     expect(find.text('登录后可见'), findsNWidgets(3));
     expect(find.text('设置'), findsOneWidget);
     expect(find.text('退出登录'), findsNothing);
+  });
+
+  testWidgets('320 窄屏双倍字号下游客卡随文字增高，说明和登录按钮互不遮挡', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 800);
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await pumpMine(tester, auth: AuthState.unauthenticated);
+    final surface = find.byKey(const ValueKey('mine-account-surface'));
+    final normal = tester.getSize(surface);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    await tester.pump();
+    final card = tester.getRect(surface);
+    final description = tester.getRect(find.text('登录后查看套餐、线路和订单'));
+    final login = tester.getRect(find.text('登录 / 注册'));
+    expect(card.width, normal.width);
+    expect(card.height, greaterThanOrEqualTo(normal.height * 2));
+    expect(description.bottom, lessThan(login.top));
+    expect(login.bottom, lessThan(card.bottom));
+    expect(tester.takeException(), isNull);
   });
 
   for (final width in [320.0, 1280.0]) {

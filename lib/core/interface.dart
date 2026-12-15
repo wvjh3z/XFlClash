@@ -199,7 +199,7 @@ abstract class CoreHandlerInterface {
       CoreMethod.proxyTestDelay,
       _model(Delay.fromJson),
       arguments: params.toJson(),
-      timeout: delayTestGuardDuration,
+      timeout: params.fixed == true ? fixedDelayTestGuardDuration : delayTestGuardDuration,
     );
   }
 

@@ -84,6 +84,10 @@ const defaultDelayTestTimeout = 8000;
 
 const delayTestGuardDuration = Duration(seconds: 30);
 
+/// Active brand probes only. Never change background health checks via settings.
+const fixedDelayTestTimeout = 15000;
+const fixedDelayTestGuardDuration = Duration(milliseconds: 2 * fixedDelayTestTimeout + 5000);
+
 const delayTimedOutValue = -1;
 
 const probeTimeoutDuration = Duration(seconds: 10);
