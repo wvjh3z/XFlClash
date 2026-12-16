@@ -24,7 +24,7 @@ from pub_get_retry import execute
 from prepare_test_gradle import prepare, VERSION
 sys.path.insert(0, str(Path(__file__).parent))
 from windows_title_encoding_test import dart_executable
-from agp_fixture_runner import run_agp_fixture
+from agp_fixture_runner import MIRROR_INIT, run_agp_fixture
 
 
 def run_agp(command, project, timeout):
@@ -71,6 +71,38 @@ def check_gradle_identity(project, root):
 
 
 class AndroidIdentityGradleTests(unittest.TestCase):
+    def test_central_recovery_covers_included_build_with_implicit_plugin_portal(self):
+        with tempfile.TemporaryDirectory(prefix='android-portal-') as temporary:
+            root = Path(temporary)
+            gradle = prepare(root / 'verified-gradle')
+            included = root / 'flutter-gradle'
+            included.mkdir()
+            (root / 'settings.gradle').write_text('''pluginManagement {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+    includeBuild('flutter-gradle')
+}
+rootProject.name = 'probe'
+''', encoding='utf-8')
+            (included / 'settings.gradle').write_text('''dependencyResolutionManagement {
+    repositories { google(); mavenCentral() }
+}
+rootProject.name = 'flutter-gradle'
+''', encoding='utf-8')
+            observer = root / 'observe.gradle'
+            observer.write_text('''gradle.projectsLoaded { build ->
+    def urls = build.settings.pluginManagement.repositories.collect { it.url.toString().replaceAll('/+$', '') }
+    def expected = ['https://maven-central.storage-download.googleapis.com/maven2', 'https://plugins.gradle.org/m2']
+    if (build.rootProject.name == 'probe') expected.add(0, 'https://dl.google.com/dl/android/maven2')
+    assert urls == expected
+    println("CHECKED_PORTAL: ${build.rootProject.name}")
+}
+''', encoding='utf-8')
+            log = run([gradle, '--offline', '--no-daemon', '--console=plain', '-I', MIRROR_INIT,
+                       '-I', observer, ':flutter-gradle:help'], root,
+                      environment={**os.environ, 'GRADLE_USER_HOME': str(root / 'home')})
+            for name in ('probe', 'flutter-gradle'):
+                self.assertIn('CHECKED_PORTAL: ' + name, log)
+
     def test_java8_plugin_with_upstream_java17_tasks_needs_early_dsl(self):
         settings = (ROOT / 'android/settings.gradle.kts').read_text()
         agp = re.search(r'id\("com.android.application"\) version "([^"]+)"', settings)[1]

@@ -232,24 +232,29 @@ class PackageResolutionTests(unittest.TestCase):
                 self.assertTrue(report["error_context_truncated"])
                 self.assertEqual(report["failure_hint"], category)
 
-    def test_resolve_retries_only_network_exit_once_with_remaining_time(self):
+    def test_resolve_retries_only_network_exits_with_remaining_time(self):
         complete = {"status": "complete"}
-        for messages, recovered, budget, expected in (
-            (["fatal: early EOF", "Could not resolve host: github.com"], True, 60, ["resolve", "resolve", "list"]),
-            (["fatal: early EOF"], False, 60, ["resolve", "resolve"]),
-            (["fatal: unable to access '[url]': The requested URL returned error: 429"], True, 60,
-             ["resolve", "resolve", "list"]),
-            (["error: badResponseStatusCode(429)"], False, 60, ["resolve", "resolve"]),
-            (["HTTP 429", "fatal: unable to access '[url]': The requested URL returned error: 403"],
-             True, 60, ["resolve"]),
-            (["fatal: early EOF"], True, 1, ["resolve"]),
-            (["fatal: early EOF"], True, 2, ["resolve"]),
-            (["connection reset", "checksum mismatch"], True, 60, ["resolve"]),
-            (["connection reset", "invalid manifest"], True, 60, ["resolve"]),
+        dns = "fatal: Could not resolve host: github.com"
+        download = """failed downloading '[url]' for binary target 'Sentry': downloadError("The request timed out.")"""
+        for messages, budget, expected_attempts, success in (
+            ([dns, download], 60, 3, True),
+            ([dns, download], 7, 2, False),
+            ([dns, download + " badResponseStatusCode(403)"], 60, 2, False),
+            (["fatal: early EOF"] * 3, 60, 3, False),
+            (["fatal: unable to access '[url]': The requested URL returned error: 429"], 60, 2, True),
+            (["error: badResponseStatusCode(429)"] * 3, 60, 3, False),
+            (["HTTP 429: The requested URL returned error: 403"], 60, 1, False),
+            (["fatal: early EOF"], 1, 1, False),
+            (["fatal: early EOF"], 2, 1, False),
+            (["connection reset: checksum mismatch"], 60, 1, False),
+            (["connection reset: invalid manifest"], 60, 1, False),
         ):
-            failure = {"status": "failed", "reason": "process_nonzero_exit",
-                       "failure_hint": diagnostic.failure_hint(messages)}
-            with self.subTest(messages=messages, recovered=recovered, budget=budget), tempfile.TemporaryDirectory() as temp:
+            failures = []
+            for message in messages:
+                context = diagnostic.ErrorContext()
+                context.add(message)
+                failures.append({"status": "failed", "reason": "process_nonzero_exit", **context.report()})
+            with self.subTest(messages=messages, budget=budget), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 project = root / "macos/Runner.xcodeproj/project.pbxproj"
                 project.parent.mkdir(parents=True)
@@ -265,21 +270,21 @@ class PackageResolutionTests(unittest.TestCase):
                      mock.patch.object(diagnostic, "cache_snapshot", return_value={}), \
                      mock.patch.object(diagnostic.time, "monotonic", side_effect=lambda: clock[0]), \
                      mock.patch.object(diagnostic.time, "sleep", side_effect=delayed_wakeup), \
-                     mock.patch("builtins.print") as output, \
-                     mock.patch.object(diagnostic, "run_stage", side_effect=[
-                         failure, complete if recovered else failure, complete]) as stage:
+                     mock.patch("builtins.print"), \
+                     mock.patch.object(diagnostic, "run_stage", side_effect=failures + [complete, complete]) as stage:
                     result = diagnostic.main(["--project-root", temp, "--report", str(report),
                                               "--resolve-timeout", str(budget)])
                 calls = [call.args for call in stage.call_args_list]
-                self.assertEqual([call[0] for call in calls], expected)
-                self.assertEqual(result, 0 if expected[-1] == "list" else 1)
-                retried = expected.count("resolve") == 2
-                self.assertEqual(any("retrying once" in str(call) for call in output.call_args_list), retried)
-                self.assertEqual("resolve_first_attempt" in json.loads(report.read_text()), retried)
-                if len(calls) > 1:
-                    self.assertEqual(calls[0][:4], calls[1][:4])
-                    self.assertLess(calls[1][4], budget)
-                    self.assertEqual(json.loads(report.read_text())["resolve_first_attempt"], failure)
+                self.assertEqual([call[0] for call in calls], ["resolve"] * expected_attempts + ["list"] * success)
+                self.assertEqual(result, 0 if success else 1)
+                data = json.loads(report.read_text())
+                for index, key in enumerate(("resolve_first_attempt", "resolve_second_attempt"), 1):
+                    if index < expected_attempts:
+                        self.assertEqual(calls[0][:4], calls[index][:4])
+                        self.assertEqual(calls[index][4], budget - (2 if index == 1 else 8))
+                        self.assertEqual(data[key], failures[index - 1])
+                    else:
+                        self.assertNotIn(key, data)
 
     def test_diagnostic_metadata_keeps_only_versions_fixed_package_counts_and_ref_shas(self):
         self.assertEqual(diagnostic.diagnostic_metadata("xcode_version", b"Xcode 26.1\nBuild version SECRET\n"),

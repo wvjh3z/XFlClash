@@ -180,9 +180,12 @@ FAILURE_MARKERS = {
                                       'missing package product', 'could not find package', 'invalid manifest'),
     'repository_access_failure': ('authentication failed', 'permission denied', 'repository not found',
                                   'certificate verification failed', 'ssl certificate problem',
-                                  'returned error: 401', 'returned error: 403', 'returned error: 404'),
+                                  'returned error: 401', 'returned error: 403', 'returned error: 404',
+                                  'badresponsestatuscode(401)', 'badresponsestatuscode(403)',
+                                  'badresponsestatuscode(404)'),
     'possible_transient_network_failure': ('could not resolve host', 'connection reset', 'connection timed out',
                                            'fatal: early eof', 'network connection was lost', 'failed to connect',
+                                           'downloaderror("the request timed out.',
                                            'http 429', 'http 502', 'http 503', 'http 504',
                                            'requested url returned error: 429', '429 too many requests',
                                            'http/2 429', 'badresponsestatuscode(429)'),
@@ -813,15 +816,19 @@ def main(argv=None) -> int:
             stage_options = dict(observer=process_snapshot, sampler=timeout_sample if args.sample_on_timeout else None)
             deadline = time.monotonic() + timeout
             summary = run_stage(name, command, root / "macos", environment, timeout, **stage_options)
-            if (name == "resolve" and summary.get("reason") == "process_nonzero_exit"
-                    and summary.get("failure_hint") == "possible_transient_network_failure"
-                    and deadline - time.monotonic() >= 2):
-                time.sleep(1)
+            for attempt, delay in enumerate((1, 5), start=1):
+                if (name != "resolve" or summary.get("reason") != "process_nonzero_exit"
+                        or summary.get("failure_hint") != "possible_transient_network_failure"
+                        or deadline - time.monotonic() < delay + 1):
+                    break
+                time.sleep(delay)
                 remaining = int(deadline - time.monotonic())
-                if remaining > 0:
-                    report["resolve_first_attempt"] = summary
-                    print("resolve: transient network failure; retrying once within original timeout", flush=True)
-                    summary = run_stage(name, command, root / "macos", environment, remaining, **stage_options)
+                if remaining <= 0:
+                    break
+                report["resolve_first_attempt" if attempt == 1 else "resolve_second_attempt"] = summary
+                write_report(args.report, report)
+                print(f"resolve: transient network failure; retry {attempt}/2 within original timeout", flush=True)
+                summary = run_stage(name, command, root / "macos", environment, remaining, **stage_options)
             report["stages"].append(summary)
             if name == "resolve":
                 report["cache_snapshots"].append({"point": "after_resolve", "caches": cache_snapshot(root)})

@@ -1,10 +1,23 @@
 // Gradle fixture recovery, retained only in a recovered release job's private home.
 // Preserve repository order, filters, Google Maven, plugin portal and verification.
+def centralMirror = URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
 def useCentralMirror = { repositories ->
     repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).all { repo ->
         if (repo.url?.toString()?.replaceAll('/+$', '') == 'https://repo.maven.apache.org/maven2') {
-            repo.url = URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+            repo.url = centralMirror
         }
+    }
+}
+// Flutter's included build uses the implicit Plugin Portal, which redirects
+// Kotlin dependencies straight back to rate-limited Maven Central.
+gradle.settingsEvaluated { settings ->
+    def plugins = settings.pluginManagement.repositories
+    if (plugins.isEmpty()) {
+        plugins.maven {
+            url = centralMirror
+            content { includeGroup('org.jetbrains.kotlin') }
+        }
+        plugins.gradlePluginPortal()
     }
 }
 gradle.beforeSettings { settings ->

@@ -1,5 +1,17 @@
 # XFlclash 构建失败经验（唯一维护入口）
 
+### v0.9.5 · 发布 #221 / #222：依赖下载与托管机分配（2026-12-16）
+
+`a9907df3` 的 [A Intel](https://github.com/wvjh3z/XFlClash/actions/runs/49755822102/job/153279131685) 在 SwiftPM 解析时首次无法解析 `github.com`，自动重试一次后检出 `sentry-cocoa` 8.58.4，但 4 个 Sentry 二进制目标下载超时。`sentry-package-resolution.json` 记录两次分别用时 146.28 秒、187.49 秒，`build_performed=false`，不是 600 秒阶段超时。A ARM64 已上传 DMG。
+
+[B Android](https://github.com/wvjh3z/XFlClash/actions/runs/49755822148/job/153279083689) 日志 2212–2268：前 31 项及切换镜像后的品牌 Gradle 4 项通过。随后 `android_version_gradle_test.py` 也触发 429 回退，重试仍有 Kotlin BOM 2.2.20 请求返回 429，导致 AGP 9.4.1 依赖解析失败；没有版本值不符的证据。[B ARM64 macOS](https://github.com/wvjh3z/XFlClash/actions/runs/49755822148/job/153279083742) 无执行步骤，注释确认托管机多次未接单。上述失败尚未重跑验证；先区分下载失败和断言失败，不据步骤标题修改品牌配置。
+
+修复与验证：
+
+- SwiftPM 原来把 `downloadError("The request timed out.")` 分为未知错误，且 DNS 首次重试已用尽次数。现仅对明确的临时网络非零退出复用缓存，等待 1、5 秒后最多重试两次，共享原 600 秒。37 项离线测试通过，含 DNS → 二进制超时 → 恢复、预算耗尽、持续失败及混入 403、校验或配置错误时停止。
+- Android 日志显示插件门户转向 Maven Central 后被限流。用 Gradle 9.8.0 复现：原脚本替换主项目的 Central，Flutter 子构建却仍依赖隐式插件门户。镜像模式下仅为未声明插件仓库的构建优先提供 `org.jetbrains.kotlin` 镜像并保留门户。镜像可读取上述 BOM；离线复合构建仓库顺序检查通过，显式加载恢复脚本后真实 Flutter/AGP 版本测试 8 个正负场景通过。未模拟托管机实时限流。
+- 共享发布预检 286 项通过。B Intel 已上传 DMG；未接单无法在作业内恢复。上述修复仍待新源码的 GitHub 正式任务验证。
+
 ### v0.9.5 · 发布 #219 / #220：macOS 目录别名与协调器测试超时（2026-12-16）
 
 `25f0ca3a` 的 [A #219](https://github.com/wvjh3z/XFlClash/actions/runs/49720211009) ARM64 和 [B #220](https://github.com/wvjh3z/XFlClash/actions/runs/49720211037) 两个 macOS 架构均在 `native_hook_environment_test.py` 的 `record_go` 缺少 `main.go`，每个任务 10 次失败。Linux 用软链接模拟 `/var` → `/private/var`，旧版普通目录通过、别名目录失败，清单仅有兜底的 `go.mod`，没有任何 `.go`。`go list` 返回物理路径，原代码按工作区别名过滤掉源码。`_resolveGoInputs` 现在把物理 core 下的文件映射回工作区路径，仍排除外部依赖。新增 POSIX 测试从真实目录修改源码，要求别名下缓存失效、重建后再次稳定。
