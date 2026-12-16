@@ -129,9 +129,7 @@ void main() {
               hidden: true,
               now: 'node-b',
               all: [
-                Proxy(name: 'DIRECT', type: 'Direct'),
                 Proxy(name: 'node-b', type: 'ss'),
-                Proxy(name: 'REJECT', type: 'Reject'),
                 Proxy(name: 'node-d', type: 'ss'),
               ],
             ),
@@ -238,8 +236,8 @@ void main() {
             active(),
             'GLOBAL',
           ); // Initial entry, even though business is first.
-          expect(members(), ['node-b', 'node-d', 'DIRECT', 'REJECT']);
-          expect(groups[1].all.first.name, 'DIRECT');
+          expect(members(), ['node-b', 'node-d']);
+          expect(groups[1].all.first.name, 'node-b');
           expect(find.text('当前线路'), findsOneWidget);
           expect(find.byIcon(Icons.check), findsOneWidget);
           container.read(mode.notifier).state = Mode.rule;
@@ -254,7 +252,7 @@ void main() {
           container.read(mode.notifier).state = Mode.global;
           await tester.pumpAndSettle();
           expect(active(), 'GLOBAL');
-          expect(members(), ['node-b', 'node-d', 'DIRECT', 'REJECT']);
+          expect(members(), ['node-b', 'node-d']);
           expect(find.text('当前线路'), findsOneWidget);
           expect(find.text('node-b', findRichText: true), findsOneWidget);
           expect(find.text('当前无可用线路'), findsNothing);

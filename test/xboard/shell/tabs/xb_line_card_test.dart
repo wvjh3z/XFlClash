@@ -25,6 +25,7 @@ import 'package:fl_clash/providers/providers.dart'
         currentProfileProvider,
         proxiesTabStateProvider;
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
+import 'package:fl_clash/xboard/config/xb_global_policy.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/subscription_sync_status.dart';
@@ -229,23 +230,66 @@ void main() {
     expect(find.text('未选择线路', findRichText: true), findsNothing);
   });
 
-  testWidgets('已连接 GLOBAL 的 DIRECT 回读不被首个代理候选替代', (tester) async {
-    await pumpCard(
-      tester,
-      isStart: true,
-      mode: Mode.global,
-      groups: const [
-        Group(
-          type: GroupType.Selector,
-          name: 'GLOBAL',
-          now: 'DIRECT',
-          all: [Proxy(name: 'DIRECT', type: 'Direct'), Proxy(name: '香港01', type: 'ss')],
-        ),
-      ],
-    );
-    expect(find.text('DIRECT', findRichText: true), findsOneWidget);
-    expect(find.text('香港01', findRichText: true), findsNothing);
-  });
+  for (final (name, type) in [('DIRECT', 'Direct'), ('REJECT', 'Reject')]) {
+    testWidgets('已连接 GLOBAL 的 $name 回读不被首个代理候选替代', (tester) async {
+      await pumpCard(
+        tester,
+        isStart: true,
+        mode: Mode.global,
+        groups: [
+          Group(
+            type: GroupType.Selector,
+            name: 'GLOBAL',
+            now: name,
+            all: [Proxy(name: name, type: type), const Proxy(name: '香港01', type: 'ss')],
+          ),
+        ],
+      );
+      expect(find.text(name, findRichText: true), findsOneWidget);
+      expect(find.text('香港01', findRichText: true), findsNothing);
+    });
+  }
+
+  for (final now in [null, '', '已删除']) {
+    testWidgets('已连接 GLOBAL 不用保存值或候选代替无效回读 $now', (tester) async {
+      await pumpCard(
+        tester,
+        isStart: true,
+        mode: Mode.global,
+        selectedMap: const {'GLOBAL': '日本 02'},
+        groups: [
+          Group(name: 'GLOBAL', type: GroupType.Selector, now: now, all: const [
+            Proxy(name: '香港 01', type: 'ss'),
+            Proxy(name: '日本 02', type: 'ss'),
+          ]),
+        ],
+      );
+      expect(find.text('香港 01', findRichText: true), findsNothing);
+      expect(find.text('日本 02', findRichText: true), findsNothing);
+      expect(find.text('未选择线路', findRichText: true), findsOneWidget);
+    });
+  }
+
+  for (final started in [false, true]) {
+    testWidgets('自动空组直接提示无线路，started=$started', (tester) async {
+      await pumpCard(tester, isStart: started, mode: Mode.global, groups: [
+        Group(name: 'GLOBAL', type: GroupType.Selector, hidden: true, icon: xbGlobalIcon,
+          now: 'REJECT', all: const [Proxy(name: 'REJECT', type: 'Reject')]),
+      ]);
+      expect(find.text('暂无可用线路', findRichText: true), findsOneWidget);
+      expect(find.text('连接后自动优选', findRichText: true), findsNothing);
+    });
+
+    testWidgets('空白回读和保存值不显示为线路，started=$started', (tester) async {
+      await pumpCard(tester, isStart: started, mode: Mode.global,
+        selectedMap: const {'GLOBAL': '   '}, groups: const [
+          Group(name: 'GLOBAL', type: GroupType.Selector, now: '   ',
+            all: [Proxy(name: '   ', type: 'ss'), Proxy(name: 'A', type: 'ss')]),
+        ]);
+      expect(find.text('   ', findRichText: true), findsNothing);
+      expect(find.text(started ? '未选择线路' : 'A', findRichText: true), findsOneWidget);
+    });
+  }
 
   testWidgets('全局模式首次 → 入口取 GLOBAL 组 + 回退默认节点', (tester) async {
     await pumpCard(

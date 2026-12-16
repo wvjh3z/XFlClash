@@ -23,6 +23,7 @@ import 'package:fl_clash/core/method.dart'
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/enum/enum.dart' show CoreStatus, GroupType, GroupName, Mode, RuleTarget;
 import 'package:material_ui/material_ui.dart';
+import '../../config/xb_global_policy.dart' show xbGlobalIcon;
 import '../../providers/auth_state_provider.dart';
 import '../../providers/network_recovery_provider.dart';
 import '../../providers/subscription_sync_status.dart';
@@ -63,9 +64,13 @@ bool _isBuiltinName(String name, Iterable<Group> groups) {
 // Preserve the upstream sort and never rewrite the Core's candidate order.
 List<Proxy> _orderedMembers(Group group, Mode mode) {
   if (mode != Mode.global || group.name != GroupName.GLOBAL.name) return group.all;
+  if (_emptyGlobal(group)) return const [];
   final routes = <Proxy>[];
   final actions = <Proxy>[];
+  final seen = <String>{};
   for (final proxy in group.all) {
+    // Mihomo selects by name, resolving the first match across providers.
+    if (proxy.name.trim().isEmpty || !seen.add(proxy.name)) continue;
     if ((proxy.name == 'DIRECT' || proxy.name == 'REJECT') && _isBuiltin(proxy)) {
       actions.add(proxy);
     } else {
@@ -74,6 +79,13 @@ List<Proxy> _orderedMembers(Group group, Mode mode) {
   }
   return routes..addAll(actions);
 }
+
+// Mihomo reports the empty fallback as the only member of an empty selector.
+bool _emptyGlobal(Group group) =>
+    group.name == GroupName.GLOBAL.name && group.hidden == true &&
+    group.icon == xbGlobalIcon &&
+    group.type == GroupType.Selector && group.all.length == 1 &&
+    group.all.single.name == 'REJECT' && group.all.single.type.toLowerCase() == 'reject';
 
 final _nodesOwnerAliveProvider = Provider<bool Function()>((ref) => () => ref.mounted);
 
@@ -388,6 +400,12 @@ final _homeRouteProvider = Provider.autoDispose<({String? group, String? node})>
   if (groups.isEmpty) return (group: null, node: null);
   final mode = ref.watch(patchClashConfigProvider.select((s) => s.mode));
   final actual = xbConfirmedRouteHop(groups, mode);
+  if (mode == Mode.global) {
+    final global = groups.getGroup(GroupName.GLOBAL.name);
+    if (global == null || _emptyGlobal(global)) return (group: null, node: null);
+    if (actual != null) return actual;
+    if (ref.watch(isStartProvider)) return (group: null, node: null);
+  }
   if (actual != null && (actual.node == 'DIRECT' || !_isBuiltinName(actual.node, groups))) return actual;
   return XbNodesAdapter._resolveSelection(mode, groups, ref.watch(selectedMapProvider));
 });
@@ -407,6 +425,12 @@ final _requestedNodeProvider = Provider.autoDispose<String?>((ref) {
 /// 节点适配器。
 class XbNodesAdapter {
   const XbNodesAdapter();
+
+  bool emptyManagedGlobal(WidgetRef ref) {
+    if (ref.watch(patchClashConfigProvider.select((s) => s.mode)) != Mode.global) return false;
+    final global = ref.watch(groupsProvider).getGroup(GroupName.GLOBAL.name);
+    return global != null && _emptyGlobal(global);
+  }
 
   /// Re-read the same short-lived proof on taps: a profile change can precede
   /// the next frame, and the SDK can supersede an otherwise unchanged session.
@@ -456,7 +480,7 @@ class XbNodesAdapter {
     bool usable(Group group) {
       if (!visited.add(group.name)) return false;
       for (final proxy in group.all) {
-        if (proxy.name.isEmpty || _isBuiltin(proxy)) continue;
+        if (proxy.name.trim().isEmpty || _isBuiltin(proxy)) continue;
         final child = byName[proxy.name];
         if (child == null || usable(child)) return true;
       }
@@ -534,7 +558,13 @@ class XbNodesAdapter {
     final groups = ref.watch(groupsProvider);
     if (groups.isEmpty) return (node: null, group: null);
     final mode = ref.watch(patchClashConfigProvider.select((s) => s.mode));
-    return xbConfirmedRouteHop(groups, mode, firstHopOnly: true) ?? _resolveSelection(
+    final actual = xbConfirmedRouteHop(groups, mode, firstHopOnly: true);
+    if (mode == Mode.global) {
+      final global = groups.getGroup(GroupName.GLOBAL.name);
+      if (global == null || _emptyGlobal(global)) return (group: null, node: null);
+      if (actual == null && ref.watch(isStartProvider)) return (group: null, node: null);
+    }
+    return actual ?? _resolveSelection(
       mode,
       groups,
       ref.watch(selectedMapProvider),
@@ -561,7 +591,7 @@ class XbNodesAdapter {
     // 入口组：global → GLOBAL 组；rule → 首个非 GLOBAL 可见组（与节点页默认组一致，
     // 不依赖会被污染的 currentGroupName）。
     Group? cur = mode == Mode.global
-        ? (byName(GroupName.GLOBAL.name) ?? groups.first)
+        ? byName(GroupName.GLOBAL.name)
         : groups.firstWhere(
             (g) => g.hidden != true && g.name != GroupName.GLOBAL.name,
             orElse: () => groups.first,
@@ -588,9 +618,10 @@ class XbNodesAdapter {
     // Computed groups prefer Core `now`, but can return the removed lock
     // verbatim before the first readback. Never resurrect it as a leaf.
     final selected = group.getCurrentSelectedName(saved);
-    if (selected.isEmpty ||
+    if (selected.trim().isEmpty ||
         (saved.isEmpty && _isBuiltinName(selected, [group])) ||
-        (group.realNow.isEmpty && !group.all.any((p) => p.name == selected))) {
+        ((group.realNow.isEmpty || group.name == GroupName.GLOBAL.name) &&
+            !group.all.any((p) => p.name == selected))) {
       return _firstRealNode(group);
     }
     return selected;
@@ -601,7 +632,7 @@ class XbNodesAdapter {
   /// 默认落到 DIRECT（直连违背用 VPN 的初衷）。无真实候选 → 返回 ''（视为未选）。
   static String _firstRealNode(Group group) {
     for (final p in group.all) {
-      if (p.name.isEmpty || _isBuiltin(p)) continue;
+      if (p.name.trim().isEmpty || _isBuiltin(p)) continue;
       return p.name;
     }
     return '';

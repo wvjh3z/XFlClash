@@ -1,0 +1,8 @@
+x-xboard-global:
+  name: "GLOBAL"
+  type: "select"
+  hidden: true
+  icon: "data:image/svg+xml;name=xb-global-v1;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNjQ3NDhiIiBzdHJva2Utd2lkdGg9IjEuNiI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iMTAiLz48ZWxsaXBzZSBjeD0iMTIiIGN5PSIxMiIgcng9IjQiIHJ5PSIxMCIvPjxwYXRoIGQ9Ik0yIDEyaDIwIi8+PC9zdmc+"
+  exclude-type: "Direct|Reject|RejectDrop|Pass|PassRule|Compatible|Dns|Rematch"
+  exclude-filter: "(?i)^(?:\\s*|DIRECT|REJECT|REJECT-DROP|PASS|PASS-RULE|COMPATIBLE|GLOBAL)$|https?://|基本信息|基本資訊|订阅|訂閱|官网|官網|公告|套餐|网址|網址|域名|客服|频道|頻道|群组|群組|到期|过期|過期|有效期|有效至|续费|續費|重置|重設|剩余|剩餘|剩下|已用|已使用|余额|餘額|可用额度|可用額度|总流量|總流量|流量包|流量用量|流量\\s*[:：\\d]|流量\\s*(已)?(耗尽|耗盡|用尽|用盡|用完|不足|超限)|本月可用\\s*[:：\\d]|下次更新|(距离|距離|还有|還有|还剩|還剩).{0,16}(更新|刷新|天|日|小时|小時)|\\d+(\\.\\d+)?\\s*[KMGT]i?B?\\s*([/|｜／]|of)\\s*\\d|(telegram|\\btg\\b)\\s*[:：@]|t\\.me/|notice|subscription|quota|remaining|my\\s+plan\\b|expir|reset|(traffic|data)\\s+(left|available|exhausted|used)\\b|(traffic|balance|used)\\s*[:：\\d]|\\d+\\s*(days?|hours?)\\s+left"
+  empty-fallback: "REJECT"

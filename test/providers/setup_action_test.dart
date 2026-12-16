@@ -2374,6 +2374,34 @@ void main() {
       verify(() => core.getProfileOutbounds(any())).called(1);
     });
 
+    test('runtime group policy is hashed into the overlay without reading bulk nodes', () async {
+      final core = _MockCoreHandlerInterface();
+      when(() => core.getProfileBase(any())).thenAnswer(
+        (_) async => const ProfileBase(config: {}, digest: 'unchanged', proxies: 5),
+      );
+      var managed = false;
+      final scoped = ProviderContainer(overrides: [
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
+        profileGlobalPolicyProvider.overrideWithValue((id) async {
+          expect(id, 17);
+          return managed ? {'name': 'GLOBAL'} : null;
+        }),
+      ]);
+      addTearDown(scoped.dispose);
+      Future<BuiltProfile> build() => scoped.read(setupActionProvider.notifier).getProfile(
+        setupState: nullProfileSetupState.copyWith(profileId: 17),
+        patchConfig: const PatchClashConfig(),
+      );
+      final before = await build();
+      managed = true;
+      final after = await build();
+      expect(after.md5, isNot(before.md5));
+      expect(after.base!.path, isNotEmpty);
+      expect(loadYaml(after.base!.overlay)['x-xboard-global']['name'], 'GLOBAL');
+      expect(after.md5, (await build()).md5);
+      verifyNever(() => core.getProfileOutbounds(any()));
+    });
+
     test('a profile file leaves its bulk sections in the Core and records '
         'what the Core was handed', () async {
       final profile = Profile.normal(label: 'p');

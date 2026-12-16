@@ -28,7 +28,7 @@ String? xbConfirmedRouteLeaf(List<Group> groups, Mode mode) =>
       return visible == null ? null : lastVisible;
     }
     final next = group.now;
-    if (next == null || next.isEmpty || !group.all.any((p) => p.name == next)) {
+    if (next == null || next.trim().isEmpty || !group.all.any((p) => p.name == next)) {
       return null;
     }
     if (visible == null || visible(group, next)) {

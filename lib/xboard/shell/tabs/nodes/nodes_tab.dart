@@ -418,6 +418,13 @@ class _NodesTabState extends ConsumerState<NodesTab>
       return _emptyShell(const XbEmptyState(icon: Icons.hourglass_empty,
         title: '线路准备中', description: '正在等待全局策略组。'));
     }
+    if (view.isGlobal && entries.single.nodes.isEmpty) {
+      return _emptyShell(const XbEmptyState(
+        icon: Icons.cloud_off,
+        title: '当前无可用线路',
+        description: '请刷新线路后重试。',
+      ));
+    }
     // Resolve every change, independently of the one-shot scroll request.
     final route = adapter.confirmedRoute(ref, isGlobal: view.isGlobal, entries: entries);
     _applyTarget(adapter, view, route);

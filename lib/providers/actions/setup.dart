@@ -6,6 +6,9 @@ enum _SetupTaskResult { completed, handoffToCoreRestart, failed }
 typedef ProfileStartGuard = Future<bool> Function(int id, {required bool initializing});
 final profileStartGuardProvider = Provider<ProfileStartGuard?>((_) => null);
 
+typedef ProfileGlobalPolicy = Future<Map<String, dynamic>?> Function(int id);
+final profileGlobalPolicyProvider = Provider<ProfileGlobalPolicy?>((_) => null);
+
 typedef _SetupInputs = (
   SetupState,
   PatchClashConfig,
@@ -815,6 +818,9 @@ class SetupAction extends _$SetupAction {
     final rules = isCustom ? setupState.rules : <Rule>[];
     if (hasScript) {
       rawConfig = await handleEvaluate(scriptContent!, rawConfig);
+    } else if (profileBase != null) {
+      final global = await ref.read(profileGlobalPolicyProvider)?.call(profileId);
+      if (global != null) rawConfig = {...rawConfig, 'x-xboard-global': global};
     }
     final directory = await appPath.profilesPath;
     final hasCustomExit =

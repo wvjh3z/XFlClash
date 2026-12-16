@@ -14,6 +14,7 @@ import 'package:fl_clash/models/models.dart' show ProxiesTabState, Group, Proxy,
 import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/providers/config.dart' show patchClashConfigProvider;
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/config/xb_global_policy.dart';
 import 'package:fl_clash/xboard/providers/subscription_sync_status.dart';
 import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
@@ -568,6 +569,58 @@ void main() {
       );
       expect(row, findsOneWidget);
       expect(tester.getCenter(row).dy, closeTo(tester.getCenter(list).dy, 45));
+    });
+  }
+
+  for (final managed in [true, false]) {
+    testWidgets('only a generated empty GLOBAL hides REJECT, managed=$managed', (tester) async {
+      final groups = [
+        Group(name: 'GLOBAL', type: GroupType.Selector, hidden: true, now: 'REJECT',
+          icon: managed ? xbGlobalIcon : '',
+          all: const [Proxy(name: 'REJECT', type: 'Reject')]),
+      ];
+      await pumpNodes(tester, auth: AuthState.authenticated,
+        tab: ProxiesTabState(groups: groups, currentGroupName: 'GLOBAL', proxyCardType: ProxyCardType.standard),
+        extraOverrides: [
+          groupsProvider.overrideWithValue(groups),
+          patchClashConfigProvider.overrideWithBuild((_, _) => const PatchClashConfig(mode: Mode.global)),
+        ],
+      );
+      expect(find.text('当前无可用线路', findRichText: true), managed ? findsOneWidget : findsNothing);
+      expect(find.text('REJECT', findRichText: true), managed ? findsNothing : findsOneWidget);
+    });
+  }
+
+  for (final locate in [false, true]) {
+    testWidgets('GLOBAL duplicate names have one row and one confirmed pick, locate=$locate', (tester) async {
+      const groups = [
+        Group(name: 'GLOBAL', type: GroupType.Selector, hidden: true, now: 'Z', all: [
+          Proxy(name: 'Z', type: 'ss'),
+          Proxy(name: 'Z', type: 'ss', providerName: 'feed'),
+        ]),
+      ];
+      await tester.pumpWidget(ProviderScope(overrides: [
+        authStateProvider.overrideWith(() => _FakeAuth(AuthState.authenticated)),
+        confirmedNodeProfile,
+        groupsProvider.overrideWithValue(groups),
+        selectedMapProvider.overrideWith((_) => const {'GLOBAL': 'Z'}),
+        patchClashConfigProvider.overrideWithBuild((_, _) => const PatchClashConfig(mode: Mode.global)),
+        proxiesTabStateProvider.overrideWith((_) => const ProxiesTabState(
+          groups: groups, currentGroupName: 'GLOBAL', proxyCardType: ProxyCardType.standard,
+        )),
+        proxyNameProvider('GLOBAL').overrideWithValue('Z'),
+        selectedProxyNameProvider('GLOBAL').overrideWithValue('Z'),
+        delayProvider(proxyName: 'Z', testUrl: null).overrideWithValue(48),
+      ], child: MaterialApp(home: Scaffold(body: NodesTab(
+        targetGroup: locate ? 'GLOBAL' : null,
+        targetNode: locate ? 'Z' : null,
+        targetNonce: locate ? 1 : 0,
+      )))));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Z', findRichText: true), findsOneWidget);
+      expect(find.text('当前线路'), findsOneWidget);
+      expect(find.byIcon(Icons.check), findsOneWidget);
     });
   }
 

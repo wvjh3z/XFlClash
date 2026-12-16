@@ -139,6 +139,7 @@ class XbLineCard extends ConsumerWidget {
     final canObserve = routeVisible(context) ||
         (ref.exists(loginProfileKindProvider) && nodesAdapter.canUseNodes(ref));
     final unavailable = blockedWithoutNodes ||
+        (candidate.node == null && nodesAdapter.emptyManagedGlobal(ref)) ||
         (candidate.node != null && (!canObserve || !nodesAdapter.canUseNodes(ref, listen: true)));
     final selection = unavailable ? (group: null, node: null) : candidate;
     void openNodes() {
