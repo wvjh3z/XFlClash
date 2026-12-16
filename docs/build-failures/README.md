@@ -1,5 +1,13 @@
 # XFlclash 构建失败经验（唯一维护入口）
 
+### v0.9.5 · 发布 #219 / #220：macOS 目录别名与协调器测试超时（2026-12-16）
+
+`25f0ca3a` 的 [A #219](https://github.com/wvjh3z/XFlClash/actions/runs/49720211009) ARM64 和 [B #220](https://github.com/wvjh3z/XFlClash/actions/runs/49720211037) 两个 macOS 架构均在 `native_hook_environment_test.py` 的 `record_go` 缺少 `main.go`，每个任务 10 次失败。Linux 用软链接模拟 `/var` → `/private/var`，旧版普通目录通过、别名目录失败，清单仅有兜底的 `go.mod`，没有任何 `.go`。`go list` 返回物理路径，原代码按工作区别名过滤掉源码。`_resolveGoInputs` 现在把物理 core 下的文件映射回工作区路径，仍排除外部依赖。新增 POSIX 测试从真实目录修改源码，要求别名下缓存失效、重建后再次稳定。
+
+[A Intel](https://github.com/wvjh3z/XFlClash/actions/runs/49720211009/job/153162296447) 已装好 Sentry CLI；`python_text_encoding_test.py` 在 cp1252 下重跑真实协调器桩，成功和上传失败两条分支都超出整条流程的 20 秒限制。仅将 `run_stub_processes` 的上限改为 120 秒。模拟 `flutter clean` 延迟 20.3 秒，修改前 20 秒终止，修改后成功分支约 22.5 秒完成。未确认托管机变慢的具体原因。旧任务重跑仍使用旧源码，需新运行验证双架构和 DMG 上传。
+
+同样延迟下，上传失败分支约 22.2 秒按预期退出，保留旧编号和已验证的 APK，不生成发布成功报告。Linux 别名临时目录下 `dart_package_test.py` 3 项、`native_hook_environment_test.py` 16 项通过；隔离 `setup_hooks` 50 项、发布自动化 73 项、编码 4 项、共享预检 286 项通过（覆盖有重叠）。隔离分析需保留根 `lint_options.yaml`；若 CMake 缺 `libarchive.so.13`，使用具备完整运行库的同版本 3.31.6。
+
 ### v0.9.5 · 模式填充与全局排序验收（2026-12-16）
 
 模式控件替换细框后，13 张截图的像素差异仅限原模式区域，逐张比对后更新基线。智能与全局同时含内置项时，旧切组夹具会对同一节点名和测速 URL 重复覆盖 `delayProvider`，导致 8 组测试在容器初始化时失败；按 `(name, testUrl)` 去重夹具后，两品牌四平台验证切换往返、智能原序与全局置底。相关组合 264 项通过，不代表真机安装或默认选路改变。

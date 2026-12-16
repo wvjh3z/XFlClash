@@ -201,6 +201,22 @@ class HookBoundaryTests(unittest.TestCase):
         self.probe('record', deps, hashes)
         return data
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX checkout alias')
+    def test_go_dependencies_follow_checkout_alias(self):
+        # macOS temp directories can be reached as both /var and /private/var.
+        # Keep the hook on the alias while the Go process uses its physical cwd.
+        real = self.root.resolve()
+        self.root = self.base/'checkout alias'
+        self.root.symlink_to(real, target_is_directory=True)
+        (self.root/'build_config.yaml').write_bytes(b'tags: ""\n')
+        deps, hashes = self.root/'go-deps.json', self.root/'go-hashes.json'
+        self.assertTrue(self.record_go('linux', deps, hashes)['rebuilt'])
+        self.assertFalse(self.record_go('linux', deps, hashes)['rebuilt'])
+        (real/'core/cmd/core/main.go').write_bytes(b'package main\nfunc main() { println(1) }\n')
+        self.assertTrue(self.probe('check', deps, hashes)['invalidated'])
+        self.assertTrue(self.record_go('linux', deps, hashes)['rebuilt'])
+        self.assertFalse(self.record_go('linux', deps, hashes)['rebuilt'])
+
     def test_setup_tracks_source_additions_and_settles(self):
         # Exercise the production dependency report and Flutter's real, shallow
         # directory hashing. Keep config present even on linkless Windows hosts.

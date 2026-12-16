@@ -238,6 +238,7 @@ class GoBuilder {
       environment: environment,
     );
     final corePath = p.normalize(p.absolute(_corePath));
+    final physicalCore = Directory(corePath).resolveSymbolicLinksSync();
     final inputs = <String>{};
     final ignored = <String>{};
     for (final line in (result.stdout as String).split('\n')) {
@@ -245,11 +246,14 @@ class GoBuilder {
       final value = (watchOnly ? line.substring(ignoredPrefix.length) : line)
           .trim();
       if (value.isEmpty) continue;
-      final filePath = p.normalize(
+      var filePath = p.normalize(
         p.absolute(p.isAbsolute(value) ? value : p.join(_corePath, value)),
       );
-      if (!p.isWithin(corePath, filePath) && !p.equals(corePath, filePath)) {
-        continue;
+      if (!p.isWithin(corePath, filePath)) {
+        // Go may report the physical cwd (/private/var on macOS). Keep the
+        // checkout spelling for the fingerprint and the outer directory watch.
+        if (!p.isWithin(physicalCore, filePath)) continue;
+        filePath = p.join(corePath, p.relative(filePath, from: physicalCore));
       }
       if (!File(filePath).existsSync()) continue;
       if (watchOnly) {

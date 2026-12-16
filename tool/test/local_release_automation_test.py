@@ -1278,8 +1278,10 @@ if '--preflight' not in args:
                        "FAKE_AOT_HEX": installer_aot().hex()}
         if fail_symbols:
             environment["FAKE_FAIL_SYMBOLS"] = "1"
+        # This covers the full coordinator and all its stub interpreter starts,
+        # not a single tool. Keep a bound even on slow hosted macOS runners.
         return subprocess.run([sys.executable, str(Path(android.__file__).resolve()), *self.arguments],
-                              env=environment, capture_output=True, text=True, timeout=20)
+                              env=environment, capture_output=True, text=True, timeout=120)
 
     @unittest.skipIf(os.name == "nt", "Executable POSIX shebang/symlink fixtures require a Unix host; Windows runs mocked coordinator cases")
     def test_real_coordinator_with_stub_processes_completes_verified_release(self):
