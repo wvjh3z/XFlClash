@@ -39,6 +39,7 @@ MODULES = (
     "tool.test.release_dependency_recovery_test",
     "tool.test.release_build_number_test",
     "tool.test.release_draft_retention_test",
+    "tool.test.release_runner_recovery_test",
     "tool.test.sentry_release_workflow_test",
     "tool.test.release_preflight_test",
     "tool.test.release_pipeline_test",

@@ -2,14 +2,29 @@
 import argparse
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime
 import json
 import os
 import re
 import subprocess
+import time
 
 
 TAG = re.compile(r'pkg-(brand_[ab])-b([1-9][0-9]*)-r([1-9][0-9]*)-a([1-9][0-9]*)')
 WORKFLOW = '.github/workflows/release-package.yml'
+MAX_RERUNS = 20
+RECOVERY_WINDOW = 600
+MAX_EVENT_AGE = 900
+
+
+def recoverable_run(run):
+    return (run.get('path') == WORKFLOW and run.get('event') == 'workflow_dispatch'
+            and run.get('status') == 'completed' and run.get('conclusion') in ('failure', 'cancelled')
+            and 1 <= run['run_attempt'] <= MAX_RERUNS)
+
+
+def completion_age(run):
+    return time.time() - datetime.fromisoformat(run['updated_at'].replace('Z', '+00:00')).timestamp()
 
 
 @dataclass(frozen=True)
@@ -55,11 +70,22 @@ def outcome(draft, get):
     # A failed-jobs rerun can finish the original draft. A full rerun creates
     # a new one. Attribute each result to the draft actually used by that run.
     last = run['run_attempt']
+    # Another run's cleanup can race the completion event, including while
+    # the rerun POST is being accepted. Leave five minutes for propagation.
+    if recoverable_run(run) and completion_age(run) < MAX_EVENT_AGE + RECOVERY_WINDOW + 300:
+        return None
     if last > draft.attempt:
-        jobs = get(f'{path}/jobs?filter=all&per_page=100')
-        if jobs['total_count'] != len(jobs['jobs']):
+        query = f'{path}/jobs?filter=all&per_page=100'
+        jobs = get(query)
+        history = list(jobs['jobs'])
+        for page in range(2, (jobs['total_count'] + 99) // 100 + 1):
+            more = get(f'{query}&page={page}')
+            if more['total_count'] != jobs['total_count']:
+                return None
+            history.extend(more['jobs'])
+        if jobs['total_count'] != len(history):
             return None
-        created = {j['run_attempt'] for j in jobs['jobs']
+        created = {j['run_attempt'] for j in history
                    if j['name'] == 'draft' and j['conclusion'] == 'success'}
         if draft.attempt not in created:
             return None

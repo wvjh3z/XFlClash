@@ -1,5 +1,6 @@
 """Offline GitHub draft retention scenarios; no API writes."""
 import copy
+from datetime import datetime, timezone
 import unittest
 
 from tool.release_draft_retention import WORKFLOW, prune
@@ -17,7 +18,8 @@ class DraftRetentionTests(unittest.TestCase):
         path = f'actions/runs/{run}'
         sha = 'a' * 40
         self.api[path] = dict(id=run, path=WORKFLOW, head_sha=sha, event='workflow_dispatch',
-                              status='completed', conclusion=result, run_attempt=attempt)
+                              status='completed', conclusion=result, run_attempt=attempt,
+                              updated_at='2025-01-01T00:00:00Z')
         bot = {'login': 'github-actions[bot]'}
         release = dict(id=rid, draft=True, author=bot, target_commitish=sha,
                        name=f'{brand} (build {number}) · run {run}',
@@ -28,6 +30,16 @@ class DraftRetentionTests(unittest.TestCase):
         endpoint = f'releases/{rid}'
         self.api[endpoint] = release
         return endpoint
+
+    def test_recent_failed_draft_survives_concurrent_prune_then_expires(self):
+        release = self.add(7, run=101, result='cancelled')
+        run = self.api['actions/runs/101']
+        run['updated_at'] = datetime.now(timezone.utc).isoformat()
+        prune(self.api.__getitem__, self.deleted.append)
+        self.assertFalse(self.deleted)
+        run['updated_at'] = '2025-01-01T00:00:00Z'
+        prune(self.api.__getitem__, self.deleted.append)
+        self.assertEqual(self.deleted, [release])
 
     def test_numeric_top_three_per_brand_across_pages_only_counts_nonempty_success(self):
         old = self.add(9)
@@ -71,6 +83,16 @@ class DraftRetentionTests(unittest.TestCase):
         self.api[path + '/jobs?filter=all&per_page=100'] = dict(total_count=2, jobs=jobs)
         prune(self.api.__getitem__, self.deleted.append)
         self.assertEqual(self.deleted, [first])
+
+    def test_long_partial_rerun_history_reuses_original_draft(self):
+        release = self.add(9, run=99, result='failure')
+        self.api['actions/runs/99']['run_attempt'] = 21
+        path = 'actions/runs/99/jobs?filter=all&per_page=100'
+        self.api[path] = dict(total_count=101, jobs=[dict(name='package')] * 100)
+        self.api[path + '&page=2'] = dict(total_count=101, jobs=[
+            dict(name='draft', run_attempt=1, conclusion='success')])
+        prune(self.api.__getitem__, self.deleted.append)
+        self.assertEqual(self.deleted, [release])
 
     def test_preview_is_read_only_and_rerun_during_cleanup_blocks_deletion(self):
         self.add(10, run=77, result='failure')
