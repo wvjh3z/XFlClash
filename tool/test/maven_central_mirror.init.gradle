@@ -9,13 +9,16 @@ def useCentralMirror = { repositories ->
     }
 }
 // Flutter's included build uses the implicit Plugin Portal, which redirects
-// Kotlin dependencies straight back to rate-limited Maven Central.
+// Kotlin and its annotations dependency back to rate-limited Maven Central.
 gradle.settingsEvaluated { settings ->
     def plugins = settings.pluginManagement.repositories
     if (plugins.isEmpty()) {
         plugins.maven {
             url = centralMirror
-            content { includeGroup('org.jetbrains.kotlin') }
+            content {
+                includeGroup('org.jetbrains.kotlin')
+                includeModule('org.jetbrains', 'annotations')
+            }
         }
         plugins.gradlePluginPortal()
     }

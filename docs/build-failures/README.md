@@ -1,5 +1,13 @@
 # XFlclash 构建失败经验（唯一维护入口）
 
+### v0.9.5 · 品牌 B #233：Android 版本夹具的 annotations 依赖限流（2026-12-17）
+
+[运行 #233](https://github.com/wvjh3z/XFlClash/actions/runs/49843217252) 第一次尝试，产品 build 63，客户端 `a8fecf5d`、SDK `ac37daec`，未确认 Docs 引用。整次运行最终取消，六个桌面任务及递增构建号任务取消；[Android 任务](https://github.com/wvjh3z/XFlClash/actions/runs/49843217252/job/153583251042) 在取消前已失败，尚未进入按 ABI 打包。
+
+`Check Android brand identity and task title` 中 `android_version_gradle_test.py:98` 首个正常对照（夹具 build 38，非产品版本）未能配置 Flutter 子构建。日志 2195–2196、2213–2224：429 已触发镜像回退，但 Gradle 插件门户仍将 `org.jetbrains:annotations:13.0` 的 POM HEAD 重定向至 Maven Central，返回 429。未执行版本值断言。前次修复只覆盖 `org.jetbrains.kotlin`，原离线测试只检查仓库顺序，无法查出内容过滤遗漏。
+
+修复：`tool/test/maven_central_mirror.init.gradle` 仅在隐式插件仓库回退时增加 `includeModule('org.jetbrains', 'annotations')`。两品牌 Android 共用；不扩大到整个组，不改变重试次数、超时或桌面流程。`android_brand_identity_gradle_test.py` 用两个离线仓库核对实际 classpath 解析。夹具初版误用 `build.rootDir`，改用 `build.settings.settingsDir`；无效 XML 不能可靠阻止解析，改用缺失的传递依赖作负控。Gradle 9.8.0 下旧规则只查门户而失败，过宽规则误取 `fixture:wrong-repository:1` 而失败，精确规则通过。依赖回退边界 4 项通过，镜像 POM HEAD 返回 200。显式加载修复脚本运行 Flutter 3.50.1 / AGP 9.4.1 版本夹具，8 个正负场景符合预期。未复现托管机实时限流，未重新打包；正式验收须在含修复的新提交上确认 Android 版本检查及产物。
+
 ### v0.9.5 · 品牌订阅 GLOBAL（2026-12-16）
 
 范围收敛：用户确认自有静态订阅不使用覆写脚本、动态代理提供者及重复节点名，不要求升级后第一次打开前的快捷启动保护。早期实验曾复现跨来源同名导致测速与选择对象不同、实验别名被新增节点占用、共享 YAML 列表串改、超大脚本超过 IPC 上限，以及旧配置快启问题。原实验的查询索引、临时文件与版本标记已撤回，不能用早期验证结果承诺这些场景。若业务范围扩大，先重做反例。

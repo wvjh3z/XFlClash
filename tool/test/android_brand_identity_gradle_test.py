@@ -88,12 +88,48 @@ rootProject.name = 'probe'
 }
 rootProject.name = 'flutter-gradle'
 ''', encoding='utf-8')
+            # Serve each coordinate from only its intended repository. Checking
+            # URL order alone misses content filters that send it to the portal.
+            for repo, group, artifact, version in (
+                ('mirror', 'org.jetbrains', 'annotations', '13.0'),
+                ('mirror', 'org.jetbrains.kotlin', 'kotlin-bom', '2.2.20'),
+                ('portal', 'org.jetbrains', 'portal-only', '1'),
+            ):
+                folder = root / repo / group.replace('.', '/') / artifact / version
+                folder.mkdir(parents=True)
+                (folder / f'{artifact}-{version}.pom').write_text(
+                    f'<project><modelVersion>4.0.0</modelVersion><groupId>{group}</groupId>'
+                    f'<artifactId>{artifact}</artifactId><version>{version}</version>'
+                    '<packaging>pom</packaging></project>', encoding='utf-8')
+            # A broad org.jetbrains rule would resolve an unavailable dependency.
+            trap = root / 'mirror/org/jetbrains/portal-only/1/portal-only-1.pom'
+            trap.parent.mkdir(parents=True)
+            portal = root / 'portal/org/jetbrains/portal-only/1/portal-only-1.pom'
+            trap.write_text(portal.read_text(encoding='utf-8').replace(
+                '</project>', '<dependencies><dependency><groupId>fixture</groupId>'
+                '<artifactId>wrong-repository</artifactId><version>1</version>'
+                '</dependency></dependencies></project>'), encoding='utf-8')
+            (included / 'build.gradle').write_text('''buildscript {
+    dependencies {
+        classpath 'org.jetbrains:annotations:13.0'
+        classpath 'org.jetbrains.kotlin:kotlin-bom:2.2.20'
+        classpath 'org.jetbrains:portal-only:1'
+    }
+}
+plugins { id 'base' }
+''', encoding='utf-8')
             observer = root / 'observe.gradle'
             observer.write_text('''gradle.projectsLoaded { build ->
     def urls = build.settings.pluginManagement.repositories.collect { it.url.toString().replaceAll('/+$', '') }
     def expected = ['https://maven-central.storage-download.googleapis.com/maven2', 'https://plugins.gradle.org/m2']
     if (build.rootProject.name == 'probe') expected.add(0, 'https://dl.google.com/dl/android/maven2')
     assert urls == expected
+    if (build.rootProject.name == 'flutter-gradle') {
+        def repos = build.settings.pluginManagement.repositories
+        def root = build.settings.settingsDir.parentFile
+        repos[0].url = new File(root, 'mirror').toURI()
+        repos[1].url = new File(root, 'portal').toURI()
+    }
     println("CHECKED_PORTAL: ${build.rootProject.name}")
 }
 ''', encoding='utf-8')
