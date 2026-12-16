@@ -1,0 +1,37 @@
+name: Retain successful package drafts
+
+on:
+  workflow_run:
+    workflows: ["Release Package (multi-platform, flutter_distributor)"]
+    types: [completed]
+  workflow_dispatch:
+
+concurrency:
+  group: release-draft-retention
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  retain:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check retention policy
+        run: python3 -m unittest tool.test.release_draft_retention_test
+      - name: Prune completed package drafts (manual runs preview only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            args+=(--apply)
+          fi
+          python3 tool/release_draft_retention.py "${args[@]}"
