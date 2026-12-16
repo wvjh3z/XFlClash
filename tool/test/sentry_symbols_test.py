@@ -417,14 +417,26 @@ class CliMetadataTest(unittest.TestCase):
         responses = [subprocess.CompletedProcess([], 1, '', 'connection reset secret'),
                      subprocess.CompletedProcess([], 1, '', 'HTTP status: 503'),
                      subprocess.CompletedProcess([], 0, '> File processing complete:', '')]
-        with mock.patch.object(symbols.subprocess, 'run', side_effect=responses) as run, \
-             mock.patch.object(symbols.time, 'sleep') as sleep:
+        # At this clock reading (t + 900) - t rounds above 900 (#227).
+        clock = [400.0000027]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        def invoke(*args, **kwargs):
+            advance(10)
+            return responses.pop(0)
+
+        with mock.patch.object(symbols.subprocess, 'run', side_effect=invoke) as run, \
+             mock.patch.object(symbols.time, 'monotonic', side_effect=lambda: clock[0]), \
+             mock.patch.object(symbols.time, 'sleep', side_effect=advance) as sleep:
             out = symbols.run_cli('cli', ['debug-files', 'upload', '--id', DEBUG_ID, '/stage'])
         self.assertIn('File processing complete', out)
         self.assertEqual(run.call_count, 3)
         self.assertEqual(sleep.call_args_list, [mock.call(2), mock.call(5)])
         self.assertTrue(all(c.args == run.call_args.args for c in run.call_args_list))
         self.assertTrue(all(0 < c.kwargs['timeout'] <= 900 for c in run.call_args_list))
+        self.assertEqual([c.kwargs['timeout'] for c in run.call_args_list], [900, 888, 873])
 
     def test_linux_long_processing_failure_requires_a_new_cli_receipt(self):
         failed = subprocess.CompletedProcess([], 1, '', 'some symbols did not process correctly')

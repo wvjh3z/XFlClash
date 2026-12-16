@@ -1,5 +1,11 @@
 # XFlclash 构建失败经验（唯一维护入口）
 
+### v0.9.5 · 发布 #227：Windows AMD64 上传重试自检（2026-12-16）
+
+`70cabf93` 的 [A build 61](https://github.com/wvjh3z/XFlClash/actions/runs/49779176935/job/153358417055) 在 `sentry_symbols_test.py:427` 的 `test_upload_transient_failure_retries_same_command` 失败，73 项中失败 1 项、跳过 35 项。该测试模拟 CLI 与等待，不访问 Sentry。`run_cli` 已在调用前拒绝非正剩余时间，测试要求每次 `timeout <= 900`。把 `time.monotonic()` 固定为 `400.0000027`，原计算 `(t + 900) - t` 得 `900.0000000000001`，原测试同一断言失败；固定 `400.0` 则通过。日志没有记录现场具体读数。
+
+`tool/upload_sentry_symbols.py` 先求单调时钟的已用时间，再从 900 秒中扣除，上传和重试前检查共享预算。固定上述边界起点，每次模拟调用耗时 10 秒，重试等待 2、5 秒；旧实现违反严格上限，修正后三次超时值分别为 900、888、873 秒。Linux 符号测试 72 项通过、1 项 Windows MSVC/PDB 专属测试跳过；共享发布预检 290 项通过。Windows AMD64 正式入口待新运行验证。
+
 ### v0.9.5 · 发布 #221 / #222：依赖下载与托管机分配（2026-12-16）
 
 `a9907df3` 的 [A Intel](https://github.com/wvjh3z/XFlClash/actions/runs/49755822102/job/153279131685) 在 SwiftPM 解析时首次无法解析 `github.com`，自动重试一次后检出 `sentry-cocoa` 8.58.4，但 4 个 Sentry 二进制目标下载超时。`sentry-package-resolution.json` 记录两次分别用时 146.28 秒、187.49 秒，`build_performed=false`，不是 600 秒阶段超时。A ARM64 已上传 DMG。

@@ -43,21 +43,27 @@ class SymbolError(RuntimeError):
 
 
 CLI_PROCESSING_WAIT_SECONDS = 300
+CLI_TIMEOUT_SECONDS = 900
 
 
 def run_cli(cli: str, arguments: list[str], *, retry_late_processing: bool = False) -> str:
     # No token on the command line; never relay verbose diagnostics, response
     # bodies, configuration, or absolute paths into public CI output.
     upload = arguments[:2] == ["debug-files", "upload"]
-    deadline = time.monotonic() + 900
+    budget_start = time.monotonic()
+
+    def remaining_at(now: float) -> float:
+        # Subtract elapsed time first: (start + budget) - start can round up.
+        return CLI_TIMEOUT_SECONDS - (now - budget_start)
+
     for attempt in range(3 if upload else 1):
         started = time.monotonic()
-        remaining = deadline - started
+        remaining = remaining_at(started)
         if remaining <= 0:
             raise UploadError("cli_timeout", phase="upload")
         result = subprocess.run(
             [cli, *arguments], capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=remaining if upload else 900,
+            errors="replace", timeout=remaining if upload else CLI_TIMEOUT_SECONDS,
             env={**os.environ, "SENTRY_LOG_LEVEL": "warn", "SENTRY_URL": "https://us.sentry.io/"},
         )
         if not upload or not result.returncode:
@@ -76,7 +82,7 @@ def run_cli(cli: str, arguments: list[str], *, retry_late_processing: bool = Fal
             failure.diagnostic["attempts"] = attempt + 1
             raise failure
         delay = (2, 5)[attempt]
-        if deadline - time.monotonic() <= delay:
+        if remaining_at(time.monotonic()) <= delay:
             failure.diagnostic["attempts"] = attempt + 1
             raise failure
         print(f"Sentry upload retry {attempt + 1}/2: {failure.category}")
