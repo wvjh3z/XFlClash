@@ -319,10 +319,10 @@ void main() {
       expect(names, isNot(contains('GLOBAL')));
     });
 
-    testWidgets('global → 保留全部组，包括隐藏的内建 GLOBAL', (t) async {
+    testWidgets('global → 保留全部组，将隐藏的内建 GLOBAL 置顶', (t) async {
       final names = await visibleGroups(t,
           mode: Mode.global, groups: _groups(globalNow: 'DIRECT'));
-      expect(names, ['omofly 手动选择', '自动选择', 'GLOBAL']);
+      expect(names, ['GLOBAL', 'omofly 手动选择', '自动选择']);
     });
   });
 

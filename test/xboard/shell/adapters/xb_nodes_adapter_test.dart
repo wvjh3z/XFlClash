@@ -81,13 +81,13 @@ void main() {
     expect(view.groups.first.name, '可见');
   });
 
-  testWidgets('global retains hidden GLOBAL and business groups', (tester) async {
+  testWidgets('全局模式将末尾的 GLOBAL 置顶，保留其余分组顺序', (tester) async {
     final view = await pumpView(tester, [
       _group('业务', GroupType.Selector, proxies: ['a']),
-      _group('GLOBAL', GroupType.Selector, hidden: true, proxies: ['b']),
       _group('隐藏', GroupType.Selector, hidden: true),
+      _group('GLOBAL', GroupType.Selector, hidden: true, proxies: ['b']),
     ], mode: Mode.global);
-    expect(view.groups.map((g) => g.name), ['业务', 'GLOBAL', '隐藏']);
+    expect(view.groups.map((g) => g.name), ['GLOBAL', '业务', '隐藏']);
     expect(view.isGlobal, isTrue);
     expect(view.preferredGroupName, 'GLOBAL');
   });

@@ -230,12 +230,15 @@ void main() {
           }
           String active() =>
               tester.widget<XbNodeGroup>(find.byType(XbNodeGroup)).group.name;
+          Iterable<String> tabNames() =>
+              tester.widget<XbGroupTabs>(find.byType(XbGroupTabs)).groups.map((g) => g.name);
           Iterable<String> members() => tester.widget<XbNodeGroup>(find.byType(XbNodeGroup))
               .group.nodes.map((node) => node.name);
           expect(
             active(),
             'GLOBAL',
           ); // Initial entry, even though business is first.
+          expect(tabNames(), ['GLOBAL', business, 'Hidden']);
           expect(members(), ['node-b', 'node-d']);
           expect(groups[1].all.first.name, 'node-b');
           expect(find.text('当前线路'), findsOneWidget);
@@ -243,6 +246,7 @@ void main() {
           container.read(mode.notifier).state = Mode.rule;
           await tester.pumpAndSettle();
           expect(active(), business);
+          expect(tabNames(), [business]);
           expect(members(), ['DIRECT', 'node-a', 'REJECT']);
           expect(find.text('当前线路'), findsOneWidget);
           expect(find.text('node-a', findRichText: true), findsOneWidget);
@@ -252,6 +256,7 @@ void main() {
           container.read(mode.notifier).state = Mode.global;
           await tester.pumpAndSettle();
           expect(active(), 'GLOBAL');
+          expect(tabNames(), ['GLOBAL', business, 'Hidden']);
           expect(members(), ['node-b', 'node-d']);
           expect(find.text('当前线路'), findsOneWidget);
           expect(find.text('node-b', findRichText: true), findsOneWidget);
@@ -293,6 +298,7 @@ void main() {
             active(),
             'GLOBAL',
           ); // Refresh removed the browsed group; prefer GLOBAL.
+          expect(tabNames(), ['GLOBAL', 'Hidden']);
           container.read(sourceGroups.notifier).state = [
             groups[1].copyWith(hidden: false),
             groups[0],

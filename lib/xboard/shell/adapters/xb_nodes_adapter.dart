@@ -500,6 +500,11 @@ class XbNodesAdapter {
     // Upstream currentGroupsState/filterGroupsState already applies mode,
     // hidden flags and user filters. Do not filter hidden GLOBAL a second time.
     final groups = [for (final group in tabState.groups) _toSummary(group, mode)];
+    // The generated selector is appended by Core. Pin it only in the UI.
+    if (mode == Mode.global) {
+      final index = groups.indexWhere((group) => group.name == GroupName.GLOBAL.name);
+      if (index > 0) groups.insert(0, groups.removeAt(index));
+    }
     return XbNodesView(
       groups: groups,
       isGlobal: mode == Mode.global,
