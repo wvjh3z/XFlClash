@@ -14,6 +14,7 @@
 /// 节流避免频繁拉订阅打爆后端；登录/购买/手动是「数据已变」语义，不节流。
 library;
 
+import 'package:fl_clash/common/boot_guard.dart' show bootGuard;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
@@ -28,6 +29,11 @@ import '../providers/xboard_providers.dart';
 
 /// onResume 订阅刷新节流窗口（24h，用户 2026-06-02 决策）。
 const Duration kSubscriptionResumeThrottle = Duration(hours: 24);
+
+// BootGuard evaluates once before the root container is created.
+final subscriptionBootDegradedProvider = Provider<bool>(
+  (_) => bootGuard.decision.isDegraded,
+);
 
 class SubscriptionTriggers {
   SubscriptionTriggers._();
@@ -110,6 +116,13 @@ class SubscriptionTriggers {
       c.read(authStateProvider) == AuthState.authenticated;
 
   static void _fireSyncContainer(ProviderContainer c, {required bool force}) {
+    // Cold restore must not reselect a cleared profile or apply one after
+    // BootGuard deliberately skipped automatic setup.
+    final auth = c.read(authStateProvider.notifier);
+    if (c.read(subscriptionBootDegradedProvider) &&
+        auth.interactiveSessionRevision != auth.sessionRevision) {
+      return;
+    }
     try {
       final sync = c.read(subscriptionServiceProvider).sync(force: force);
       // Only T1/T2 force this container entry. Sync first checks ownership

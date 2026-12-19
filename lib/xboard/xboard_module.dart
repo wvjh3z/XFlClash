@@ -23,10 +23,8 @@ import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart'
     show SdkLogger, TokenStorage, XBoardSDK;
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../providers/config.dart'
-    show patchClashConfigProvider, appSettingProvider;
+import '../providers/config.dart' show appSettingProvider;
 import '../providers/app.dart' show initProvider;
-import '../enum/enum.dart' show GeneralOverrideKey;
 import 'config/xboard_config.dart';
 import 'l10n/content_language.dart';
 import 'models/bootstrap_payload.dart';
@@ -44,7 +42,6 @@ import 'services/sentry_bootstrap.dart';
 import 'services/sentry_reporting_preference.dart';
 import 'services/crisp_support_service.dart';
 import 'services/subscription_triggers.dart';
-import 'services/xb_geo_update_service.dart';
 import 'services/xb_update_service.dart';
 import 'services/xboard_lifecycle_observer.dart';
 import 'services/xboard_network_observer.dart';
@@ -52,8 +49,7 @@ import 'shell/adapters/xb_confirmed_route.dart';
 import 'services/xboard_release_dio.dart' show XboardReleaseHttp;
 import 'widgets/xboard_consent_dialog.dart' show kXbConsentKey;
 
-/// 「首次安装默认开 IPv6」已应用标记（seam #7）。存在 = 已应用过默认，之后尊重用户开关。
-const String kXbIpv6DefaultAppliedKey = 'xb_ipv6_default_applied_v1';
+export 'config/xb_tls_defaults.dart' show kXbIpv6DefaultAppliedKey;
 
 class XboardModule {
   XboardModule._();
@@ -116,9 +112,6 @@ class XboardModule {
 
   /// 自起 endpoint 竞速控制器（DD-19）。
   static EndpointRaceController? _raceController;
-
-  /// seam #7 「首次默认开 IPv6」的 initProvider 监听句柄（dispose 时关）。
-  static ProviderSubscription<bool>? _initListener;
 
   /// Brand network/routing observer; closed before the race controller.
   static XboardNetworkObserver? _networkObserver;
@@ -521,7 +514,7 @@ class XboardModule {
     }
 
     // step 7：XboardLifecycleObserver（W5.3）—— 自挂 observer + endpoint 竞速控制器。
-    // 各子步骤独立 try/catch：一个失败（如 test 无 WidgetsBinding）不阻断其余（含 seam #7）。
+    // 各子步骤独立 try/catch：一个失败（如 test 无 WidgetsBinding）不阻断其余。
     try {
       var verifiedRoute = 0;
       _raceController = EndpointRaceController(
@@ -646,14 +639,6 @@ class XboardModule {
             if (prev != true && next) {
               // ignore: discarded_futures
               XbUpdateService.autoCheckThrottled(container);
-              // 连上 VPN：延迟一会儿（待网络稳定）再查 geo 库是否需更新（≥7 天才更）；
-              // 到点复核仍连着才拉。
-              XbGeoUpdateService.onConnected(
-                () => _raceController?.vpnActive == true,
-              );
-            } else if (prev == true && !next) {
-              // 断开 VPN：取消尚未到点的 geo 延迟检查。
-              XbGeoUpdateService.onDisconnected();
             }
           },
         );
@@ -670,13 +655,6 @@ class XboardModule {
       _reportSwallowed('lifecycle observer wire failed', e, s);
     }
 
-    // 初始配置就绪后再应用首次安装的 IPv6 默认值。
-    try {
-      _wireDefaultIpv6(container);
-    } catch (e, s) {
-      _reportSwallowed('default-ipv6 wire failed', e, s);
-    }
-
     // bootstrap.attach 不再覆盖 FlutterError.onError；这里只注册一次兜底检查。
     try {
       _wireSentryRechain(container);
@@ -684,7 +662,7 @@ class XboardModule {
       _reportSwallowed('sentry-rechain wire failed', e, s);
     }
 
-    // formA 强制界面语言为简体中文（用户 2026-06-20）。与 seam #7 同类——经现有 provider 运行时
+    // formA 强制界面语言为简体中文（用户 2026-06-20）。经现有 provider 运行时
     // 写入，无上游代码文件改动、非接缝点。语言入口已在设置页隐藏，故每次启动强制统一 zh_CN。
     try {
       _applyForcedLocale(container);
@@ -700,7 +678,7 @@ class XboardModule {
 
   /// formA 强制界面语言为简体中文（用户 2026-06-20 决策：默认简中 + 隐藏语言设置）。
   ///
-  /// 与 seam #7 同类——经现有 [appSettingProvider] 运行时写入，**无上游代码文件改动、非接缝点**。
+  /// 经现有 [appSettingProvider] 运行时写入，**无上游代码文件改动、非接缝点**。
   /// **强制**（每次启动覆盖，区别于 ipv6 的「首次一次性」）：语言入口已在设置页隐藏、用户无法更改，
   /// 故每次拉起统一为 `zh_CN`（[AppLocalizations] supportedLocales 含 `Locale('zh','CN')`，
   /// `getLocaleForString('zh_CN')` 精确命中，不会 fallback 到系统语言/英文）。
@@ -711,53 +689,6 @@ class XboardModule {
     container
         .read(appSettingProvider.notifier)
         .update((s) => s.copyWith(locale: 'zh_CN'));
-  }
-
-  /// seam #7 「首次安装默认开 IPv6」（用户 2026-06-09 决策：全新安装默认开 + 尊重用户后续修改）。
-  ///
-  /// FlClash `PatchClashConfig.ipv6` 默认 false（上游，不可改）。本逻辑在**首次启动**（无
-  /// [kXbIpv6DefaultAppliedKey] 标记）时把 ipv6 设为 true 并落标记；之后**永不再覆盖**——用户
-  /// 在设置里关掉/开启都被尊重（标记已在，跳过）。
-  ///
-  /// `initProvider` 在 Bootstrap.attach 返回前就会置为 true，此时配置已就绪。
-  static void _wireDefaultIpv6(ProviderContainer container) {
-    Future<void> applyOnce() async {
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        if (prefs.getBool(kXbIpv6DefaultAppliedKey) == true) {
-          return; // 已应用过 → 尊重用户。
-        }
-        container
-            .read(patchClashConfigProvider.notifier)
-            .update(
-              (s) => s.copyWith(
-                ipv6: true,
-                generalOverrideKeys: {
-                  ...s.generalOverrideKeys,
-                  GeneralOverrideKey.ipv6,
-                },
-              ),
-            );
-        await prefs.setBool(kXbIpv6DefaultAppliedKey, true);
-      } catch (e, s) {
-        _reportSwallowed('default-ipv6 apply failed', e, s);
-      }
-    }
-
-    // 已就绪则立即应用；否则监听首次 true。
-    if (container.read(initProvider)) {
-      // ignore: discarded_futures
-      applyOnce();
-    } else {
-      _initListener = container.listen<bool>(initProvider, (prev, next) {
-        if (next) {
-          // ignore: discarded_futures
-          applyOnce();
-          _initListener?.close();
-          _initListener = null;
-        }
-      });
-    }
   }
 
   /// #1（监测）：initProvider==true 时幂等兜底检查 `FlutterError.onError` 链。
@@ -787,9 +718,7 @@ class XboardModule {
     // 1. 先摘 observer（停止接收 lifecycle 事件，避免 race 已 dispose 后还触发竞速）。
     _lifecycleObserver?.dispose();
     _lifecycleObserver = null;
-    // 2. 关 seam #7 initProvider 监听 + R4.9 VPN 状态监听 + R4.6 authState 监听。
-    _initListener?.close();
-    _initListener = null;
+    // 2. 关闭选路、网络和认证监听。
     _nodeRoute?.close();
     _nodeRoute = null;
     _networkObserver?.dispose();

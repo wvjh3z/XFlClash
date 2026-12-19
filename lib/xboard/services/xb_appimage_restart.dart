@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 /// Wait for this exact process instance, never kill by executable name.
@@ -11,6 +12,14 @@ started=$2
 target=$3
 ready=$4
 backup=${5-}
+replacement=${6-}
+if [ -n "$replacement" ]; then
+  exec 9< "$replacement"
+fi
+still_installed() {
+  [ -z "$replacement" ] ||
+    { [ ! -L "$target" ] && [ "$target" -ef "/proc/$$/fd/9" ]; }
+}
 control=${ready%/*}
 sleep_command=$(command -v sleep)
 remove_command=$(command -v rm)
@@ -27,6 +36,7 @@ while [ ! -f "$control/commit" ]; do
   "$sleep_command" 1
 done
 [ -d "$control" ] && [ ! -f "$control/cancel" ] || exit 125
+still_installed || exit 125
 printf 'accepted\n' > "$control/accepted"
 remaining=60
 while [ -r "/proc/$parent/stat" ]; do
@@ -44,16 +54,19 @@ while [ -r "/proc/$parent/stat" ]; do
 done
 [ -d "$control" ] && [ ! -f "$control/cancel" ] || exit 125
 "$remove_command" -rf -- "$control"
-# EXIT traps survive a failed exec, but are discarded after a successful exec.
-# Do not interpret an application's eventual exit status as a launch failure.
+still_installed || exit 125
+# A successful exec replaces the shell and discards its EXIT trap. Even an
+# application that subsequently exits 126 or 127 must not trigger recovery.
 recover_launch() {
   failure=$?
   trap - 0
+  set -e
   [ -n "$backup" ] && [ -f "$backup" ] || exit "$failure"
   log="$backup.restart.log"
   printf 'replacement_exec_failed=%s\n' "$failure" >> "$log" || :
   # Keep the original backup even if replacement or the old launch fails.
   if "$copy_command" -p -- "$backup" "$backup.restore" &&
+      still_installed &&
       "$move_command" -fT -- "$backup.restore" "$target"; then
     printf 'previous_image_restored\n' >> "$log" || :
     exec "$target" </dev/null >> "$log" 2>&1
@@ -61,8 +74,15 @@ recover_launch() {
   printf 'restore_failed; backup retained\n' >> "$log" || :
   exit "$failure"
 }
+# Bash (also when invoked as sh) can exit without running EXIT on exec
+# failure. Let exec return, then exit normally with its status. Keep errexit
+# for the handoff above and for shells such as dash that trap failed exec.
+if [ -n "${BASH_VERSION-}" ] && shopt -s execfail 2>/dev/null; then
+  set +e
+fi
 trap recover_launch 0
 exec "$target" </dev/null >/dev/null 2>&1
+exit "$?"
 ''';
 
 class XbAppImageRestartTicket {
@@ -180,7 +200,13 @@ class XbAppImageRestartTicket {
 }
 
 Future<({String state, String started})> _processInfo(int processId) async {
-  final stat = await File('/proc/$processId/stat').readAsString();
+  final stat = await File('/proc/$processId/stat').readAsString(encoding: latin1);
+  return xbParseAppImageProcess(stat);
+}
+
+// Linux may truncate a UTF-8 executable name mid-character in /proc/*/stat.
+// Read byte-for-byte; only the ASCII fields after the final ')' matter.
+({String state, String started}) xbParseAppImageProcess(String stat) {
   final closing = stat.lastIndexOf(')');
   if (closing < 0) throw StateError('Invalid process identity');
   final fields = stat.substring(closing + 2).trim().split(RegExp(r'\s+'));
@@ -199,6 +225,7 @@ typedef XbRestartStarter =
 Future<XbAppImageRestartTicket> xbPrepareAppImageRestart(
   String target, {
   String? backupPath,
+  String? replacementPath,
   XbRestartStarter? startProcess,
   Duration readinessTimeout = const Duration(seconds: 5),
 }) async {
@@ -231,6 +258,7 @@ Future<XbAppImageRestartTicket> xbPrepareAppImageRestart(
       target,
       ready.path,
       backupPath ?? '',
+      replacementPath ?? '',
     ];
     final process =
         await (startProcess ??

@@ -59,22 +59,22 @@ final class XboardConnectivityProvider
 }
 
 String _$xboardConnectivityHash() =>
-    r'fd93676c3bb494c9e7756a6cde966c28a2375088';
+    r'b38d688831c413b9be6ccdbeed97bffd84165740';
 
-/// 是否离线（派生）—— `none` 在结果集中即视为离线（ζ9 跨平台一致）。
+/// 仅明确的单项 `none` 视为离线。
 ///
 /// 未就绪 / 错误时**不**判离线（保守：避免误弹离线页），返 false。
 
 @ProviderFor(isOffline)
 final isOfflineProvider = IsOfflineProvider._();
 
-/// 是否离线（派生）—— `none` 在结果集中即视为离线（ζ9 跨平台一致）。
+/// 仅明确的单项 `none` 视为离线。
 ///
 /// 未就绪 / 错误时**不**判离线（保守：避免误弹离线页），返 false。
 
 final class IsOfflineProvider extends $FunctionalProvider<bool, bool, bool>
     with $Provider<bool> {
-  /// 是否离线（派生）—— `none` 在结果集中即视为离线（ζ9 跨平台一致）。
+  /// 仅明确的单项 `none` 视为离线。
   ///
   /// 未就绪 / 错误时**不**判离线（保守：避免误弹离线页），返 false。
   IsOfflineProvider._()

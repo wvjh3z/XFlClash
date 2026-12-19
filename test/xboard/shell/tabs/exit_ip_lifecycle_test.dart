@@ -260,7 +260,6 @@ void main() {
             () => container.read(connected.notifier).state = true,
             () => container.read(suspended.notifier).state = true,
             () => container.read(suspended.notifier).state = false,
-            () => container.read(mode.notifier).state = Mode.global,
           ]) {
             action();
             await tester.pump();
@@ -272,6 +271,19 @@ void main() {
             );
             await flushProbe(tester);
           }
+          final beforeMode = probes.length;
+          container.read(mode.notifier).state = Mode.global;
+          await tester.pump();
+          expect(find.text('正在检测新出口'), findsOneWidget);
+          await tester.pump(const Duration(milliseconds: 600));
+          route.advanceRoute();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 399));
+          expect(probes.length, beforeMode);
+          await tester.pump(const Duration(milliseconds: 1));
+          expect(probes.length, beforeMode + 1);
+          probes.last.answer.complete(const XbExitIpResult('203.0.113.3', 'HK'));
+          await flushProbe(tester);
           // Background/resume cancels a revalidation and isolates its answer.
           route.advanceRoute();
           await tester.pump();
@@ -365,8 +377,19 @@ void main() {
           );
           await flushProbe(tester);
           expect(find.text('203.0.113.2'), findsOneWidget);
+          final beforeSwitch = probes.length;
+          container.read(mode.notifier).state = Mode.global;
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          container.read(mode.notifier).state = Mode.rule;
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 999));
+          expect(probes.length, beforeSwitch);
+          await tester.pump(const Duration(milliseconds: 1));
+          expect(probes.length, beforeSwitch + 1);
+          probes.last.answer.complete(null);
+          await flushProbe(tester);
           for (final action in [
-            () => container.read(mode.notifier).state = Mode.global,
             () => container.read(picks.notifier).state = {'GLOBAL': 'new-node'},
             () => container.read(connected.notifier).state = false,
           ]) {

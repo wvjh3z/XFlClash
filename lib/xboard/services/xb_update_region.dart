@@ -17,7 +17,7 @@ class XbUpdateRegionLookup {
           XbExitIpProbe(
             sources: xbLegacyExitIpSources,
             timeout: const Duration(seconds: 3),
-            validateIp: true,
+            preferIpv4: false,
           );
 
   final XbExitIpProbe _probe;

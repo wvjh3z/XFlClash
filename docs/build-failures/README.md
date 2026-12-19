@@ -1,12 +1,90 @@
 # XFlclash 构建失败经验（唯一维护入口）
 
+## 构建与验收事件复盘
+
+### v0.9.5 · 路径齐全但遗漏品牌消费者（2026-12-19）
+
+第四批升级参考复验时，904 条变化均有归组，但按 78 项索引的生产列回查，42 个交集文件中有 33 个缺少部分候选编号，共 51 对。例如 `lib/state.dart` 已列入启动组，仍漏查 F28 的 UA。原检查只判文件有主、编号合法，不能判断两者配对。补齐 14 组的候选范围并加入[生产入口交叉检查](../maintainers/WORKFLOWS.md#从变化路径反查行为)。逐组回退时普通覆盖检查仍通过，交叉检查各自拒绝；修正后 42 个文件、77 对关联齐全。只查明列路径，真实调用、间接依赖和执行结果另验；未触发构建。
+
+### v0.9.5 · 第三批文档复验的加载停滞与路径漏项（2026-12-19）
+
+**测试加载**：Linux x64 隔离副本一次运行 30 个 Flutter 文件时，机器报告在第 34.702 秒后不再新增事件。已有 561 项成功，22 个文件注册，其中 10 个仍停在加载入口。超过 180 秒后检查本次进程树，仅余包装器、Flutter 调度与编译服务，无活跃测试工作进程。限定本次命令和日志归属后只终止 Flutter 调度进程，包装器恢复两处临时关闭的原生钩子，逐字节比对 `pubspec.yaml`。原因未定位，既不判定产品失败，也不把部分结果算通过。
+
+**复验**：按原 30 个文件、每 6 个一批串行调用 `tool/flutter_check.py --no-pub --machine --timeout 60s --concurrency=2`，逐批核对 `done.success`、非隐藏任务、文件归属及钩子恢复。五批 415、146、118、180、254 项通过，合计 1113，零跳过；这是绕开加载停滞，不证明原并发问题已修复。另有发布技能格式工具缺 PyYAML，改用已装依赖环境复验通过，不改系统 Python。完整范围见[第三批复核](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.5/README.md#升级参考第三批十轮复核)。
+
+**路径漏项**：按目录复核时，`plugins/rust_api/rust/src/` 不含上一级 Cargo 清单和锁文件。首次路径表实报两条漏项，补列后主仓 904 项有归属。逐组删行与篡改改名前路径均应失败。此检查不验证业务正确性，候选与已审结论须分开。
+
+### v0.9.5 · 升级清单误读导航和占位内容（2026-12-19）
+
+在功能目录之外新增首列为功能编号链接的对照表后，原检查把普通链接也计入目录，拒绝生成清单。另一方面，记录中仅有 HTML 注释或省略号的格子能通过非空判断。[登记命令](../maintainers/UPGRADING.md#逐项登记与漏项检查)已限制目录提取范围、拒绝隐藏和常见占位值，双边复验时核对两份基线并集。复现时以旧版和新增一个编号的候选为输入：候选独有编号必须保留，两边均不存在的错号必须报错；拆成多条平台记录仍应通过。结果见[接手演练](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.5/README.md#发布后修订的接手演练2026-12-19)。格式通过不能证明内容真实。
+
+**同日十轮复核补充**：P/S/U/UB-GAP 曾跨章节扫描，历史行可顶替正式表，单独 S 补充行也能让已删除的主行继续计数。另有 Markdown 包裹占位、零宽字符及整行重复被接受。现限定责任章节和列数，S 补充行须有主行；双边校验须覆盖两侧并集。复验不要只看退出码，还要核对缺项和具体报错。另修复[差异采集](../maintainers/WORKFLOWS.md#升级差异采集)中“加 `--check` 却先拒绝已存在文件”的冲突：先区分 create/check，再核报告提交。发布后增量先核祖先关系；错用上一次冻结点会把整个升级混入。正反控见[本批十轮复核](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.5/README.md#升级参考十轮复核)。
+
+**第二批十轮复核**：从实际差异采集结果复制临时样本，单独清空改名、重叠、导入预览或两份 `name-status` 时，原有报告复验只核对上游路径，对十种破坏仅拒绝一种。现由 [upgrade_inputs.py](https://github.com/wvjh3z/proxy-suite-docs/blob/main/tools/upgrade_inputs.py) 共用采集和复算逻辑，逐字节复算四份输入，逐一改坏十种内容均被拒绝。模板另验新增及退役、空正文、锚点错位和重复定位；`S03 / F12` 两行对应不同定位，不能只按首列去重。详见[第二批结果](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.5/README.md#升级参考第二批十轮复核)。
+
+### v0.9.5 · 网络监听恢复后分组测速用例无法结束（2026-12-19）
+
+客户端 `29ac7572` 工作区、SDK `ac37daec`。修复流错误时，中间实现用 `async*` / `yield*` 转发平台事件。最后一个消费者离开时，暂停向下传递，模拟平台流的关闭事件无法送达。组合回归在 610 项后超过 300 秒。单独对 Android、Windows、macOS、Linux 四个模拟变体给 `hardware.close()` 加两秒期限，均在测速与界面断言完成后超时。不要只加长超时或交换销毁顺序。
+
+[网络 Provider](../../lib/xboard/providers/xboard_connectivity_provider.dart) 独立持有平台订阅，释放时取消订阅及重连计时器。[观察器回归](../../test/xboard/services/xboard_network_observer_test.dart)覆盖读者先离开、流错误后恢复、重复关闭退避和销毁；[分组测速原用例](../../test/xboard/shell/adapters/group_delay_retry_test.dart)原顺序通过。重新生成后，在隔离副本用 `tool/flutter_check.py --no-pub` 运行 32 个专项文件，628 项通过。未验证设备原生事件。
+
+主检出直接分析时包图缺 `xboard_desktop`，SDK 未生成 Freezed 文件。按维护环境准备同级 SDK 和客户端后，隔离副本的 `lib` 与本轮 8 个测试及夹具文件分析通过；客户端及 SDK 跟踪的 `lib`、清单和锁文件逐字节一致。不要据缺生成文件的报错误改订单模型。
+
+<a id="appimage-exec-recovery"></a>
+<a id="v095--appimage-启动失败回退依赖宿主-shell2026-12-19未修复"></a>
+
+### v0.9.5 · AppImage 启动失败回退依赖宿主 shell（2026-12-19，源码已修，成品待验）
+
+本地复核 `29ac7572`，SDK `ac37daec`，Linux x64；两品牌共用的 [重启脚本](../../lib/xboard/services/xb_appimage_restart.dart) 与 [交接夹具](../../tool/test/update_handoff_test.dart) 在 A62/B63 与本次源码之间未变。未触发打包或运行真实用户镜像。本次用客户端已有包图单独跑纯 Dart 夹具，未使用发行预检的 distributor 包图。
+
+```bash
+readlink -f /bin/sh
+dart --packages=.dart_tool/package_config.json tool/test/update_handoff_test.dart
+```
+
+`/bin/sh` 指向 Bash 5.2.37，退出码 1，22 项通过、6 项失败。每品牌各三项：父进程实际退出后旧镜像未启动；`recover` 预期 0、实际 1；`restore-fails` 未生成 `previous.AppImage.restart.log`。保留了原测试断言。Python 等待器测试不传备份路径，不能以其通过关闭本项。
+
+**定位与对照**：生产代码在已提交、旧 PID 退出后由 `/bin/sh` 执行 `trap recover_launch 0` 再 `exec`。取未修改的 `xbAppImageRestartScript`，使用夹具同样的已退出父 PID、提交标记、合成目标和可执行备份，仅替换解释器。以下结果限定本机版本：
+
+| 合成目标 | `/bin/sh` 与 `/usr/bin/bash` | `/usr/bin/dash` 0.5.12 |
+|---|---|---|
+| 不可执行的截断 ELF | 返回 1，未进入恢复，旧文件未复位也未启动，无恢复日志 | 恢复并启动旧文件，返回 0，记录 `previous_image_restored` |
+| 同名目录阻止替换 | 返回 126，无恢复日志 | 返回 126，记录 `restore_failed` |
+| 正常启动后返回 0 或 127 | 均按实际退出码返回，不回滚 | 同左 |
+
+所有对照均保留备份。最小 `trap` + 失败 `exec` 也能复现本机 Bash 未调用退出处理器。截断 ELF 直接注入交接阶段，不证明它能通过下载容器检查。
+
+**后续镜像归属修订**：上表是加入文件身份检查前的结果。当前 `xbInstallAppImage` 传给脚本第六参 `replacement`；五参的目录阻断用例不能证明六参路径一定写日志。第二批复核使用当前生产脚本、已提交标记和不匹配的旧 PID 启动时间，在临时目录给 `/bin/sh`、Bash、Dash 各传六参。四个条件分别是：目标目录、目标为另一文件（均返回 125，不启动、不写恢复日志）；与 replacement 同一 inode 的截断 ELF（恢复并启动备份副本）；同一 inode 的程序执行后返回 127（不回滚）。12 个组合均符合预期，备份原件保留。使用同文件系统硬链接模拟替换后的文件身份，不代表真实 FUSE、并发替换或发行包验收。
+
+**修订与复验**：在 `29ac7572` 工作区的 `xb_appimage_restart.dart` 中，仅在完成交接、即将启动新镜像时为 Bash 打开 `execfail` 并关闭 `errexit`，使失败的 `exec` 能返回并按原状态退出。仅改变其中一项仍有漏恢复场景。恢复函数先移除陷阱再恢复 `errexit`，避免旧版也无法执行时递归恢复。成功 `exec` 会替换等待器，不能通过应用退出码猜测执行是否成功。
+
+- 原命令重跑 28/28，含两品牌真实父进程退出、恢复失败保留备份、启动后退出 127 和禁用陷阱负控。`python3 -B -m unittest tool.test.appimage_restart_test` 6/6；新增用例在旧实现 Bash 下复现三种失败，修订后 `/bin/sh`、Bash 5.2.37、Dash 0.5.12 各五种场景通过，包括已启动程序主动返回 126/127。未改系统 shell。
+- 隔离 Flutter 3.50.1、SDK `ac37daec`：`python3 tool/flutter_check.py --no-pub test/xboard/services/{xb_apk_downloader_routing,xb_update_package,xb_update_source_download}_test.dart` 共 49 项通过。下载测试不能代替实际交接。
+- 复核时另将同一生产脚本交给 Bash、Dash（均以 `sh` 名义调用），等待真实父进程退出，分别验证截断目标、缺失解释器、已启动后返回 127、旧文件也无法执行。8 组均符合预期，最后一组仅尝试恢复一次。`flutter analyze --no-pub lib` 与修改文件的 `dart analyze` 均通过。
+- `python3 -B tool/check_release_workflow.py` 首次在前置检查报告缺 `cmake`。为预检进程加载已有 CMake 3.31.6 及对应动态库后复跑，299 项通过，失败、错误和跳过均为零。这是本地共享预检，未派发构建。
+- 等待器由旧版本启动。旧包到修复版只验证旧脚本；正式验收须从含修订的两品牌 AppImage 再发起下一次受控更新，分别覆盖 AMD64/ARM64。正式 distributor 入口及成品待验，见 STATUS UB-GAP-28。
+
+### v0.9.5 · 升级文档离线校验拒绝新内核引用（2026-12-19）
+
+本地文档验收，客户端 `29ac7572`、Docs `67795f8` 加本次工作区修订，两品牌共用，未派发构建。将延迟调用链的 `URLTest` 链接从旧提交更新到当前 gitlink 后，`python3 -B ../Docs/tools/check_docs.py` 报 `unsupported project source ref`。核对 `git ls-tree HEAD core/Clash.Meta` 和 `git -C core/Clash.Meta show HEAD:adapter/adapter.go`：目标存在，但 Docs 离线校验器只登记了旧提交。
+
+在 Docs `tools/check_docs.py` 保留旧引用并登记实际完整 SHA `fea29264f541cba170bb8b7dda84697aa1dbcc3b`。原入口及 52 项工具回归通过；新旧完整 SHA 可解析，错误 SHA、短 SHA 和 `main` 仍被拒绝。后续换内核时先核对 gitlink 与对应提交的文件，再更新引用。离线检查按本地路径解析，不验证远端可访问性或网络测速效果。
+
+### v0.9.5 · 模块 CI 默认 Docs 输入落后（2026-12-17，本地复现）
+
+复核客户端 `29ac7572`（两品牌共用，SDK `ac37daec`）时，按 [CI 固定输入检查](../maintainers/WORKFLOWS.md#提交与跨仓固定引用) 指定上游 `deba70d8`。`xboard-ci.yml` 默认 Docs `0e082874` 的 122 个锚点全部命中，但白名单退出 1：缺草稿清理及托管机补跑两个工作流、`core/profile_base.go`、`core/xboard_global.go`、对应测试及模板。仅检查旧锚点或本地最新 Docs 都发现不了这项偏差。
+
+同一客户端以已推送 Docs `67795f8` 复查，125 个锚点命中，210 条登记路径匹配，未登记 0。应使用含完整登记的 Docs SHA 并同步模块 CI 默认值，不修改上游基线或放宽白名单。这是文档核查时的本地负控和正控，不是新的 Actions 失败运行，也不是正式打包故障。
+
 ### v0.9.5 · 品牌 B #233：Android 版本夹具的 annotations 依赖限流（2026-12-17）
+
+**后续正式入口（2026-12-17）**：`4557b637` 已进入 [B #238 Android](https://github.com/wvjh3z/XFlClash/actions/runs/49863558575/job/153655360343) 和 [A #243 Android](https://github.com/wvjh3z/XFlClash/actions/runs/49883117923/job/153890265899)，两次 `Check Android brand identity and task title` 和打包均成功。没有据此认定托管机再次出现同一 429 或实际走过镜像。
 
 [运行 #233](https://github.com/wvjh3z/XFlClash/actions/runs/49843217252) 第一次尝试，产品 build 63，客户端 `a8fecf5d`、SDK `ac37daec`，未确认 Docs 引用。整次运行最终取消，六个桌面任务及递增构建号任务取消；[Android 任务](https://github.com/wvjh3z/XFlClash/actions/runs/49843217252/job/153583251042) 在取消前已失败，尚未进入按 ABI 打包。
 
 `Check Android brand identity and task title` 中 `android_version_gradle_test.py:98` 首个正常对照（夹具 build 38，非产品版本）未能配置 Flutter 子构建。日志 2195–2196、2213–2224：429 已触发镜像回退，但 Gradle 插件门户仍将 `org.jetbrains:annotations:13.0` 的 POM HEAD 重定向至 Maven Central，返回 429。未执行版本值断言。前次修复只覆盖 `org.jetbrains.kotlin`，原离线测试只检查仓库顺序，无法查出内容过滤遗漏。
 
-修复：`tool/test/maven_central_mirror.init.gradle` 仅在隐式插件仓库回退时增加 `includeModule('org.jetbrains', 'annotations')`。两品牌 Android 共用；不扩大到整个组，不改变重试次数、超时或桌面流程。`android_brand_identity_gradle_test.py` 用两个离线仓库核对实际 classpath 解析。夹具初版误用 `build.rootDir`，改用 `build.settings.settingsDir`；无效 XML 不能可靠阻止解析，改用缺失的传递依赖作负控。Gradle 9.8.0 下旧规则只查门户而失败，过宽规则误取 `fixture:wrong-repository:1` 而失败，精确规则通过。依赖回退边界 4 项通过，镜像 POM HEAD 返回 200。显式加载修复脚本运行 Flutter 3.50.1 / AGP 9.4.1 版本夹具，8 个正负场景符合预期。未复现托管机实时限流，未重新打包；正式验收须在含修复的新提交上确认 Android 版本检查及产物。
+修复：`tool/test/maven_central_mirror.init.gradle` 仅在隐式插件仓库回退时增加 `includeModule('org.jetbrains', 'annotations')`。两品牌 Android 共用；不扩大到整个组，不改变重试次数、超时或桌面流程。`android_brand_identity_gradle_test.py` 用两个离线仓库核对实际 classpath 解析。夹具初版误用 `build.rootDir`，改用 `build.settings.settingsDir`；无效 XML 不能可靠阻止解析，改用缺失的传递依赖作负控。Gradle 9.8.0 下旧规则只查门户而失败，过宽规则误取 `fixture:wrong-repository:1` 而失败，精确规则通过。依赖回退边界 4 项通过，镜像 POM HEAD 返回 200。显式加载修复脚本运行 Flutter 3.50.1 / AGP 9.4.1 版本夹具，8 个正负场景符合预期。修复时未复现托管机实时限流；后续正式验收结果见本节开头。
 
 ### v0.9.5 · 品牌订阅 GLOBAL（2026-12-16）
 
@@ -24,11 +102,15 @@
 
 ### v0.9.5 · 发布 #227：Windows AMD64 上传重试自检（2026-12-16）
 
+后续 [#229 Windows AMD64](https://github.com/wvjh3z/XFlClash/actions/runs/49787227556/job/153386048234) 已通过。下文中的等待复验指修复当时，不是当前状态。
+
 `70cabf93` 的 [A build 61](https://github.com/wvjh3z/XFlClash/actions/runs/49779176935/job/153358417055) 在 `sentry_symbols_test.py:427` 的 `test_upload_transient_failure_retries_same_command` 失败，73 项中失败 1 项、跳过 35 项。该测试模拟 CLI 与等待，不访问 Sentry。`run_cli` 已在调用前拒绝非正剩余时间，测试要求每次 `timeout <= 900`。把 `time.monotonic()` 固定为 `400.0000027`，原计算 `(t + 900) - t` 得 `900.0000000000001`，原测试同一断言失败；固定 `400.0` 则通过。日志没有记录现场具体读数。
 
 `tool/upload_sentry_symbols.py` 先求单调时钟的已用时间，再从 900 秒中扣除，上传和重试前检查共享预算。固定上述边界起点，每次模拟调用耗时 10 秒，重试等待 2、5 秒；旧实现违反严格上限，修正后三次超时值分别为 900、888、873 秒。Linux 符号测试 72 项通过、1 项 Windows MSVC/PDB 专属测试跳过；共享发布预检 290 项通过。Windows AMD64 正式入口待新运行验证。
 
 ### v0.9.5 · 发布 #221 / #222：依赖下载与托管机分配（2026-12-16）
+
+**#209–#222 后续对应平台验证**：[B #224](https://github.com/wvjh3z/XFlClash/actions/runs/49769331100) 和 [A #229](https://github.com/wvjh3z/XFlClash/actions/runs/49787227556) 七个目标均成功，包括两种 macOS 架构。成功不证明重新遇到了同一限流或网络故障；Android 后续缺少 annotations 镜像规则的独立事件见本页 #233。
 
 `a9907df3` 的 [A Intel](https://github.com/wvjh3z/XFlClash/actions/runs/49755822102/job/153279131685) 在 SwiftPM 解析时首次无法解析 `github.com`，自动重试一次后检出 `sentry-cocoa` 8.58.4，但 4 个 Sentry 二进制目标下载超时。`sentry-package-resolution.json` 记录两次分别用时 146.28 秒、187.49 秒，`build_performed=false`，不是 600 秒阶段超时。A ARM64 已上传 DMG。
 
@@ -479,7 +561,7 @@ Windows 安装器源码夹具首次因仍查找 v0.9.3 C++ `ProxyPluginClearStal
 | [双端商店与交易回归](#双端商店与交易回归) | A/B 共用 Flutter 源码，vds-linux-android | 分析发现两处类型错误，另有测试夹具参数及节点可访问性断言问题 | 见下方逐轮证据，非安装包构建 |
 | [B42节点投影探针准备](#b42节点投影探针准备2026-11-18) | A/B共享节点UI；Linux JIT诊断 | 隔离准备树缺发行依赖；探针虚拟时钟未推进 | 均非生产修复；逐轮结果与恢复见专项报告，macOS真机待验 |
 | [Actions #173/#174 Linux APT](#actions-173174-linux-apt依赖失败2026-11-12) | A/build54、B/build42；Linux AMD64/ARM64 | Ubuntu归档DNS失败，update软失败后继续install，15分钟超时 | 严格索引/有界下载备源/离线安装已接线；定向66项通过，历史本机缺 CMake；后续 #175 及 #176 attempt 3 正式 CI 通过 |
-| [Linux build54节点断连](#linux-build54节点断连2026-11-11) | A Android ARM64 / Jenkins #6 | 首个远端sh前Remoting/WebSocket ClosedChannelException | 无工作区/无APK，节点现已恢复在线；底层原因未知，待授权重试 |
+| [Linux build54节点断连](#linux-build54节点断连2026-11-11) | A Android ARM64 / Jenkins #6 | 首个远端sh前Remoting/WebSocket ClosedChannelException | 原 #6 无工作区或 APK，断连根因未确认；同输入重试 #7 已成功并核验 APK 与符号 |
 | [Linux build53调度准备](#linux-build53调度准备2026-11-11) | A Android ARM64 / Linux节点 | 维护机缺Paramiko；SSH信任文件相对路径未解析 | 改用现有OpenSSH并按运维仓库根解析原信任文件，未绕过验证；正式构建结果另记 |
 | [套餐右上价格基线](#套餐右上价格基线回归2026-11-11) | 两品牌共享UI；Windows测试宿主 | 测试在布局/绘制阶段之外调用getDistanceToBaseline触发Flutter断言 | 改用dry baseline查询，保留几何断言；16项及两文件分析通过 |
 | [浅色表面与测速入口](#浅色表面与测速入口回归2026-11-11) | 两品牌共享UI；Windows隔离宿主 | 残留导入、夹具漏等菜单动画、点击已移出视口的标签 | 修正导入及测试交互前提，45项通过；既有弃用info、golden/设备边界保留 |
@@ -509,7 +591,9 @@ Windows 安装器源码夹具首次因仍查找 v0.9.3 C++ `ProxyPluginClearStal
 
 限定调查 B42 macOS hang 节点候选，没有安装包构建或生产代码修改。指定 Linux 准备工作区首轮 `flutter_check.py --no-pub` 退出1、测试未加载：临时载入 B42 节点页时，原准备树缺 `xb_group_tabs.dart`、`xb_tab_refresh_indicator.dart`、`xb_group_delay_action.dart`。只补入同一发行提交的真实依赖闭包，不用 stub；finally 恢复既有文件，删除本轮新增文件，Git status 与执行前一致。第二轮投影计数通过，但五个页级夹具均在冷却 tick 断言失败：等待真实 Stopwatch 后未推进 Flutter FakeAsync 定时器，预期一次投影、实为零；属于测试时钟前提，不是页面无定时器。修正为等待真实时间并 pump 一秒虚拟时间；计数正控、单 delay/纯 now 变化负控、最终结果和每轮恢复证据统一见 [节点探针报告](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/sentry-device-statistics-20261112/node-projection-probe-20261118.md)。Linux Debug/JIT 不代替 macOS AOT/真机根因验收。
 
-### Actions #173/#174 Linux APT依赖失败（2026-11-12）
+### 品牌 B build 42 Windows 登录及双品牌身份预检（2026-11）
+
+以下保留早期失败与环境准备经过。后续 [Windows 双架构实测](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/sentry-device-statistics-20261112/windows-install-smoke.md) 已确认 AMD64 与 ARM64 登录通过，不能据此推断其他版本的覆盖安装结果。
 
 ARM64 GUI验收环境经验：GitHub windows-11-arm初始隐私向导遮挡导致foreground保护停止输入；禁用隐私体验策略/停止OOBE进程不能解除当轮界面。完成已观察的向导后又有WSL更新提示抢前台；将向导操作收敛为两次Next、终止一次性VM中无需的wsl提示进程，并点击客户端标题栏后确认foreground，run43426536361虚构文字正确进入登录框。流程绿但仍在欢迎页的run43426131426不算通过。最终run43426951257真实凭据登录提交、安装/卸载通过，临时Secrets删除；networkTimeout标记true但未阻止最终成功，原日志未导出，不能定因或宣称网络无异常。详见Docs/evidence/sentry-device-statistics-20261112/b42-arm64-login-result.json。
 
@@ -521,7 +605,11 @@ Windows品牌注入回归准备（2026-11-13）：既有win11-build在独立C:/x
 
 2026-11-13品牌外部协议退役验证：指定Linux测试工作区缺build/packaging-tools/flutter_distributor/packages/flutter_distributor/.dart_tool/package_config.json，真实brand_identity_cli_test的CLI项退出254（args/path/yaml等无法解析），属于准备图缺项，未进入注入断言。未用替身冒充完整CLI成功；改以真实injectStableIdentity函数执行A/B/A三平台配置转换验证通过，Android XML/配置结构2项、品牌运行时4项、默认协议5项、原版链接14项，共26项定向通过，分析无问题。完整CLI门禁及原生出包待在具有已激活工具图的正式环境执行。旧源码负控2项预期失败证明注册/监听路径会被测试捕获，不是待修代码失败。
 
+### 品牌 B #176 macOS ARM64 未接单（2026-11-12）
+
 后续独立调度故障：品牌B #176第二次运行的macOS ARM64 job130704141214取消。GitHub check annotations明确报告`The job was not acquired by Runner of type hosted even after multiple attempts`并三次提示macOS arm64容量限制。任务北京时间2026-11-12 01:54:15 CST至02:09:17 CST，约15分2秒；runner_id=0、runner_name为空、steps为空，未执行checkout或编译。属于GitHub托管Runner调度容量问题，不是APT或客户端代码失败；未改代码/Runner标签，也未在本次查询中重跑。A #175七平台成功，B该attempt其余六平台成功；完整证据见Docs/evidence/actions-173-174-20261112/runner-capacity.json。后续重试需授权，不能承诺资源已恢复。
+
+### Actions #173/#174 Linux APT依赖失败（2026-11-12）
 
 两批均固定源码07fd0f45261aeb5d68f9de7e223463aee06835c9。A [#173](https://github.com/wvjh3z/XFlClash/actions/runs/43050035131)为build54，B [#174](https://github.com/wvjh3z/XFlClash/actions/runs/43050085572)为build42；两品牌均仅Linux AMD64/ARM64失败，Android、Windows双架构及macOS双架构五任务成功，bump跳过。四份失败日志均指向Install Linux package deps：AMD64的azure.archive.ubuntu.com、ARM64的ports.ubuntu.com暂时无法解析。apt-get update警告后返回并沿旧索引继续install，随后步骤15分钟超时。源码中该APT步骤与上次成功#172相同；底层Runner DNS故障原因未知，不认定为UI/SDK编译回归，也不把pub缓存miss当失败。
 

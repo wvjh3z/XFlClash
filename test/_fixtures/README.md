@@ -49,5 +49,5 @@ await conn.close(); // 测试结束释放
 design §C 原写 fake `extends XBoardSDK with Mock`，实测**不可编译**：`XBoardSDK` 是私有
 构造（`XBoardSDK._internal()`）+ 全 concrete getter（每个调 `_checkInitialized()`），mixin
 无法覆盖 concrete getter，私有构造也跨库不可 extend。改用 SDK 自身测试既有的
-`class FakeX extends Mock implements X {}` 模式（见 `Xboard_sdk/test/adapters/xboard/auth_adapter_test.dart`）。
+`class FakeX extends Mock implements X {}` 模式（见 [SDK 认证适配测试](https://github.com/wvjh3z/Xboard_sdk/blob/main/test/adapters/xboard/auth_adapter_test.dart)）。
 此订正已回写 design §C。

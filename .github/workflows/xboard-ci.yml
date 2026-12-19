@@ -16,12 +16,12 @@ on:
         description: 'SDK commit or immutable tag; diagnostic mode requires full SHA'
         type: string
         required: true
-        default: 'ac37daec74e7db3ae6a4b676e88b60ad34e3d2f8'
+        default: '4b01633a46b789e7bea512416ccbaed0cafc7ee3'
       docs_ref:
         description: 'Current documentation commit'
         type: string
         required: true
-        default: '0e0828745a7dc0d496fccc4471a0b1e65e6504ab'
+        default: '8a2fa1490287efc181a5f215f810f7ef5c21e00c'
 
 permissions:
   contents: read

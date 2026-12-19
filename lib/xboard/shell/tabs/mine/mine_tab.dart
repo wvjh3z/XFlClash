@@ -103,7 +103,6 @@ class MineTab extends ConsumerStatefulWidget {
 
 class _MineTabState extends ConsumerState<MineTab> {
   /// 按钮与下拉共用刷新中状态和 60 秒冷却。
-  bool _refreshing = false;
   bool _retrying = false;
   bool _visited = false;
 
@@ -111,7 +110,7 @@ class _MineTabState extends ConsumerState<MineTab> {
       profile.isLoading && !profile.hasValue;
 
   bool get _accountBusy =>
-      _refreshing || _retrying || ref.read(userProfileProvider).isLoading;
+      ref.read(accountRefreshBusyProvider) || ref.read(userProfileProvider).isLoading;
 
   // xbRefreshSuccess/Failure check the tab route. A root dialog covers its
   // enclosing shell while the nested navigator still considers the tab current.
@@ -134,7 +133,9 @@ class _MineTabState extends ConsumerState<MineTab> {
       return;
     }
     final revision = ref.read(authStateProvider.notifier).sessionRevision;
-    setState(() { _retrying = retry; _refreshing = true; });
+    final release = ref.read(accountRefreshBusyProvider.notifier).acquire();
+    if (release == null) return;
+    if (retry) setState(() => _retrying = true);
     try {
       ref.invalidate(userProfileProvider);
       await Future.wait<void>([
@@ -155,8 +156,9 @@ class _MineTabState extends ConsumerState<MineTab> {
         xbRefreshFailure(context, '个人信息刷新失败，请稍后重试');
       }
     } finally {
-      if (mounted && ref.read(authStateProvider.notifier).sessionRevision == revision) {
-        setState(() { _refreshing = _retrying = false; });
+      release();
+      if (retry && mounted && ref.read(authStateProvider.notifier).sessionRevision == revision) {
+        setState(() => _retrying = false);
       }
     }
   }
@@ -180,7 +182,6 @@ class _MineTabState extends ConsumerState<MineTab> {
     ref.listen<AuthState>(authStateProvider, (previous, next) {
       if (previous != next) {
         setState(() {
-          _refreshing = false;
           _retrying = false;
           _visited = false;
         });
@@ -203,7 +204,7 @@ class _MineTabState extends ConsumerState<MineTab> {
     final stale = profile != null && (profile.hasError || profile.isLoading)
         ? ref.watch(staleAccountDisplayProvider) : null;
     final skeleton = stale == null && (_retrying || (profile != null && _skeletonLoading(profile)));
-    final busy = _refreshing || skeleton;
+    final busy = ref.watch(accountRefreshBusyProvider) || skeleton;
 
     final content = SafeArea(
       child: LayoutBuilder(

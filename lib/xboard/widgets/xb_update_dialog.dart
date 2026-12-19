@@ -32,7 +32,7 @@ Future<void> showXbUpdateDialog(BuildContext context, AppUpdateModel info) async
   await xbShowDialog<void>(
     context: context,
     brandColor: xbBrandColor(),
-    barrierDismissible: !info.force,
+    // 遮罩通过 maybePop 交给弹窗的 PopScope，不能把首次 force 固定在路由上。
     builder: (_) => _UpdateDialog(info: info),
   );
 }
@@ -73,26 +73,63 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
   List<String> _browserUrls = const [];
   int _browserIndex = 0;
   bool _browserOpening = false;
+  bool _withdrawn = false;
   bool _switchingBrowserSource = false;
   bool _transferActive = false;
   bool _mobileAllowed = false;
   String? _interrupted;
   String? _browserMessage;
-  bool get _busy =>
+  bool get _busy => _withdrawn ||
       _state == _DialogState.selecting || _state == _DialogState.downloading ||
       _state == _DialogState.handedOff || _browserOpening;
 
   /// 当前生效的更新信息（初始为传入值；下载前会重拉刷新，取得最新下载地址和版本信息）。
   late AppUpdateModel _info = widget.info;
 
+  void _cancelTransfer(String reason) {
+    _regionLookup?.cancel();
+    _sourceProbe?.cancel();
+    _cancelToken?.cancel(reason);
+  }
+
+  void _withdraw() {
+    if (_withdrawn || !mounted || _state == _DialogState.handedOff) return;
+    _withdrawn = true;
+    _cancelTransfer('update withdrawn');
+    // A newer dialog may cover this one. Never pop an unrelated route.
+    final route = ModalRoute.of(context);
+    if (route != null && route.isActive) {
+      Navigator.of(context).removeRoute(route);
+    }
+  }
+
+  /// A confirmed withdrawal supersedes the dialog's snapshot. A transport
+  /// failure is not a withdrawal and retains the existing fallback policy.
+  Future<bool> _refreshManifest() async {
+    if (!mounted || _withdrawn) return false;
+    final sdk = ref.read(xboardSdkProvider);
+    if (sdk == null) return true;
+    final race = ref.read(injectedRaceControllerProvider);
+    final result = await XbUpdateService.check(sdk, endpoints: race);
+    if (!mounted || _withdrawn) return false;
+    if (result is UpdateNotAvailable) {
+      ref.read(availableUpdateProvider.notifier).clear();
+      _withdraw();
+      return false;
+    }
+    if (result is UpdateAvailable) {
+      setState(() => _info = result.info);
+      ref.read(availableUpdateProvider.notifier).set(_info, prompt: false);
+    }
+    return true;
+  }
+
   Timer? _progressPaint;
 
   @override
   void dispose() {
     _progressPaint?.cancel();
-    _cancelToken?.cancel('dialog dismissed');
-    _regionLookup?.cancel();
-    _sourceProbe?.cancel();
+    _cancelTransfer('dialog dismissed');
     super.dispose();
   }
 
@@ -133,12 +170,7 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
     try {
       await _performUpdate();
     } on Exception {
-      if (mounted) {
-        setState(() {
-          _state = _DialogState.failed;
-          _errorMsg = _interrupted ?? '无法准备更新，请重试';
-        });
-      }
+      _preparationFailed(_interrupted);
     } finally {
       _transferActive = false;
       if (mounted && _interrupted != null && _state == _DialogState.selecting) {
@@ -150,12 +182,20 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
     }
   }
 
+  void _preparationFailed([String? reason]) {
+    if (!mounted || _withdrawn) return;
+    setState(() {
+      _state = _DialogState.failed;
+      _errorMsg = reason ?? '无法准备更新，请重试';
+    });
+  }
+
   Future<List<String>> _selectUrls() async {
     final lookup = ref.read(xbUpdateRegionLookupFactoryProvider)();
     _regionLookup = lookup;
     final country = await lookup.run();
     if (identical(_regionLookup, lookup)) _regionLookup = null;
-    if (!mounted || (_transferActive && _interrupted != null)) return const [];
+    if (!mounted || _withdrawn || (_transferActive && _interrupted != null)) return const [];
     final urls = xbRandomizedUpdateUrls(_info, countryCode: country);
     if (urls.isEmpty) return urls;
     final probe = ref.read(xbUpdateSourceProbeFactoryProvider)();
@@ -166,31 +206,18 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
   }
 
   Future<void> _performUpdate() async {
+    if (!await _refreshManifest() || !mounted || _withdrawn || _interrupted != null) return;
     // macOS / 不支持应用内安装的平台 → 直接走浏览器下载（不进 APK/installer 路径）。
     if (!ref.read(xbInAppUpdateSupportedProvider)) {
       final urls = await _selectUrls();
-      if (mounted) await _openBrowser(urls);
+      if (mounted) await _openBrowser(urls: urls);
       return;
     }
-    // 下载前重拉最新版本信息（带 failover）；成功则用最新版本信息/URL，失败沿用缓存（best effort）。
-    final sdk = ref.read(xboardSdkProvider);
-    if (sdk != null) {
-      final race = ref.read(injectedRaceControllerProvider);
-      final result = await XbUpdateService.check(sdk, endpoints: race);
-      if (!mounted || _interrupted != null) return;
-      if (result is UpdateAvailable) {
-        _info = result.info;
-        // 同步刷新全局 provider（徽章/关于行/下次弹窗都用最新）。
-        ref.read(availableUpdateProvider.notifier).set(result.info, prompt: false);
-      }
-      // UpdateNotAvailable / 失败 → 沿用缓存 _info（best effort）。
-    }
-
     // 地区优先/组内随机后做有界GET；确认可访问的源优先，其他源保留为后备。
     final urls = await _selectUrls();
-    if (!mounted || _interrupted != null) return;
+    if (!mounted || _withdrawn || _interrupted != null) return;
     if (urls.isEmpty) {
-      await _openBrowser(urls);
+      await _openBrowser(urls: urls);
       return;
     }
 
@@ -217,7 +244,7 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
       _cancelToken = null;
     }
 
-    if (!mounted) return;
+    if (!mounted || _withdrawn) return;
 
     if (!token.isCancelled) {
       ref.read(updateDiagnosticProvider.notifier).record(result);
@@ -282,29 +309,57 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
       _state = _DialogState.selecting;
       _errorMsg = null;
     });
-    final urls = await _selectUrls();
-    if (mounted) await _openBrowser(urls);
-  }
-
-  Future<void> _openBrowser(List<String> urls) async {
-    if (urls.isEmpty) {
-      setState(() {
-        _state = _DialogState.failed;
-        _errorMsg = '无法打开下载链接，请重试';
-      });
-      return;
+    try {
+      if (!await _refreshManifest() || !mounted || _withdrawn) return;
+      final urls = await _selectUrls();
+      if (mounted) await _openBrowser(urls: urls);
+    } on Exception {
+      _preparationFailed();
     }
-    _browserUrls = List.unmodifiable(urls);
-    _browserIndex = 0;
-    await _launchBrowser(tryFollowing: true);
   }
 
-  Future<void> _launchBrowser({bool tryFollowing = false, bool switching = false}) async {
-    if (_browserOpening || _browserUrls.isEmpty) return;
+  // Initial selection supplies URLs. A retry must recheck the manifest first.
+  Future<void> _openBrowser({List<String>? urls, bool next = false}) async {
+    if (_withdrawn || _browserOpening) return;
+    if (urls == null && (_busy || (next && _browserUrls.length < 2))) return;
+    setState(() {
+      _browserOpening = true;
+      _switchingBrowserSource = next;
+    });
+    try {
+      if (urls == null) {
+        final previous = _info;
+        if (!await _refreshManifest() || !mounted || _withdrawn) return;
+        final current = xbSortedUpdateUrls(_info).toSet();
+        if (previous.versionCode != _info.versionCode ||
+            current.length != _browserUrls.length || !current.containsAll(_browserUrls)) {
+          setState(() => _state = _DialogState.selecting);
+          urls = await _selectUrls();
+          if (!mounted || _withdrawn) return;
+        }
+      }
+      if (urls != null) {
+        if (urls.isEmpty) {
+          _preparationFailed('无法打开下载链接，请重试');
+          return;
+        }
+        _browserUrls = List.unmodifiable(urls);
+        _browserIndex = 0;
+        _switchingBrowserSource = false;
+      } else if (next) {
+        _browserIndex = (_browserIndex + 1) % _browserUrls.length;
+      }
+      await _launchBrowser(tryFollowing: urls != null);
+    } on Exception {
+      _preparationFailed();
+    } finally {
+      if (mounted && !_withdrawn) setState(() => _browserOpening = false);
+    }
+  }
+
+  Future<void> _launchBrowser({required bool tryFollowing}) async {
     setState(() {
       _state = _DialogState.browser;
-      _browserOpening = true;
-      _switchingBrowserSource = switching;
       _browserMessage = '正在打开浏览器…';
     });
     var nextIndex = _browserIndex;
@@ -314,28 +369,24 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
           ? _browserUrls.sublist(_browserIndex)
           : [_browserUrls[_browserIndex]],
       open: (uri) async {
-        if (!mounted) return false;
+        if (!mounted || _withdrawn) return false;
         setState(() => _browserIndex = nextIndex++);
         return launchUrl(uri, mode: LaunchMode.externalApplication);
       },
     );
-    if (!mounted) return;
+    if (!mounted || _withdrawn) return;
     setState(() {
-      _browserOpening = false;
       _browserMessage = opened
           ? '已交给浏览器；若下载失败，可换一条线路'
           : '未能打开浏览器，可重试或换线路';
     });
   }
 
-  Future<void> _nextBrowserSource() async {
-    if (_busy || _browserUrls.length < 2) return;
-    _browserIndex = (_browserIndex + 1) % _browserUrls.length;
-    await _launchBrowser(switching: true);
-  }
-
   @override
   Widget build(BuildContext context) {
+    ref.listen(availableUpdateProvider, (previous, next) {
+      if (previous != null && next == null) _withdraw();
+    });
     ref.listen(xboardConnectivityProvider, (_, next) {
       if (!_transferActive || _interrupted != null) return;
       final links = next.asData?.value;
@@ -347,18 +398,16 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
       final reason = _offline(links) ? '网络已断开'
           : (links?.contains(ConnectivityResult.mobile) ?? false) ? '已切换到蜂窝网络' : '网络类型已变化';
       setState(() => _interrupted = '$reason，下载已中断。请确认网络后重试，将从头下载。');
-      _regionLookup?.cancel();
-      _sourceProbe?.cancel();
-      _cancelToken?.cancel(reason);
+      _cancelTransfer(reason);
     });
     final t = XbTokens.of(context);
     final scheme = Theme.of(context).colorScheme;
 
-    // 下载中禁止「点外部 / 返回键」关闭弹窗（否则误触会触发 dispose→cancelToken.cancel 取消下载）。
-    // barrier-tap 走 Navigator.maybePop（受 PopScope 约束），按钮用的直接 Navigator.pop 不受影响。
-    // 初始/失败态 canPop=true，非强制更新仍可点外部「稍后再说」。
+    // 同步其他入口的清单复查；在途传输仍使用开始时选定的版本和线路。
+    final force = ref.watch(availableUpdateProvider.select((info) => info?.force)) ?? _info.force;
+    // 用户关闭统一走 maybePop；明确撤回和安装交接走各自的完成路径。
     return PopScope(
-      canPop: !_busy,
+      canPop: !_busy && !force,
       child: AlertDialog(
         backgroundColor: t.sf2,
         scrollable: true,
@@ -386,12 +435,12 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
             ),
           ],
         ),
-        content: _buildContent(t, scheme),
+        content: _buildContent(t, scheme, force),
       ),
     );
   }
 
-  Widget _buildContent(XbTokens t, ColorScheme scheme) {
+  Widget _buildContent(XbTokens t, ColorScheme scheme, bool force) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -420,15 +469,33 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
         // Browser controls grow with text scaling; preserve existing states.
         if (_state == _DialogState.browser)
           ConstrainedBox(constraints: const BoxConstraints(minHeight: 118),
-              child: _buildFooter(scheme))
+              child: _buildFooter(scheme, force))
         else
-          ConstrainedBox(constraints: const BoxConstraints(minHeight: 84), child: Center(child: _buildFooter(scheme))),
+          ConstrainedBox(constraints: const BoxConstraints(minHeight: 84), child: Center(child: _buildFooter(scheme, force))),
+        if (force && !_busy)
+          const Padding(
+            padding: EdgeInsets.only(top: 10),
+            child: Text(
+              '此为重要更新，必须更新后使用',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+                color: XbTokens.warn,
+              ),
+            ),
+          )
+        else if (!_busy && (_state == _DialogState.failed || _state == _DialogState.browser))
+          TextButton(
+            onPressed: () => Navigator.of(context).maybePop(),
+            child: const Text('以后再说'),
+          ),
       ],
     );
   }
 
   /// 原有状态底部高72；浏览器状态按文字与按钮内容自适应。
-  Widget _buildFooter(ColorScheme scheme) {
+  Widget _buildFooter(ColorScheme scheme, bool force) {
     switch (_state) {
       case _DialogState.mobileConsent:
         return Column(mainAxisSize: MainAxisSize.min, children: [
@@ -440,25 +507,7 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
               child: const Text('暂不下载')),
         ]);
       case _DialogState.initial:
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _initialButtons(),
-            if (_info.force)
-              const Padding(
-                padding: EdgeInsets.only(top: 10),
-                child: Text(
-                  '此为重要更新，必须更新后使用',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    color: XbTokens.warn,
-                  ),
-                ),
-              ),
-          ],
-        );
+        return _initialButtons(force);
       case _DialogState.selecting:
       case _DialogState.downloading:
         return _downloadingFooter(scheme);
@@ -503,7 +552,7 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
         const SizedBox(height: 8),
         Row(children: [
           Expanded(child: XbSecondaryAction(
-            onPressed: _busy ? null : _launchBrowser,
+            onPressed: _busy ? null : () => _openBrowser(),
             child: Text(_browserOpening && !_switchingBrowserSource ? '正在打开…' : '重新打开',
                 textAlign: TextAlign.center, style: labelStyle),
           )),
@@ -511,7 +560,7 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
           Expanded(child: ConstrainedBox(constraints: const BoxConstraints(minHeight: 46), child: XbGradientAction(
             padding: padding,
             busyLabel: _browserOpening && _switchingBrowserSource ? '正在切换线路…' : null,
-            onPressed: _busy || _browserUrls.length < 2 ? null : _nextBrowserSource,
+            onPressed: _busy || _browserUrls.length < 2 ? null : () => _openBrowser(next: true),
             child: const Text('换下一条', textAlign: TextAlign.center, style: labelStyle),
           ))),
         ]),
@@ -519,17 +568,17 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
     );
   }
 
-  Widget _initialButtons() {
+  Widget _initialButtons(bool force) {
     return Row(
       children: [
-        if (!_info.force)
+        if (!force)
           Expanded(
             child: XbSecondaryAction(
-              onPressed: () => Navigator.of(context).pop(),
+              onPressed: () => Navigator.of(context).maybePop(),
               child: const Text('以后再说', textAlign: TextAlign.center),
             ),
           ),
-        if (!_info.force) const SizedBox(width: 11),
+        if (!force) const SizedBox(width: 11),
         Expanded(
           child: XbGradientAction(
             onPressed: _onUpdate,

@@ -37,12 +37,14 @@ class XbExitIpSource {
   XbExitIpResult? parse(Object? body) {
     if (body is! Map<String, dynamic>) return null;
     final ip = body[ipKey];
-    if (ip is! String || ip.trim().isEmpty) {
+    if (ip is! String) return null;
+    final address = ip.trim();
+    if (address.contains('%') || InternetAddress.tryParse(address) == null) {
       return null;
     }
     final country = body[countryKey];
     return XbExitIpResult(
-      ip.trim(),
+      address,
       country is String && RegExp(r'^[a-zA-Z]{2}$').hasMatch(country)
           ? country.toUpperCase()
           : null,
@@ -76,20 +78,20 @@ Dio createExitIpDio() {
   return dio;
 }
 
-/// Concurrent candidates; the first usable response wins. Cancellation also settles
-/// callers, even if a transport does not cooperate with its cancel token.
+/// Home prefers IPv4 within the same concurrent round. The region-only lookup
+/// can finish with either family immediately.
 class XbExitIpProbe {
   XbExitIpProbe({
     Dio? dio,
     this.sources = xbHomeExitIpSources,
     this.timeout = const Duration(seconds: 10),
-    this.validateIp = false,
+    this.preferIpv4 = true,
   }) : _dio = dio ?? createExitIpDio();
 
   final Dio _dio;
   final List<XbExitIpSource> sources;
   final Duration timeout;
-  final bool validateIp;
+  final bool preferIpv4;
   final List<CancelToken> _tokens = [];
   final Completer<XbExitIpResult?> _answer = Completer();
   bool _started = false;
@@ -103,6 +105,7 @@ class XbExitIpProbe {
       return _answer.future;
     }
     var remaining = sources.length;
+    XbExitIpResult? fallback;
     for (final source in sources) {
       final token = CancelToken();
       _tokens.add(token);
@@ -125,10 +128,10 @@ class XbExitIpProbe {
               );
           if (_closed || response.statusCode != 200) return;
           final value = source.parseResponse(utf8.decode(response.data!));
-          if (value != null &&
-              value.countryCode != null &&
-              (!validateIp || InternetAddress.tryParse(value.ip) != null) &&
-              !_answer.isCompleted) {
+          if (value == null || value.countryCode == null || _answer.isCompleted) return;
+          if (preferIpv4 && value.ip.contains(':')) {
+            fallback ??= value;
+          } else {
             _answer.complete(value);
             cancel();
           }
@@ -136,7 +139,10 @@ class XbExitIpProbe {
           // A failed source must not beat a valid competitor or create an Issue.
         } finally {
           token.cancel('IP source finished');
-          if (--remaining == 0) cancel();
+          if (--remaining == 0 && !_answer.isCompleted) {
+            _answer.complete(fallback);
+            cancel();
+          }
         }
       }());
     }

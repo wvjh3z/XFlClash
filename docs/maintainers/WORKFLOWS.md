@@ -24,7 +24,7 @@ python3 -m unittest discover -s ../Docs/tools -p test_check_docs.py
 
 功能、调用链或维护流程变化时，收尾前执行以下步骤；这是代码任务的一部分，不等待用户另行提醒。纯格式修改按影响范围精简；用户要求只读时只报告偏差与负责章节，不擅自编辑。
 
-1. **按行为定位负责入口**：从UPGRADE_BASELINE的F/P编号、依赖和接缝确定影响范围，再按docs/README的职责表选择契约、架构、回归/操作手册、状态和必要原型。没有对应编号时按真实调用链定位，不为凑表强加编号；无关文档不机械修改。
+1. **同步正式升级基线**：每次新增、修改或移除品牌业务功能，都在同一任务内对照[升级基线](UPGRADE_BASELINE.md)，更新受影响的行为、源码入口、依赖与接缝、平台差异、回归入口及待验边界。优先沿用既有编号；独立的新行为没有归属时补项。功能迁移或移除要交代旧入口去向、旧数据和仍存在的间接影响。再按 docs/README 的职责表同步契约、架构、回归/操作手册、状态和必要原型。纯内部改动经核对未改变基线事实时，在任务结果中说明依据即可。
 2. **搜索被替换的旧说法**：用旧/新符号、字段、文案、默认值、返回值和失败条件检索客户端、SDK及Docs的当前说明；历史/证据单独核对。逐项处理为“当前正文修正”“历史保留并注明时点”“已准确无需修改”或“待确认及影响”。不能只追加新段落而留下相互冲突的当前说明，不改写原始历史证据。
 3. **按实际链路核对一致性**：核查代码与契约、架构、测试步骤/入口、适用原型是否对同一行为作出相同说明，包含两品牌/平台条件、正常与失败/取消、超时、旧数据及副作用。测试存在不等于执行；原型模拟不等于成品；未执行和未知分开标注。通过链接检查后仍须做语义核对。
 4. **完成前交代闭环结果**：在现有任务证据/STATUS中保留必要的功能ID、受影响文档及章节、旧说法处置和未验边界；已有记录可准确表达时直接更新，不另建同义报告。最终答复简述同步范围与待验事项。仍有影响操作判断的未解释冲突时，不宣称“文档同步完成”。
@@ -73,6 +73,22 @@ Flutter测试、原生PowerShell/MSVC/ISCC、真实Go预下载等命令见各功
 4. 客户端暂存前检查内容、忽略规则和接缝登记；运行必要守卫。提交遵守现有`[xfork] type(scope): subject` hook，不用no-verify掩盖失败。
 5. 推送本次授权的目标分支（当前默认维护main）并确认远端SHA；未获授权不合并main、不改默认分支、不触发构建。
 
+**复核模块 CI 的 Docs 输入**：本地守卫默认读平级 Docs 工作树，模块 CI 则检出 `xboard-ci.yml` 的 `docs_ref`。两者不一定相同。更新底座登记或复核 CI 时，从客户端根目录用实际拟派发的 Docs 提交分别校验下面两个文件。旧锚点表可能全部命中却没有覆盖新增入口。只有本地已有该提交、Dart 环境已准备且基线为真实上游时才执行。
+
+```bash
+(
+  set -eu
+  : "${DOCS_REF:?填入模块 CI 本次实际使用的 Docs 完整 SHA}"
+  : "${UPSTREAM_SHA:?填入与该客户端对应的真实上游提交}"
+  check_dir=$(mktemp -d)
+  trap 'rm -f "$check_dir/anchors" "$check_dir/patches"; rmdir "$check_dir"' EXIT
+  git -C ../Docs show "$DOCS_REF:FLCLASH_ANCHORS.md" > "$check_dir/anchors"
+  git -C ../Docs show "$DOCS_REF:PATCHES.md" > "$check_dir/patches"
+  dart --packages=.dart_tool/package_config.json tool/check-line-anchors.dart --anchors "$check_dir/anchors"
+  dart --packages=.dart_tool/package_config.json tool/check-seam-whitelist.dart --baseline "$UPSTREAM_SHA" --patches "$check_dir/patches"
+)
+```
+
 可执行的只读交付检查：
 
 ```bash
@@ -86,14 +102,16 @@ git var GIT_AUTHOR_IDENT
 
 ## GitHub正式构建（需单独授权）
 
-使用仓库Actions中的 **Release Package**，不是历史上游workflow或维护机直接Flutter命令。用户授权构建后，在Run workflow选择本次授权分支（当前默认维护main；明确升级任务才选指定升级分支）并核对远端SHA，填写（用户已要求今后 GitHub 默认全平台；除非本次明确另定，target 选 all，不能沿用网页默认 android）：
+使用仓库 Actions 中的 **Release Package**。用户授权构建后，在 Run workflow 选择本次授权分支并核对远端 SHA。除非本次另有指定，网页 target 选择「全部平台」，不要沿用网页默认的「Android（ARM32 / ARM64）」。
 
 | 字段 | 含义 / 判断 |
 | --- | --- |
 | flavor | brand_a或brand_b；缺少品牌且不能从当前授权确定时先确认 |
-| target | all表示Android及所有已配置桌面目标；平台矩阵由workflow生成，含 Windows ARM64，不含 iOS；全选共七个平台任务 |
+| target | 网页「全部平台」对应 `release_request.py` 的 `all`，含 Android 和六个桌面目标（含 Windows ARM64），不含 iOS |
 | build_number | 留空使用该分支现有编号规则；指定值必须是用户给定/授权值，不能用Actions序号 |
-| upload | true 创建本轮独立草稿，按数字 ID 上传；false 不创建草稿、不发布包但仍进行既有符号处理，不能当“无外部操作” |
+| upload | true 创建本轮独立草稿并按数字 ID 上传；分支运行的全部目标成功后还会回写源分支的下一构建号。标签不回写。false 不创建草稿、不回写编号，但仍执行已配置的符号处理 |
+
+派发或重跑前按[材料归档](MATERIALS.md#升级证据归档)核对两品牌恢复材料，`upload=false` 的完成事件也可能触发旧草稿清理，确认授权覆盖本轮上传及适用的源分支回写。公开表单与派发 API 使用当时工作流的 `choice` 显示值；归一后的内部 ID 不代表 GitHub 接受该表单输入。
 
 没有网页/gh的工具环境，可在已授权认证下用标准GitHub `workflow_dispatch` API；请求参数以当前workflow为准。派发前列已有运行，成功返回后按新run ID、分支、SHA确认一次；超时结果不明先查是否已创建，不盲重发。后续是否监控听从用户安排。
 
@@ -123,7 +141,7 @@ POST `https://api.github.com/repos/wvjh3z/XFlClash/actions/workflows/release-pac
 下列JSON是**品牌 A 全平台草稿的请求示例，不代表当前任务授权**；ref须与实际目标及远端提交核对。品牌B只有在明确授权B时改flavor；构建号留空使用目标分支编号。
 
 ```json
-{"ref":"main","inputs":{"flavor":"brand_a","target":"all","build_number":"","upload":"true"}}
+{"ref":"main","inputs":{"flavor":"brand_a","target":"全部平台","build_number":"","upload":"true"}}
 ```
 
 204表示接受派发，不表示构建成功；回到ACCESS的GET方法确认新运行及源码。使用具Actions写权限的认证，但不得将Token写入命令历史、JSON文件或日志。请求超时先查询运行记录，不立即重复POST。
@@ -134,7 +152,7 @@ POST `https://api.github.com/repos/wvjh3z/XFlClash/actions/workflows/release-pac
 
 | 类型 | 正式入口／前提 |
 | --- | --- |
-| 客户端Flutter套件 | `python tool/flutter_check.py --no-pub <明确测试文件>`；工具临时关闭setup/rust_api原生build_assets并在finally恢复；先准备依赖/codegen，不能把禁用hook的副本用于发布 |
+| 客户端Flutter套件 | `python3 tool/flutter_check.py --no-pub <明确测试文件>`；工具临时关闭setup/rust_api原生build_assets并在finally恢复；先准备依赖/codegen，不能把禁用hook的副本用于发布 |
 | Linux 内存与资源泄漏专项 | 已准备的隔离客户端根运行 `python3 tool/check_resource_leaks.py --verify-detector`，覆盖启动窗口、锁与偏好、SQLite、回环 HTTP。采样口径及阈值见[开发手册](https://github.com/wvjh3z/proxy-suite-docs/blob/main/DEVELOPMENT.md#linux-内存与资源泄漏专项)。 |
 | 模块CI工具测试 | 文件白名单取`.github/workflows/xboard-ci.yml`，客户端AGENTS同步同一入口，不额外递归执行tool/test |
 | AppImage浏览器独立Dart脚本 | Linux上由distributor_preflight.py执行`dart --packages=build/packaging-tools/flutter_distributor/packages/flutter_distributor/.dart_tool/package_config.json tool/test/crisp_appimage_browser_test.dart`，先准备锁定打包工具包图 |
@@ -145,47 +163,225 @@ POST `https://api.github.com/repos/wvjh3z/XFlClash/actions/workflows/release-pac
 
 正式消费者核对使用Docs的`tools/report_brand_dependencies.py`报告包/相对导入及export/part闭包，再与PATCHES、FLCLASH_ANCHORS和平台入口并集复核。底座文件反向引用品牌、原生通道、资源及构建依赖不由Dart报告穷尽；报告仍是候选，不是使用或验收证明。
 
-下例复算冻结v0.9.2输入，仅在核对该历史基线时使用，在平级Docs根目录执行：
+历史复验见[品牌底座依赖报告](#品牌底座依赖报告只读)。v0.9.2 报告的 `d119c532` 另含 3 条 `dirty_lib_paths`，仅检出该提交不能重现。以下命令用于**新批次**，先冻结 Git 输入，再分别生成旧品牌和候选的依赖报告。不要把当前检出扫描结果写成旧版本。
+
+### 先核对两品牌发布后的增量
+
+在升级前的客户端根执行。`RELEASE_A`、`RELEASE_B` 分别取自两个品牌成功发布任务的实际构建提交，`OLD_BRAND` 取自开始适配前的品牌提交。缺少某品牌的包与提交绑定时标明缺口和替代参考，不把另一品牌的提交填进去。以下只输出路径和版本信息；差异内容另按[材料归档](MATERIALS.md#升级证据归档)保存，避免真实配置入库。
+
+**不要把两次升级的变量拼在一起。** 本批历史回放 `be847366 → deba70d8` 的 `OLD_BRAND=aa0dd07d` 早于 A62/B63，不能配这两个正式版计算发布后增量。演练下一次升级准备时，A62/B63 分别取 `19b85d38`、`ee74af97`，可用 `29ac7572` 作已提交对照，另记工作区。真正升级要改用届时冻结点。以下快捷命令只用于发布提交已合入冻结点的情况；若发布自独立分支、历史被压缩或检出过浅，先查合并基点、补丁等价性和实际出包树，分别记录分支独有变化，不把全量差异直接命名为“发布后新增”。
 
 ```bash
-python3 tools/report_brand_dependencies.py --client ../XFlclash --changes ./evidence/upgrade-v0.9.2/upstream-paths.json --output ./evidence/upgrade-v0.9.2/brand-dependencies.json --check
+(
+  set -e
+  : "${RELEASE_A:?需品牌A正式版提交}" "${RELEASE_B:?需品牌B正式版提交}" "${OLD_BRAND:?需旧品牌提交}"
+  frozen=$(git rev-parse --verify --end-of-options "$OLD_BRAND^{commit}")
+  for ref in "$RELEASE_A" "$RELEASE_B"; do
+    released=$(git rev-parse --verify --end-of-options "$ref^{commit}")
+    git merge-base --is-ancestor "$released" "$frozen" || {
+      echo "未确认发布提交属于冻结点历史：$released → $frozen；先核对批次、分支和历史完整性" >&2
+      exit 1
+    }
+    printf 'release=%s frozen=%s\n' "$released" "$frozen"
+    git diff --ignore-submodules=none --no-ext-diff --no-textconv --find-renames=50% -l0 --name-status "$released" "$frozen" --
+  done
+  for repo in . ../Xboard_sdk ../Docs; do
+    printf 'repo=%s\n' "$repo"
+    git -C "$repo" rev-parse --verify HEAD
+    git -C "$repo" status --porcelain --untracked-files=all --ignore-submodules=none
+  done
+  git submodule status --recursive
+)
 ```
 
-下一次升级须换为该次固定输入及证据目录；该工具读取指定检出的工作区源码，旧版与目标版分别采集并登记HEAD/dirty范围，不能拿当前扫描冒充旧版。生成时去掉`--check`只写指定报告；详细口径见[依赖说明](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.2/DEPENDENCY_CONFIG_REACHABILITY.md)。下方Git脚本负责冻结差异和重叠路径，其中直接package导入只是快速预览，不能替代完整报告及接缝核查。
+逐条标注产品行为、构建输入、测试或纯文档；把产品变化归入相应 F/P/S/U 行。当前检出与 `frozen` 不一致时，工作区状态只能说明该检出，需回到真正的旧检出核验。`status` 的两列分别反映索引和工作树；`??` 项要另取内容，子模块按[子仓根与实际提交](HANDOVER.md#1-识别当前目录和git状态)交叉核对。若修复只在工作区，单独记录增加、删除及修改的路径和可恢复来源。既不把它算入正式版，也不允许后续只比较两个干净提交而漏掉它。
 
-以下为只读Git示例，输出写入本次已选证据目录；变量必须由实际固定提交及授权目录提供，不可照抄占位值。`OLD_BRAND`是升级前**已提交**品牌快照；未提交改动另归档差异及摘要，不能把两种口径混成一个重叠数。
+### 再比较上游和旧品牌
+
+以下为离线读取 Git 的命令，使用与本文一起交付的 Docs 工具版本（不是旧品牌当时固定的 CI 文档）。**执行命令的客户端 Git 对象库**须能读旧上游、新上游、旧品牌及相关树和文件；独立上游克隆、导出目录或 `CLIENT_SNAPSHOT` 不能替代这些对象。部分克隆先核对象完整性，缺对象时停止，不自动联网补齐。输出写入本次已选证据目录；变量必须由实际固定提交及授权目录提供，不可照抄占位值。`OLD_BRAND`是升级前**已提交**品牌快照；未提交改动另归档差异及摘要，不能把两种口径混成一个重叠数。
 
 ```bash
 : "${OLD_UPSTREAM:?需实际提交}" "${NEW_UPSTREAM:?需实际提交}"
 : "${OLD_BRAND:?需升级前品牌提交}" "${EVIDENCE_DIR:?需本次证据目录}"
-export OLD_UPSTREAM NEW_UPSTREAM OLD_BRAND EVIDENCE_DIR
-python3 - <<'UPGRADE_AUDIT'
-import json, os, re, subprocess
-from pathlib import Path
-out=Path(os.environ['EVIDENCE_DIR']); out.mkdir(parents=True, exist_ok=True)
-def git(*args): return subprocess.check_output(['git',*args])
-old,new,brand=(os.environ[k] for k in ('OLD_UPSTREAM','NEW_UPSTREAM','OLD_BRAND'))
-for ref in (old,new,brand): git('cat-file','-e',ref+'^{commit}')
-diff_flags=['--no-ext-diff','--no-textconv','--find-renames=50%','-l0']
-def changed(a,b): return set(filter(None,git('diff',*diff_flags,'--name-only','-z',a,b).decode().split('\0')))
-up=changed(old,new); fork=changed(old,brand)
-imports={}
-for path in filter(None,git('ls-tree','-r','--name-only','-z',brand,'lib/xboard').decode().split('\0')):
-    if not path.endswith('.dart'): continue
-    text=git('show',brand+':'+path).decode()
-    for module in re.findall(r"(?:import|export)\s+['\"]package:fl_clash/([^'\"]+)",text):
-        target='lib/'+module
-        if not target.startswith('lib/xboard/'): imports.setdefault(target,[]).append(path)
-result={'old_upstream':old,'new_upstream':new,'old_brand':brand,'git_diff_flags':diff_flags,
-        'upstream_paths':sorted(up),'overlap_paths':sorted(up & fork),
-        'direct_imports':imports,'direct_import_changed_paths':sorted(up & set(imports)),
-        'limitation':'Only direct Dart package imports; exports, relative imports, native code, resources and new modules require manual review.'}
-(out/'diff-inputs.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
-(out/'upstream-name-status.txt').write_bytes(git('diff',*diff_flags,'--name-status',old,new))
-UPGRADE_AUDIT
+python3 -B ../Docs/tools/upgrade_inputs.py "$EVIDENCE_DIR" \
+  --create "$OLD_UPSTREAM" "$NEW_UPSTREAM" "$OLD_BRAND"
 ```
 
-统计固定重命名阈值50%且不限重命名候选数，禁用外部diff/textconv；name-only以重命名后的路径计数，旧路径保存在name-status。导入扫描是源码文本匹配而非Dart AST，可能包含注释示例，须人工确认。消费者筛选是快速定位而非完成审计：聚合providers导出、相对导入、原生通道、构建脚本、数据库及新增模块继续按基线F/P/S核对，不能丢弃剩余上游路径。
+[采集与复算工具](https://github.com/wvjh3z/proxy-suite-docs/blob/main/tools/upgrade_inputs.py)在首次创建时拒绝覆盖。复验根据 `diff-inputs.json` 中的三个完整提交重算四份输出，包括双方改名前后路径、重叠路径、直接导入预览和两份 name-status。工具固定路径转义和无颜色输出，显式 `--ignore-submodules=none` 防止本机配置漏掉 gitlink；子仓内部仍须另查。它证明记录与给定提交一致，不能验证提交选得对不对；先对照本批 README 中独立登记的三个 SHA。不要把 v0.9.5 历史 `baseline.json` 改名冒充新格式。
+
+`diff-inputs.json` 用于查看交集、改名旧路径和直接导入预览；`--changes` 读取 `upstream-paths.json`。从客户端根执行下例，`EVIDENCE_DIR` 沿用上一步的绝对路径。`CLIENT_SNAPSHOT` 指向独立 Git 检出。`STAGE=before` 对应刚冻结的旧品牌，`STAGE=candidate` 另需 `CANDIDATE_SHA` 指明实际候选的完整提交。两个阶段都要求 `lib/` 干净；首次用 `REPORT_MODE=create`（默认），复验同一报告用 `REPORT_MODE=check`。复验不重新执行上方采集块。以下命令使用 Bash。
+
+```bash
+(
+  set -e
+  : "${EVIDENCE_DIR:?需差异采集目录}" "${CLIENT_SNAPSHOT:?需独立检出}" "${STAGE:?需报告阶段}"
+  case "$STAGE" in before|candidate) ;; *) exit 2 ;; esac
+  expected=$(python3 -B ../Docs/tools/upgrade_inputs.py "$EVIDENCE_DIR" --check)
+  if [ "$STAGE" = candidate ]; then expected=${CANDIDATE_SHA:?需已核实的候选完整提交}; fi
+  actual=$(git -C "$CLIENT_SNAPSHOT" rev-parse --verify HEAD)
+  prefix=$(git -C "$CLIENT_SNAPSHOT" rev-parse --show-prefix)
+  if [ -n "$prefix" ] || [ "$actual" != "$expected" ]; then
+    echo "检出根目录或提交不符：$actual / $expected" >&2; exit 1
+  fi
+  dirty=$(git -C "$CLIENT_SNAPSHOT" status --porcelain --untracked-files=all -- lib)
+  if [ -n "$dirty" ]; then echo 'lib 有差异或未跟踪文件，不能生成干净快照报告' >&2; exit 1; fi
+  flags=$(git -C "$CLIENT_SNAPSHOT" ls-files -v -- lib)
+  if grep -qv '^H ' <<<"$flags"; then echo 'lib 存在跳过检查或异常索引项，请另用常规检出' >&2; exit 1; fi
+  report="$EVIDENCE_DIR/brand-dependencies-$STAGE.json"
+  case "${REPORT_MODE:-create}" in
+    create) test ! -e "$report" && test ! -L "$report" || { echo '报告已存在，请改用 check 或另选目录' >&2; exit 1; }
+            mode=() ;;
+    check)  test -f "$report" || { echo '缺少待复验报告' >&2; exit 1; }
+            mode=(--check) ;;
+    *) echo 'REPORT_MODE 只能是 create 或 check' >&2; exit 2 ;;
+  esac
+  python3 -B ../Docs/tools/report_brand_dependencies.py --client "$CLIENT_SNAPSHOT" \
+    --changes "$EVIDENCE_DIR/upstream-paths.json" --output "$report" "${mode[@]}"
+  python3 -B - "$report" "$EVIDENCE_DIR/diff-inputs.json" "$expected" "$CLIENT_SNAPSHOT" <<'CHECK_REPORT'
+import json, pathlib, sys
+sys.path.insert(0, '../Docs/tools')
+from upgrade_inputs import verify_report
+path, inputs = map(pathlib.Path, sys.argv[1:3])
+report, frozen = (json.loads(p.read_bytes()) for p in (path, inputs))
+print('报告 SHA-256', verify_report(pathlib.Path(sys.argv[4]), frozen, path, sys.argv[3]))
+edges = report['direct_dependencies']
+missing = {e['target'] for e in edges if not e['target_in_scan']}
+missing.update(t['path'] for e in edges for t in e['export_part_candidates'] if not t['in_scan'])
+if missing:
+    sys.exit('缺少导入或导出目标，确认缺文件或未纳入报告的依赖：' + str(sorted(missing)))
+used = {e['target'] for e in edges} | {t['path'] for e in edges for t in e['export_part_candidates']}
+print('另查改名前路径命中', sorted(used & {r['from'] for r in frozen['upstream_renames']}))
+CHECK_REPORT
+)
+```
+
+候选仍在适配、尚无提交时，改用[工作区预览](#包含未跟踪文件的工作区预览)。标准报告工具按 `git ls-files lib` 读磁盘内容，未跟踪和被忽略的新文件未必入表；逐个另查，不能仅凭退出码或零诊断认定覆盖完整。不得为凑齐输入擅自提交、暂存、清理或覆盖历史报告。
+
+**改名和子模块另查**：`--find-renames=50% -l0` 下 `overlap_paths` 仍按新路径计数；同时查 `additional_old_path_overlap` 和双方改名表，按新旧名查调用、资源和测试。Git 未识别的迁移还可能是删除加新增。对每个变动的 gitlink，在子模块仓库按主仓两端记录的 SHA 比较，不能以当前子模块 HEAD 或工作树代替。下例对现有两个子模块执行；新增、移除或迁址时先用 `git ls-tree -r` 检查两端 `160000` 条目并按实际路径调整。缺对象记录待验，不把父仓一行变动当作已核完子模块。
+
+```bash
+(
+  set -e
+  : "${OLD_UPSTREAM:?需旧上游完整提交}" "${NEW_UPSTREAM:?需新上游完整提交}"
+  for module in core/Clash.Meta plugins/prism_ui; do
+    old=$(git rev-parse --verify "$OLD_UPSTREAM:$module")
+    new=$(git rev-parse --verify "$NEW_UPSTREAM:$module")
+    prefix=$(git -C "$module" rev-parse --show-prefix)
+    test -z "$prefix"
+    printf '%s %s -> %s\n' "$module" "$old" "$new"
+    git -C "$module" diff --no-ext-diff --no-textconv --no-renames --name-status "$old" "$new"
+  done
+)
+```
+
+按[升级证据归档](MATERIALS.md#升级证据归档)把每组路径映射到有依据的编号。归属待确认时填关联编号、状态“待确认”、原因和下一步。找不到合适编号时先在候选基线补登记独立新项和九列记录；归属未定前保持阻塞，不用“未分类”冒充编号。优先看旧名命中、未改消费者、平台原生与新模块；首次扫描未命中也要查生产调用。见[本次跨仓演练](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.5/README.md#改名与子模块反查)。
+
+### 从变化路径反查行为
+
+差异采集回答“改了哪些路径”，[九列记录](UPGRADING.md#逐项登记与漏项检查)回答“品牌行为是否保留”。两者之间要有映射。按[本批实例](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.5/behavior-differences.md#上游路径反查表)，在本次 `behavior-differences.md` **独立的二级章节**写映射，不混入九列记录。以下只示意格式：
+
+```markdown
+## 上游路径反查表
+
+比较输入：`旧上游完整提交 / 新上游完整提交 / 旧品牌完整提交`
+
+| 路径或目录 | 数量 | 反查编号 | 状态 | 复核依据或下一步 |
+| --- | ---: | --- | --- | --- |
+| `目录/`、`独立文件` | 3 | F01、P01 | 候选 | 说明待查的具体入口 |
+| `旧路径 → 新路径` | 1 | F04、S01 | 待确认 | 写明替代入口及缺失证据 |
+```
+
+按三个 SHA 和 Git 差异重写示例。目录以 `/` 结尾；精确路径与目录不交叉，规则不能空命中。改名和发生变化的 gitlink 必须单列，不让目录兜底。每个改名对按新路径计一次，旧名仍需查调用。路径多时按同一组核查条件归并，编号用 `、` 分隔；状态限 `候选`、`已审`、`待确认`。若一组中某个分支仍未判断，不把整组写成已审。映射表放在该节末尾，不插入空行或注释。
+
+新升级交付前，先从两个检出各用同一版[编号检查](UPGRADING.md#逐项登记与漏项检查)核对同一个 `RECORD`，交换 `OTHER_BASELINE` 并保存两次结果；再从能读取三个固定 Git 对象、平级 Docs 工具及两份基线的客户端根执行下方路径检查。单份基线只用于历史回放或适配前预览。路径检查不读取九列行为结论，不能单独作为交付门槛。
+
+```bash
+# 与上一条编号检查使用同份记录；OTHER_BASELINE 指向另一侧。
+index_args=()
+if [[ -n ${ENTRY_SECTION:-} ]]; then index_args=(--entry-section "$ENTRY_SECTION"); fi
+python3 -B ../Docs/tools/check_upgrade_paths.py \
+  "${EVIDENCE_DIR:?需差异采集目录}" "${RECORD:?需本批行为差异记录绝对路径}" \
+  --baseline docs/maintainers/UPGRADE_BASELINE.md \
+  --baseline "${OTHER_BASELINE:?需另一检出基线绝对路径}" "${index_args[@]}"
+```
+
+它核对差异材料、比较提交、路径数量、遗漏与重复、改名两端、gitlink 以及两份基线中的编号。输出按状态统计**路径数**，不是通过数。它不会验证每条调用证据是否充分、子模块内部是否查完或用户是否接受风险。旧上游未动但 SDK、工具链、品牌配置有变化的升级，不造虚假上游差异；该步标明不适用，另列实际变化来源和受影响编号。
+
+**反向核对归组**：路径全覆盖仍可能分错功能。例如 `lib/state.dart` 已归启动组，也要从 `GlobalState.ua` 反查 F28。逐一查旧、新生产入口和改名前路径，补入所在组的候选编号。不要为消除差异把所有编号塞进每组；同名异义或不可达也要留排除证据。再沿未修改的消费者查接口、默认值和副作用。
+
+有[三列索引实例](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.5/behavior-differences.md#发布后工作区逐项反查)时，在上述 Bash 块前设置 `ENTRY_SECTION='## 发布后工作区逐项反查'`（换成本批实际二级标题）。同份记录内每个并集编号一行，例如 ``| F28 | `lib/state.dart` GlobalState.ua | 另验请求头 |``，第二列只将仓库相对文件路径放入反引号，旧新路径可并列，第三列留给回归。工具检查索引编号与变化路径的交集，改名前路径追至新名；不会发现索引自身漏写的文件，也不核查符号语义。无此索引时不设变量，手工记录交叉核对依据。历史重放用当批基线，不能用日后增删过编号的基线替代。
+
+### 包含未跟踪文件的工作区预览
+
+**用途**：找未提交改动和入口变化，不覆盖干净快照报告。从待扫描的客户端根执行，`EVIDENCE_DIR` 指向已通过上面 `before` 复验的本批绝对目录；命令会再次核对旧品牌报告及其 Git 树。默认只新建 `brand-worktree-preview.json`。要比较两侧 `brand_paths`，分别在旧品牌和候选根运行此块，使用同一批目录，设置不同的 `PREVIEW_NAME`（如 `before-preview.json` 和 `candidate-preview.json`），两侧都须能读取上述对象及平级 Docs 工具。标准依赖报告没有 `brand_paths`。两份预览的 `old_brand` 和 `before_report_sha256` 应相同，`client_head` 各自对应实际检出；不能把工作区结果当干净版本。报告只含路径、摘要和引用位置，不导出源码。确认待扫路径属于这次授权；忽略目录、子模块、其他语言和生成环境仍须另查。
+
+```bash
+python3 -B - "${EVIDENCE_DIR:?需差异采集目录}" "${PREVIEW_NAME:-brand-worktree-preview.json}" <<'PREVIEW'
+import json, pathlib, subprocess, sys
+sys.path.insert(0, '../Docs/tools')
+import report_brand_dependencies as deps
+from upgrade_inputs import verify, verify_report
+root = pathlib.Path.cwd()
+out = pathlib.Path(sys.argv[1])
+name = sys.argv[2]
+if pathlib.Path(name).name != name or not name.endswith('.json'):
+    sys.exit('PREVIEW_NAME 只能是本目录的新 JSON 文件名')
+frozen = verify(root, out)
+before_hash = verify_report(root, frozen, out/'brand-dependencies-before.json', frozen['old_brand'])
+def paths(*args):
+    raw = subprocess.check_output(['git', *args, '-z', '--', 'lib'])
+    return {p for p in raw.decode().split('\0') if p.endswith('.dart')}
+if subprocess.check_output(['git','ls-files','--unmerged','-z','--','lib']):
+    sys.exit('lib 中仍有未合并条目，不能生成工作区预览')
+tracked = paths('ls-files', '--cached')
+new = paths('ls-files', '--others', '--exclude-standard')
+deleted = paths('ls-files', '--deleted')
+files = sorted((tracked - deleted) | new)
+sources, errors = deps.read_sources(root, files)
+if errors or not files or len(sources) != len(files):
+    sys.exit(f'输入不完整：{errors}')
+report = deps.analyze(sources, frozen['upstream_paths'])
+if report['diagnostics']:
+    sys.exit(str(report['diagnostics']))
+reverse, graph = [], {}
+for p, source in sources.items():
+    graph[p] = set()
+    for d in deps.directives(source):
+        target = deps.resolve(p, d['uri'])
+        if target:
+            graph[p].add(target)
+        if not p.startswith('lib/xboard/') and target and target.startswith('lib/xboard/'):
+            reverse.append([p, target])
+if 'lib/main.dart' not in graph:
+    sys.exit('主入口不存在；先确认该版本真实入口')
+seen, queue = set(), ['lib/main.dart']
+while queue:
+    current = queue.pop()
+    if current not in seen:
+        seen.add(current)
+        queue.extend(graph.get(current, ()))
+brand = {p for p in sources if p.startswith('lib/xboard/')}
+report['brand_paths'] = sorted(brand)
+report['outside_main_graph'] = sorted(brand - seen)
+report['missing_local_targets'] = sorted(set().union(*graph.values()) - set(sources))
+report['scope'] = 'worktree preview: non-ignored lib Dart plus tracked files still present'
+report['inputs'] = {
+    'client_head': subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
+    'old_brand': frozen['old_brand'], 'before_report_sha256': before_hash,
+    'upstreams': [frozen['old_upstream'], frozen['new_upstream']],
+    'staged': sorted(paths('diff','--cached','--no-renames','--name-only','HEAD')),
+    'unstaged': sorted(paths('diff','--no-renames','--name-only')),
+    'untracked': sorted(new), 'missing_from_disk': sorted(deleted),
+    'dart_files': len(files), 'source_digest': deps.source_digest(sources)}
+report['reverse_directives'] = reverse
+with (out/name).open('x',encoding='utf-8') as f:
+    json.dump(report, f, ensure_ascii=False, indent=2)
+print(report['inputs'], report['summary'], '反向引用', len(reverse))
+print('主入口图外', report['outside_main_graph'], '本地目标缺失', report['missing_local_targets'])
+PREVIEW
+```
+
+先查 `missing_local_targets`。对照两侧 `brand_paths` 的集合差，逐项解释新增、移动、删除；分别从 `outside_main_graph` 找保留实现、测试专用及其他入口。后者从 `lib/main.dart` 递归跟随本包 Dart 指令，包含条件分支，与只沿 export/part 统计底座候选的口径不同。检查 `direct_dependencies` 的 `target_in_scan` 及闭包的 `in_scan`，再对照 `reverse_directives` 和 F 项。即便没有诊断，整文件入图也不能证明其中每个方法都被调用。查 `show/hide`、真实调用者、平台条件及原生注册。见[发布后的依赖复算](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.5/README.md#发布后工作区依赖变化)。
 
 ## 合并升级成果到 main
 
@@ -212,16 +408,31 @@ UPGRADE_AUDIT
 
 ## 品牌底座依赖报告（只读）
 
-升级与共享配置审查先查[依赖、配置和可达性清单](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.2/DEPENDENCY_CONFIG_REACHABILITY.md)。按其中命令在Docs执行Python报告或--check，只读客户端已追踪Dart源码，不调用Flutter、不创建原生资产、不改变check_seam_imports禁止范围。源码或导入变化后重新生成并审阅差异；候选导出闭包不是实际调用证明，具体字段/平台副作用继续人工核对。
+先查[升级差异采集](#升级差异采集)和[本次升级证据](https://github.com/wvjh3z/proxy-suite-docs/tree/main/evidence/upgrade-v0.9.5)。`brand-dependencies-before.json` 与 `brand-dependencies-candidate.json` 对应不同工作区，两份输入的 `client_head` 都是 `aa0dd07d`，但候选含 298 条 `dirty_lib_paths`。检查时先对照 `inputs`，不能用当前主线替代候选，也不能从 HEAD 单独重建候选树。
+
+候选源码摘要可用 `5b81d4e3` 复算，但干净检出不会带有当时的工作区差异。A62/B63 使用独立的[发行报告和复算命令](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.5/README.md#升级输入复算与发行对照2026-12-19)。`--check` 忽略 `client_head`，仍比较工作区差异与输入摘要。
+
+以下命令只用于 `../XFlclash` 为干净的 `aa0dd07d` 时，在平级 Docs 根目录执行。新比较必须使用独立输出，不能覆盖冻结报告。导入闭包不证明功能可达，还要查实际调用及平台副作用。
+
+```bash
+evidence=evidence/upgrade-v0.9.5
+python3 tools/report_brand_dependencies.py --client ../XFlclash --changes "$evidence/upstream-paths.json" --output "$evidence/brand-dependencies-before.json" --check
+```
 
 ## 升级守卫执行与资源边界
 
-pre-commit 对非空提交检查索引中的锚点，并核对索引、工作树和未忽略的未跟踪路径。模块 CI 仍需手动触发。升级验收在已授权测试主机完成依赖准备后，从客户端根目录执行：
+pre-commit 对非空提交检查索引中的锚点，并核对索引、工作树和未忽略的未跟踪路径。模块 CI 仍需手动触发。升级验收在已授权测试主机完成依赖准备后，从对应候选的**真实 Git 检出根目录**执行。导出快照可能没有 Git 历史或继承外层仓库，不能在那里跑白名单。当前 v0.9.5 固定值见 [CI](../../.github/workflows/xboard-ci.yml)：`deba70d80d2af509171f9c6465de9d14719f0399`；新升级换成当次已核实的上游。
 
 ```bash
-: "${UPSTREAM_BASELINE:?填写已核对的真实上游提交，不得用品牌HEAD}"
-dart --packages=.dart_tool/package_config.json tool/check-line-anchors.dart
-dart --packages=.dart_tool/package_config.json tool/check-seam-whitelist.dart --baseline "$UPSTREAM_BASELINE"
+(
+  set -e
+  : "${UPSTREAM_BASELINE:?填写已核对的真实上游提交，不得用品牌HEAD}"
+  git rev-parse --verify HEAD
+  test -z "$(git rev-parse --show-prefix)"
+  git rev-parse --verify --end-of-options "$UPSTREAM_BASELINE^{commit}"
+  dart --packages=.dart_tool/package_config.json tool/check-line-anchors.dart
+  dart --packages=.dart_tool/package_config.json tool/check-seam-whitelist.dart --baseline "$UPSTREAM_BASELINE"
+)
 ```
 
-保存实际源码、Docs引用、基线和退出结果；缺环境明确待验，不在本机恢复工具链。守卫通过只证明其检查范围；最终图标核验见BUILD_RELEASE的资源验收层级，设备效果另验。正式产物格式以tool/release_pipeline.py为准：Linux ARM64为deb及AppImage；workflow头部旧“仅deb”注释待代码维护任务修正，本次不修改工作流。
+保存实际源码、Docs引用、基线和退出结果；缺环境明确待验，不在本机恢复工具链。守卫通过只证明其检查范围；最终图标核验见BUILD_RELEASE的资源验收层级，设备效果另验。正式产物格式以tool/release_pipeline.py为准：Linux ARM64 为 DEB 及 AppImage，RPM 仅在 Linux AMD64 发行。

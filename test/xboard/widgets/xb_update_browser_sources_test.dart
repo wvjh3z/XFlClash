@@ -12,6 +12,8 @@ import 'package:fl_clash/xboard/providers/xboard_connectivity_provider.dart';
 import '../../_fixtures/fake_connectivity.dart';
 import 'package:fl_clash/xboard/services/xb_apk_downloader.dart';
 import 'package:fl_clash/xboard/providers/update_diagnostic.dart';
+import 'package:fl_clash/xboard/providers/xboard_providers.dart';
+import '../_update_check_fixture.dart';
 import 'package:fl_clash/xboard/services/xb_update_probe.dart';
 import 'package:fl_clash/xboard/services/xb_update_region.dart';
 import 'package:fl_clash/xboard/widgets/xb_update_dialog.dart';
@@ -58,13 +60,14 @@ void main() {
 
   Future<void> pump(WidgetTester tester, _Probe probe, {
     String changelog = '', void Function(Rect)? onPrompt,
-    bool inApp = false, int count = 3, void Function()? lookupStarted,
+    bool inApp = false, bool force = false, int count = 3, void Function()? lookupStarted,
     void Function(List<String>)? downloaded,
     XbUpdateDownload? download,
     FakeConnectivity? connectivity,
     Brightness brightness = Brightness.light,
     ValueNotifier<double>? textScale,
     List<String>? urls,
+    Future<AppUpdateModel?> Function()? check,
   }) async {
     final links = connectivity ?? FakeConnectivity();
     if (connectivity == null) addTearDown(links.close);
@@ -88,13 +91,244 @@ void main() {
         AppUpdateModel(versionCode: 99, versionName: 'fixture', region: 'unknown',
           downloads: (urls ?? List.generate(count, (i) => 'https://s$i.invalid/file'))
               .map((url) => AppDownload(url: url, region: 'unknown')).toList(),
-          sha256: '', changelog: changelog, force: false)),
+          sha256: '', changelog: changelog, force: force)),
     ))))));
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
+    if (check != null) {
+      final scope = ProviderScope.containerOf(tester.element(find.byType(AlertDialog)), listen: false);
+      await installUpdateCheck(tester, scope, check);
+    }
     onPrompt?.call(tester.getRect(dialogSurface()));
     await tester.tap(find.text('立即更新'));
     await tester.pump();
+  }
+
+  const replacement = AppUpdateModel(
+    versionCode: int.fromEnvironment('XB_BUILD_NUMBER', defaultValue: 0) + 1,
+    versionName: 'next', region: 'unknown', sha256: '', changelog: '', force: false,
+    downloads: [
+      AppDownload(url: 'https://new.invalid/file', region: 'unknown'),
+      AppDownload(url: 'https://other.invalid/file', region: 'unknown'),
+    ],
+  );
+  final requiredUpdate = AppUpdateModel(
+    versionCode: replacement.versionCode, versionName: replacement.versionName,
+    region: 'unknown', sha256: '', changelog: '', force: true,
+    downloads: replacement.downloads,
+  );
+
+  Future<void> expectBlocked(WidgetTester t) async {
+    expect(find.text('以后再说'), findsNothing);
+    await t.tapAt(const Offset(4, 4));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.byType(AlertDialog), findsOneWidget);
+  }
+
+  testWidgets('D11 browser follows external force changes without reopening', (t) async {
+    await pump(t, _Probe(), check: () async => replacement);
+    await t.pumpAndSettle();
+    final scope = ProviderScope.containerOf(t.element(find.byType(AlertDialog)), listen: false);
+    final updates = scope.read(availableUpdateProvider.notifier);
+    updates.set(requiredUpdate, prompt: false);
+    await t.pumpAndSettle();
+    await expectBlocked(t);
+    updates.set(replacement, prompt: false);
+    await t.pumpAndSettle();
+    await t.tap(find.text('以后再说'));
+    await t.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(launcher.urls, hasLength(1));
+  });
+
+  testWidgets('D11 forced fallback recovers from selection error and can recheck', (t) async {
+    final probe = _Probe();
+    var checks = 0;
+    await pump(t, probe, inApp: true, check: () async => ++checks < 3 ? requiredUpdate : null);
+    await t.pumpAndSettle();
+    final hold = probe.hold = Completer<List<String>>();
+    await t.tap(find.text('浏览器下载'));
+    await t.pump();
+    expect(probe.inputs, hasLength(2));
+    hold.completeError(Exception('fixture'));
+    await t.pumpAndSettle();
+    expect(find.text('无法准备更新，请重试'), findsOneWidget);
+    await expectBlocked(t);
+    await t.tap(find.text('重试'));
+    await t.pumpAndSettle();
+    expect(checks, 3);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(launcher.urls, isEmpty);
+  });
+
+  testWidgets('D11 download blocks dismissal even when force is lifted', (t) async {
+    final pending = Completer<DownloadResult>();
+    var started = false;
+    await pump(t, _Probe(), force: true, inApp: true, check: () async => replacement,
+      download: ({required urls, required onProgress, cancelToken, requestLinuxExit}) {
+        started = true;
+        return pending.future;
+      });
+    await t.pump();
+    expect(started, isTrue);
+    await expectBlocked(t);
+    pending.complete(DownloadResult.networkError);
+    await t.pumpAndSettle();
+    await t.tapAt(const Offset(4, 4));
+    await t.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  for (final inApp in [false, true]) {
+    final retry = inApp ? '重试' : '重新打开';
+    testWidgets('D11 $retry refreshes force in both directions', (t) async {
+      var checks = 0;
+      await pump(t, _Probe(), inApp: inApp, check: () async =>
+          ++checks == 1 ? requiredUpdate : replacement);
+      await t.pumpAndSettle();
+      expect(find.text('此为重要更新，必须更新后使用'), findsOneWidget);
+      await expectBlocked(t);
+      await t.tap(find.text(retry));
+      await t.pumpAndSettle();
+      expect(checks, 2);
+      expect(find.text('此为重要更新，必须更新后使用'), findsNothing);
+      expect(find.text('以后再说'), findsOneWidget);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('D11 initially forced dialog allows dismissal after downgrade, inApp=$inApp', (t) async {
+      await pump(t, _Probe(), force: true, inApp: inApp, check: () async => replacement);
+      await t.pumpAndSettle();
+      expect(find.text('以后再说'), findsOneWidget);
+      if (inApp) {
+        await t.tap(find.text('以后再说'));
+      } else {
+        await t.tapAt(const Offset(4, 4));
+      }
+      await t.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('D11 $retry preserves force on check failure and exits on withdrawal', (t) async {
+      var checks = 0;
+      launcher.answer = (_) async => false;
+      await pump(t, _Probe(), inApp: inApp, force: true, check: () async {
+        if (++checks == 1) return requiredUpdate;
+        if (checks == 2) throw NetworkException('fixture');
+        return null;
+      });
+      await t.pumpAndSettle();
+      await t.tap(find.text(retry));
+      await t.pumpAndSettle();
+      expect(checks, 2);
+      await expectBlocked(t);
+      final launches = launcher.urls.length;
+      await t.tap(find.text(inApp ? '浏览器下载' : '换下一条'));
+      await t.pumpAndSettle();
+      expect(checks, 3);
+      expect(launcher.urls.length, launches);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('failed check is not a withdrawal, inApp=$inApp', (t) async {
+      final probe = _Probe();
+      var downloads = 0;
+      await pump(t, probe, inApp: inApp, check: () async => throw NetworkException('fixture'),
+          downloaded: (_) => downloads++);
+      await t.pumpAndSettle();
+      expect(probe.inputs.single.first, 'https://s0.invalid/file');
+      expect(downloads, inApp ? 1 : 0);
+      expect(launcher.urls.length, inApp ? 0 : 1);
+      expect(find.byType(AlertDialog), findsOneWidget);
+    });
+
+    testWidgets('confirmed withdrawal prevents selection and handoff, inApp=$inApp', (t) async {
+      final probe = _Probe();
+      var downloads = 0;
+      await pump(t, probe, inApp: inApp, check: () async => null,
+          downloaded: (_) => downloads++);
+      await t.pumpAndSettle();
+      expect(probe.inputs, isEmpty);
+      expect(downloads, 0);
+      expect(launcher.urls, isEmpty);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('withdrawal during GET discards late URLs, inApp=$inApp', (t) async {
+      final probe = _Probe()..hold = Completer<List<String>>();
+      var downloads = 0;
+      await pump(t, probe, inApp: inApp, check: () async => replacement,
+          downloaded: (_) => downloads++);
+      await t.pump();
+      expect(probe.inputs.single.first, 'https://new.invalid/file');
+      final c = ProviderScope.containerOf(t.element(find.byType(AlertDialog)), listen: false);
+      c.read(availableUpdateProvider.notifier).clear();
+      probe.hold!.complete(probe.inputs.single);
+      await t.pumpAndSettle();
+      expect(probe.cancelled, isTrue);
+      expect(downloads, 0);
+      expect(launcher.urls, isEmpty);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+  }
+  testWidgets('browser keeps order until the server replaces the mirror set', (t) async {
+    final probe = _Probe();
+    var checks = 0;
+    await pump(t, probe, check: () async => ++checks < 3 ? replacement : AppUpdateModel(
+      versionCode: replacement.versionCode, versionName: 'next', region: 'unknown',
+      downloads: const [AppDownload(url: 'https://latest.invalid/file', region: 'unknown')],
+      sha256: '', changelog: '', force: false,
+    ));
+    await t.pumpAndSettle();
+    await t.tap(find.text('换下一条'));
+    await t.pumpAndSettle();
+    expect(probe.inputs.length, 1);
+    await t.tap(find.text('重新打开'));
+    await t.pumpAndSettle();
+    expect(probe.inputs.length, 2);
+    expect(launcher.urls, [
+      'https://other.invalid/file', 'https://new.invalid/file', 'https://latest.invalid/file',
+    ]);
+  });
+
+  testWidgets('a withdrawal during download cancels the transfer', (t) async {
+    final pending = Completer<DownloadResult>();
+    late bool Function() cancelled;
+    await pump(t, _Probe(), inApp: true, check: () async => replacement,
+      download: ({required urls, required onProgress, cancelToken, requestLinuxExit}) {
+        cancelled = () => cancelToken!.isCancelled;
+        return pending.future;
+      });
+    await t.pump();
+    expect(cancelled(), isFalse);
+    final c = ProviderScope.containerOf(t.element(find.byType(AlertDialog)), listen: false);
+    c.read(availableUpdateProvider.notifier).clear();
+    expect(cancelled(), isTrue);
+    pending.complete(DownloadResult.networkError);
+    await t.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(c.read(updateDiagnosticProvider), isNull);
+  });
+  for (final action in ['浏览器下载', '重新打开', '换下一条', '重试']) {
+    testWidgets('a revoked mirror is not used by $action', (t) async {
+      final probe = _Probe();
+      var checks = 0;
+      final inApp = action == '浏览器下载' || action == '重试';
+      await pump(t, probe, inApp: inApp, check: () async => ++checks == 1 ? replacement : null);
+      await t.pumpAndSettle();
+      expect(launcher.urls, inApp ? isEmpty : ['https://other.invalid/file']);
+      await t.tap(find.text(action));
+      await t.pumpAndSettle();
+      expect(checks, 2);
+      expect(probe.inputs.length, 1);
+      expect(launcher.urls.length, inApp ? 0 : 1);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
   }
 
   for (final (result, message) in [

@@ -7,6 +7,7 @@ import 'package:fl_clash/xboard/models/xb_result.dart';
 import 'package:fl_clash/xboard/providers/account_refresh.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_connectivity_provider.dart';
+import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_connect_orb.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_home_quota.dart';
@@ -18,6 +19,7 @@ import 'package:mocktail/mocktail.dart';
 
 import '../../golden/golden_environment.dart';
 import '../../golden/shell_fixture.dart';
+import '../../_update_check_fixture.dart';
 
 class _Api extends Mock implements XboardService, XboardDisplayReads {}
 
@@ -33,6 +35,61 @@ const plan = XbDomainSubscription(
 
 void main() {
   setUpAll(loadGoldenFonts);
+  test('late completion cannot unlock the next account', () {
+    final c = ProviderContainer();
+    addTearDown(c.dispose);
+    final auth = c.read(authStateProvider.notifier);
+    auth.markAuthenticated();
+    final releaseA = c.read(accountRefreshBusyProvider.notifier).acquire()!;
+    auth.markUnauthenticated();
+    auth.markAuthenticated();
+    final gate = c.read(accountRefreshBusyProvider.notifier);
+    final releaseB = gate.acquire()!;
+    releaseA();
+    expect(gate.acquire(), isNull);
+    releaseB();
+    expect(c.read(accountRefreshBusyProvider), isFalse);
+  });
+  testWidgets('Mine keeps the shared manual gate while only its version query is pending', (t) async {
+    final service = _Api();
+    var reads = 0;
+    when(service.getDisplaySubscription).thenAnswer((_) async {
+      reads++;
+      return const XbSuccess(plan);
+    });
+    when(service.getCommissionRate).thenAnswer((_) async => const XbSuccess(10));
+    await pumpShell(t, core: CoreStatus.disconnected, mobile: true,
+        size: const Size(390, 900), service: service, useServiceProfile: true);
+    final c = ProviderScope.containerOf(t.element(refresh), listen: false);
+    final version = Completer<sdk.AppUpdateModel?>();
+    var checks = 0;
+    await installUpdateCheck(t, c, () {
+      checks++;
+      return version.future;
+    });
+    expect(await c.read(authStateProvider.notifier).completeAuthentication(), isTrue);
+    await t.pump();
+    await t.tap(find.text('我的').last);
+    await t.pumpAndSettle();
+    final before = reads;
+    await t.tap(find.text('刷新信息'));
+    await t.pump();
+    await t.pump();
+    expect(checks, 1);
+    expect(reads, before + 1);
+    expect(c.read(accountCooldownProvider), 0);
+    await t.tap(find.text('首页').last);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(refresh);
+    await t.pump();
+    expect(reads, before + 1);
+    version.complete(null);
+    await t.pump();
+    await t.pump();
+    expect(c.read(accountCooldownProvider), 60);
+    await t.pumpWidget(const SizedBox());
+  });
   for (final width in [300.0, 390.0, 1280.0]) {
     testWidgets('球两侧刷新、失败重试与冷却不移动其他内容 $width', (t) async {
       final api = _Api();

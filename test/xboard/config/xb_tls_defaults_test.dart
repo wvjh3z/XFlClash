@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:fl_clash/common/constant.dart';
 import 'package:fl_clash/common/migration.dart';
+import 'package:fl_clash/enum/enum.dart' show GeneralOverrideKey;
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/config/xb_tls_defaults.dart';
@@ -125,6 +126,23 @@ void main() {
             config = await launch();
             expect(config.themeProps.themeMode, selected);
           }
+        });
+      }
+      for (final fault in ['false', 'lost', 'throw']) {
+        test('first IPv6 marker $fault: retry from disk before UI handoff', () async {
+          final store = await reopen();
+          disk.faultKey = 'xb_ipv6_default_applied_v1';
+          disk.fault = fault;
+          await expectLater(boot(store), throwsStateError);
+          disk.fault = null;
+          final next = await reopen();
+          expect(next.prefs.getBool(xbInitialTlsPendingKey), isTrue);
+          final config = await boot(next);
+          expect(config.patchClashConfig.ipv6, isTrue);
+          expect(config.patchClashConfig.generalOverrideKeys, contains(GeneralOverrideKey.ipv6));
+          final saved = await reopen();
+          expect(saved.prefs.getBool('xb_ipv6_default_applied_v1'), isTrue);
+          expect(saved.prefs.containsKey(xbInitialTlsPendingKey), isFalse);
         });
       }
       test(

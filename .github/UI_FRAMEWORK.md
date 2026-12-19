@@ -159,7 +159,7 @@ Windows 品牌普通文字优先使用系统 Microsoft YaHei UI；其他平台�
 | 符号 | 原型 | 说明 |
 |---|---|---|
 | `XbInfoItem({icon, title, desc})` | `.modeexp` 数据 | 说明项数据模型。 |
-| `XbInfoSheet({title, subtitle, items})` | `modeInfoSheet`/`groupTypeInfoSheet` | 通用说明 sheet：标题居中 + 副标题 + 一组解释卡（42×42 品牌淡底图标）+ 品牌实心「知道了」。代理模式说明、节点类型说明共用。 |
+| `XbInfoSheet({title, subtitle, items})` | `takeover_info_sheet.dart` | 接管说明使用的 sheet，包含标题、副标题、解释卡和「知道了」。代理模式使用 `mode_info_dialog.dart` 的居中弹窗；节点类型说明已移除。 |
 
 ---
 
@@ -192,27 +192,24 @@ XbAsyncView(
 )
 ```
 **契约**：分支优先级固定 `retrying > loading > error > data`；纯函数式无副作用；`XbDomainError` 经 `resolveErrorText` 解析。
-**使用方**：plan_list / order_list / reset_traffic / order_payment。
+**使用示例**：套餐列表与详情、订单列表、流量重置、支付页和教程详情。
 
 ### 6.2 `XbSubmitGuard<T>`（xb_submit_guard.dart）
 提交态守卫 mixin。`submitting` 驱动 loading，`runSubmit(action)` 包提交。
 **契约**：永远终止（成功/失败/异常都复位）；重入安全；mounted 安全；异常 rethrow。
-**使用方**：login/register/forgot sheet、pending_order_section、order_payment。
+**使用示例**：认证表单、订单付款，以及「我的」官网和客服入口。
 
 ### 6.3 `XbCooldownGuard<T>`（xb_cooldown_guard.dart）
 验证码冷却倒计时 mixin。`cooldownSeconds` 驱动 UI，`startCooldown([n])` / `resetCooldown()`。
 **契约**：倒计时自动停；重入不叠加双 timer；立即解锁；mounted 安全；dispose 自动 cancel。
-**使用方**：register / forgot sheet。
+**使用示例**：注册与忘记密码表单，验证码流程见 `auth_verification_form.dart`。
 
 ### 6.4 导航防连点（`xbPush` 内置）
-`xbPush` 内置 **500ms 全局节流**：极短时间内的重复 push 视为连点（双击/狂点），只放行第一次，
-避免叠跳多层页面（曾出现「续费连点十次跳十层」）。`replace` 不节流（程序主动替换，非连点）。
-调用方无需关心，所有 `xbPush` 跳转自动免疫连点。
+`xbPush` 按 **Navigator 独立节流 500 ms**。同一导航栈只放行窗口内第一次普通 push，独立窗口和新导航栈互不阻塞。`replace` 不受此限制，也不更新时间戳。
 
 > **「点击后需先拉数据再跳转」统一模式**（§11 系统化修复）：不在当前页 `await` + 弹遮罩，
-> 而是**立即 `xbPush` 到目标页**，由目标页用 `XbAsyncView` 自己加载转圈。续费走
-> `PlanRenewLoader`（拉套餐 → 锁定当前套餐 → 渲染 `PlanDetailPage`），与「购买/更改」「流量重置」
-> 口径完全一致（都是立即跳转 + 目标页转圈）。这样既统一交互，又天然免疫连点（叠加 §6.4 节流）。
+> 而是**立即 `xbPush` 到目标页**，由目标页用 `XbAsyncView` 自己加载转圈。续费与流量重置是例外：
+> `openCurrentPlanRenew` 进入商店定位套餐，不直达详情或触发下单；`openCurrentTrafficReset` 原地展示须知。
 
 ### 6.5 后端富文本 HTML 渲染（套餐/教程正文，flutter_html）
 
@@ -263,7 +260,7 @@ XbFitText(xbYuan(p.amountYuan), alignment: Alignment.center, ...);          // �
 | 符号 | 说明 |
 |---|---|
 | `xbBrandColor()` | 取当前 flavor 品牌色。 |
-| `xbToast(context, message)` | 顶部/底部轻提示。 |
+| `xbToast(context, message)` | 居中浮层提示，显示 2 秒。 |
 | `xbConfirm(context, {title, message, confirmLabel, cancelLabel, destructive})` | 二次确认对话框，返回 `Future<bool>`。 |
 | `XbCenterToast`（xb_center_toast.dart） | 居中浮层提示；默认琥珀色，支持可选 title 与 XbToastTone（warning/info/success/error/neutral）。show 返回可选关闭回调，所属页面在换账号/离页时关闭自己的提示，不影响后来显示的另一条提示；默认调用方式保留。 |
 

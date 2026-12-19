@@ -288,8 +288,8 @@ class XbApkDownloader {
     }
   }
 
-  /// Linux（AppImage）：用新 AppImage 覆盖当前运行的 `$APPIMAGE` 文件 → chmod +x → 拉起新进程。
-  /// 仅在以 AppImage 形式运行时可行（环境变量 `APPIMAGE` 存在）；否则返回 installFailed（走浏览器）。
+  /// Linux：安装器核对 AppRun 标记、当前挂载及其运行时镜像。
+  /// 无法确认归属时返回 installFailed，由界面提示手动安装。
   static Future<DownloadResult> _installLinux(
     String downloadedPath,
     Future<void> Function() requestExit,

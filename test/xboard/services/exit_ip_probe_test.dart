@@ -56,28 +56,99 @@ class _Policy extends HttpOverrides {
 
 void main() {
   for (final host in ['chatgpt.com', 'www.cloudflare.com']) {
-    test('$host trace can win without IP format validation', () async {
+    test('$host trace accepts IPv6 after an invalid JSON address', () async {
       final transport = _Requests();
       final probe = XbExitIpProbe(dio: Dio()..httpClientAdapter = transport);
       final answer = probe.run();
       await transport.ready.future.timeout(const Duration(seconds: 2));
-      transport.answer('https://ipwho.is', {'ip': '203.0.113.1'});
+      transport.answer('https://ipwho.is', {'ip': 'invalid', 'country_code': 'CN'});
       await Future<void>.delayed(Duration.zero);
       expect(transport.closed, 0);
       transport.pending['https://$host/cdn-cgi/trace']!.complete(
-        ResponseBody.fromString('fl=abc\r\nip= displayed-value \r\nloc=hk\r\n', 200),
+        ResponseBody.fromString('fl=abc\r\nip= 2001:db8::1 \r\nloc=hk\r\n', 200),
       );
+      for (final request in transport.pending.values) {
+        if (!request.isCompleted) request.complete(ResponseBody.fromString('', 503));
+      }
       final result = await answer;
-      expect(result?.ip, 'displayed-value');
+      expect(result?.ip, '2001:db8::1');
       expect(result?.countryCode, 'HK');
       expect(transport.closed, 1);
     });
   }
 
+  for (final cancel in [false, true]) {
+    test('early IPv6 cannot beat later IPv4 or survive cancellation: $cancel', () async {
+      final transport = _Requests();
+      final probe = XbExitIpProbe(dio: Dio()..httpClientAdapter = transport);
+      final answer = probe.run();
+      await transport.ready.future;
+      transport.answer('https://ipwho.is', {'ip': '2001:db8::1', 'country_code': 'HK'});
+      await Future<void>.delayed(Duration.zero);
+      expect(transport.closed, 0);
+      if (cancel) probe.cancel();
+      transport.answer('https://api.myip.com', {'ip': '203.0.113.7', 'cc': 'JP'});
+      final winner = await answer;
+      expect(winner?.ip, cancel ? isNull : '203.0.113.7');
+      expect(winner?.countryCode, cancel ? isNull : 'JP');
+      expect(transport.closed, 1);
+    });
+  }
+
+  testWidgets('IPv6 fallback waits only for the existing round deadline', (tester) async {
+    final requests = _Requests(expected: 2);
+    final probe = XbExitIpProbe(
+      dio: Dio()..httpClientAdapter = requests,
+      sources: xbHomeExitIpSources.take(2).toList(),
+    );
+    final result = probe.run();
+    for (var i = 0; i < 20 && !requests.ready.isCompleted; i++) {
+      await tester.pump(const Duration(milliseconds: 1));
+    }
+    expect(requests.ready.isCompleted, isTrue);
+    requests.answer('https://ipwho.is', {'ip': '2001:db8::2', 'country_code': 'HK'});
+    await tester.pump(const Duration(milliseconds: 10));
+    await tester.pump(const Duration(seconds: 9));
+    expect(requests.closed, 0);
+    await tester.pump(const Duration(seconds: 1));
+    expect(requests.closed, 1);
+    expect((await result)?.ip, '2001:db8::2');
+  });
+
+  test('a region-only round can finish on the first valid IPv6', () async {
+    final requests = _Requests(expected: 7);
+    final probe = XbExitIpProbe(
+      dio: Dio()..httpClientAdapter = requests,
+      sources: xbLegacyExitIpSources,
+      preferIpv4: false,
+    );
+    final result = probe.run();
+    await requests.ready.future;
+    requests.answer('https://ipwho.is', {'ip': '2001:db8::9', 'country_code': 'JP'});
+    expect((await result.timeout(const Duration(seconds: 2)))?.countryCode, 'JP');
+    expect(requests.closed, 1);
+  });
+
+  test('invalid JSON and trace IPs cannot win even with a country', () async {
+    final transport = _Requests();
+    final result = XbExitIpProbe(dio: Dio()..httpClientAdapter = transport).run();
+    await transport.ready.future;
+    for (final s in xbHomeExitIpSources) {
+      if (s.trace) {
+        transport.pending[s.url]!.complete(
+          ResponseBody.fromString('ip=displayed-value\nloc=hk\n', 200),
+        );
+      } else {
+        transport.answer(s.url, {s.ipKey: '999.0.0.1', s.countryKey: 'HK'});
+      }
+    }
+    expect(await result, isNull);
+  });
+
   test('update country probe ignores valid IP without country', () async {
     final requests = _Requests(expected: 7);
     final dio = Dio()..httpClientAdapter = requests;
-    final probe = XbExitIpProbe(dio: dio, sources: xbLegacyExitIpSources, validateIp: true);
+    final probe = XbExitIpProbe(dio: dio, sources: xbLegacyExitIpSources);
     final result = probe.run();
     await requests.ready.future;
     requests.answer('https://ipwho.is', {'ip': '1.2.3.4'});
@@ -106,7 +177,7 @@ void main() {
         expect(parsed?.ip, ip);
         expect(parsed?.countryCode, 'HK');
       }
-      for (final ip in ['', '   ', null]) {
+      for (final ip in ['', '   ', null, 'host.test', '127.0.0.1:80', 'fe80::1%eth0']) {
         expect(
           source.parse({source.ipKey: ip, source.countryKey: 'CN'}),
           isNull,

@@ -34,6 +34,7 @@ final xbExitIpProvider =
 class XbExitIpNotifier extends Notifier<XbExitIpState> {
   XbExitIpProbe? _probe;
   Timer? _debounce;
+  Timer? _modeDelay;
   int _generation = 0;
   bool _needsRefresh = true;
 
@@ -46,6 +47,7 @@ class XbExitIpNotifier extends Notifier<XbExitIpState> {
       supportIp.value = null;
       _generation++;
       _debounce?.cancel();
+      _modeDelay?.cancel();
       _probe?.cancel();
       if (attached) tracker.detach();
     });
@@ -54,7 +56,13 @@ class XbExitIpNotifier extends Notifier<XbExitIpState> {
     ref.listen(suspendProvider, (_, _) => refresh());
     ref.listen(
       patchClashConfigProvider.select((s) => s.mode),
-      (_, _) => refresh(),
+      (_, _) {
+        // Core debounces configuration for 600 ms. A concurrent route or
+        // GLOBAL selection event must not shorten the mode-change wait.
+        _modeDelay?.cancel();
+        _modeDelay = Timer(const Duration(seconds: 1), _tryAutomaticProbe);
+        refresh();
+      },
     );
     ref.listen(
       patchClashConfigProvider.select((s) => s.mixedPort),
@@ -117,7 +125,12 @@ class XbExitIpNotifier extends Notifier<XbExitIpState> {
     _probe = null;
   }
 
-  /// Automatic triggers coalesce as in 0.8.93. Manual retry is immediate.
+  void _tryAutomaticProbe() {
+    if (_modeDelay?.isActive == true || _debounce?.isActive == true) return;
+    if (ref.mounted && ref.read(appVisibleProvider)) unawaited(_run(_generation));
+  }
+
+  /// Automatic triggers coalesce. Manual retry is immediate.
   void refresh({bool immediate = false, bool preserveResult = false}) {
     _needsRefresh = true;
     ref.read(supportExitIpProvider).value = null;
@@ -127,19 +140,16 @@ class XbExitIpNotifier extends Notifier<XbExitIpState> {
     // Route changes remain pending while hidden. Visibility alone does not
     // invalidate a successful result; cancelled/failed rounds still need work.
     _cancel();
-    final generation = _generation;
     if (!ref.read(appVisibleProvider)) {
       state = XbExitIpState(result: previousResult, networkChanged: changed);
       return;
     }
     state = XbExitIpState(loading: true, result: previousResult, networkChanged: changed);
     if (immediate) {
-      unawaited(_run(generation));
+      _modeDelay?.cancel();
+      unawaited(_run(_generation));
     } else {
-      _debounce = Timer(
-        const Duration(milliseconds: 300),
-        () => unawaited(_run(generation)),
-      );
+      _debounce = Timer(const Duration(milliseconds: 300), _tryAutomaticProbe);
     }
   }
 

@@ -13,7 +13,7 @@
 | 当前目录职责、旧路径和迁移规则 | [工作区路径](maintainers/WORKSPACE.md) |
 | 识别工作区、分支、仓库及执行权限 | [零上下文接手](maintainers/HANDOVER.md) |
 | 按F功能、P平台、S接缝、U未使用与UB-GAP局部缺口核对品牌行为和原版依赖 | [升级对照基线](maintainers/UPGRADE_BASELINE.md) |
-| 升级FlClash、SDK或原生插件 | [三个原则与升级流程](maintainers/UPGRADING.md) |
+| 升级 FlClash、SDK 或原生插件 | [区分正式版和未发布修订](maintainers/UPGRADE_BASELINE.md#从正式版到下一次冻结点) → [三个原则与逐项清单](maintainers/UPGRADING.md#逐项登记与漏项检查) → [差异采集](maintainers/WORKFLOWS.md#升级差异采集) → [合并与发布门槛](maintainers/ACCEPTANCE.md#升级合并与发布门槛) |
 | 改代码、查日志、跑检查、提交或构建 | [维护流程](maintainers/WORKFLOWS.md) |
 | GitHub/远端主机/Sentry访问条件 | [访问与环境](maintainers/ACCESS.md) |
 | 配置由谁覆盖、何时生效 | [配置来源](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONTRACTS.md#配置来源与生效顺序) |
@@ -22,7 +22,7 @@
 | 认证、订阅、支付和刷新回归步骤 | [业务回归手册](https://github.com/wvjh3z/proxy-suite-docs/blob/main/runbooks/BUSINESS_REGRESSION.md) |
 | 教程、客服、安装器和原生专项回归 | [平台回归手册](https://github.com/wvjh3z/proxy-suite-docs/blob/main/runbooks/PLATFORM_REGRESSION.md) |
 | 构建失败 | [版本化失败经验](build-failures/README.md) |
-| 查已找到的成品、符号证据及恢复缺口 | [实际材料索引](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/material-inventory-20261029/README.md) |
+| 查已找到的成品、符号证据及恢复缺口 | [A62/B63 批次与资产索引](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.5/release-a62-b63.md) · [2026-10-29 历史盘点](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/material-inventory-20261029/README.md) |
 | 查当前未关闭问题、成品及设备验收 | [当前交付表](https://github.com/wvjh3z/proxy-suite-docs/blob/main/STATUS.md#当前交付与设备验收概览)及[缺口索引](https://github.com/wvjh3z/proxy-suite-docs/blob/main/STATUS.md#当前缺口索引) |
 
 ## 谁维护哪类事实

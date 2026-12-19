@@ -23,7 +23,109 @@ class _UnknownConnectivity extends FakeConnectivity {
       throw StateError('unavailable platform query');
 }
 
+class _NetworkStream extends FakeConnectivity {
+  _NetworkStream() : super(initial: const [ConnectivityResult.none]);
+
+  var events = StreamController<List<ConnectivityResult>>.broadcast();
+  int subscriptions = 0;
+
+  @override
+  Stream<List<ConnectivityResult>> get onConnectivityChanged {
+    subscriptions++;
+    return events.stream;
+  }
+
+  @override
+  Future<void> close() async {
+    await events.close();
+    await super.close();
+  }
+}
+
 void main() {
+  testWidgets('stream errors do not lose offline or the next Wi-Fi event', (tester) async {
+    final hardware = _NetworkStream();
+    final race = _Race();
+    var running = false;
+    final container = ProviderContainer(overrides: [
+      isStartProvider.overrideWith((_) => running),
+      suspendProvider.overrideWith((_) => false),
+      xboardConnectivityClientProvider.overrideWithValue(hardware),
+    ]);
+    final observer = XboardNetworkObserver(container, race);
+    try {
+      await tester.pump();
+      expect(container.read(interfaceUnavailableProvider), isTrue);
+      hardware.events.addError(StateError('transient event'));
+      await tester.pump();
+      hardware.events.add(const [ConnectivityResult.none]);
+      await tester.pump();
+      running = true;
+      container.invalidate(isStartProvider);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(container.read(interfaceUnavailableProvider), isTrue);
+      expect(race.refreshes, 0);
+      hardware.events.add(const [ConnectivityResult.wifi]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(container.read(interfaceUnavailableProvider), isFalse);
+      expect(race.refreshes, 1);
+      expect(hardware.subscriptions, 1);
+    } finally {
+      observer.dispose();
+      container.dispose();
+      race.dispose();
+      await hardware.close();
+    }
+  });
+
+  testWidgets('closed stream rechecks hardware; disposal cancels reconnect', (tester) async {
+    final hardware = _NetworkStream();
+    final container = ProviderContainer(overrides: [
+      xboardConnectivityClientProvider.overrideWithValue(hardware),
+    ]);
+    try {
+      container.listen(xboardConnectivityProvider, (_, _) {});
+      await tester.pump();
+      final first = hardware.events;
+      hardware.events = StreamController<List<ConnectivityResult>>.broadcast();
+      hardware.goWifi();
+      await first.close();
+      await tester.pump();
+      expect(hardware.subscriptions, 1);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(hardware.subscriptions, 2);
+      expect(container.read(xboardConnectivityProvider).requireValue, [ConnectivityResult.wifi]);
+      await hardware.events.close();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(hardware.subscriptions, 2, reason: 'repeat closure backs off');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(hardware.subscriptions, 3);
+    } finally {
+      container.dispose();
+      await hardware.close();
+    }
+    await tester.pump(const Duration(minutes: 1));
+    expect(hardware.subscriptions, 3);
+  });
+
+  test('last reader can detach before the platform closes', () async {
+    final hardware = _NetworkStream();
+    final container = ProviderContainer(overrides: [
+      xboardConnectivityClientProvider.overrideWithValue(hardware),
+    ]);
+    addTearDown(container.dispose);
+    final reader = container.listen(xboardConnectivityProvider, (_, _) {});
+    await container.read(xboardConnectivityProvider.future);
+    expect(hardware.events.hasListener, isTrue);
+    reader.close();
+    await hardware.close().timeout(const Duration(seconds: 2));
+  });
+
   testWidgets('cold start online snapshot preserves reads already in flight', (tester) async {
     final hardware = FakeConnectivity();
     final race = _Race();

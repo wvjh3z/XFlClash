@@ -21,6 +21,9 @@ import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/services/subscription_triggers.dart';
+import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
+
+class _Subscriptions extends Mock implements XboardSubscriptionService {}
 
 class _MockService extends Mock implements XboardService {}
 
@@ -34,8 +37,11 @@ class _ReadyStub extends BootstrapReady {
 }
 
 class _AuthStub extends AuthStateNotifier {
-  _AuthStub(this._v);
+  _AuthStub(this._v, {this.interactive = false});
   final AuthState _v;
+  final bool interactive;
+  @override
+  int? get interactiveSessionRevision => interactive ? sessionRevision : null;
   @override
   AuthState build() => _v;
 }
@@ -85,6 +91,58 @@ void main() {
     // 主动消费 + 等微任务/异步完成。
     c.read(userProfileProvider);
     await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+
+  for (final degraded in [true, false]) {
+    for (final interactive in [true, false]) {
+      testWidgets('subscription boot degraded=$degraded interactive=$interactive', (t) async {
+        final subscriptions = _Subscriptions();
+        when(() => subscriptions.sync(force: any(named: 'force')))
+            .thenAnswer((_) async => XbSyncOutcome.ok);
+        when(subscriptions.syncAfterPayment).thenAnswer((_) async => XbSyncOutcome.ok);
+        final c = ProviderContainer(overrides: [
+          subscriptionBootDegradedProvider.overrideWithValue(degraded),
+          bootstrapReadyProvider.overrideWith(() => _ReadyStub(true)),
+          authStateProvider.overrideWith(
+            () => _AuthStub(AuthState.authenticated, interactive: interactive),
+          ),
+          xboardServiceProvider.overrideWithValue(service),
+          subscriptionServiceProvider.overrideWithValue(subscriptions),
+        ]);
+        addTearDown(c.dispose);
+        c.read(interfaceUnavailableProvider.notifier).set(true);
+        late WidgetRef ui;
+        await t.pumpWidget(UncontrolledProviderScope(container: c, child: Consumer(
+          builder: (_, ref, _) {
+            ui = ref;
+            ref.watch(userProfileProvider);
+            return const SizedBox.shrink();
+          },
+        )));
+        await t.pump();
+        SubscriptionTriggers.onAuthenticated(c);
+        verifyNever(() => subscriptions.sync(force: any(named: 'force')));
+        final before = getSubCalls;
+        c.read(interfaceUnavailableProvider.notifier).set(false);
+        SubscriptionTriggers.onVerifiedNetwork(c);
+        await t.pump();
+        await t.pump();
+        expect(getSubCalls, greaterThan(before));
+        SubscriptionTriggers.onResume(c);
+        await t.pump();
+        if (degraded && !interactive) {
+          verifyNever(() => subscriptions.sync(force: any(named: 'force')));
+        } else {
+          verify(() => subscriptions.sync(force: true)).called(1);
+          verify(() => subscriptions.sync(force: false)).called(1);
+        }
+        SubscriptionTriggers.onManualRefresh(ui);
+        SubscriptionTriggers.onOrderCompleted(ui);
+        verify(() => subscriptions.sync(force: true)).called(1);
+        verify(subscriptions.syncAfterPayment).called(1);
+        await t.pump();
+      });
+    }
   }
 
   test('未就绪（bootstrapReady=false）→ onAuthenticated no-op（不重拉账号）', () async {

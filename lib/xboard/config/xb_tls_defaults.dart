@@ -2,12 +2,15 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fl_clash/common/constant.dart';
+import 'package:fl_clash/enum/enum.dart' show GeneralOverrideKey;
 import 'package:fl_clash/models/models.dart';
 import 'xboard_config.dart';
 
 /// Kept until the brand default is durably saved, before any UI can change it.
 String get xbInitialTlsPendingKey =>
     'xb_initial_tls_pending_v1_${XboardConfig.current.flavorId}';
+
+const kXbIpv6DefaultAppliedKey = 'xb_ipv6_default_applied_v1';
 
 Future<Config> xbMigrateWithInitialTlsDefault({
   required Future<Config> Function() migrate,
@@ -34,8 +37,18 @@ Future<Config> xbMigrateWithInitialTlsDefault({
   }
   final config = await migrate();
   if (!pending) return config;
+  // Share the durable first-install boundary. An existing configuration,
+  // even without the legacy marker, may contain an explicit user choice.
+  final applyIpv6 = prefs.getBool(kXbIpv6DefaultAppliedKey) != true;
+  final patch = config.patchClashConfig;
   final initial = config.copyWith(
     appSettingProps: config.appSettingProps.copyWith(checkCertificate: false),
+    patchClashConfig: applyIpv6
+        ? patch.copyWith(
+            ipv6: true,
+            generalOverrideKeys: {...patch.generalOverrideKeys, GeneralOverrideKey.ipv6},
+          )
+        : patch,
   );
   if (!await save(initial)) {
     throw StateError('Failed to save initial brand TLS preference');
@@ -47,6 +60,22 @@ Future<Config> xbMigrateWithInitialTlsDefault({
       stored['appSettingProps'] is! Map ||
       (stored['appSettingProps'] as Map)['checkCertificate'] != false) {
     throw StateError('Initial brand TLS preference was not persisted');
+  }
+  if (applyIpv6) {
+    final saved = stored['patchClashConfig'];
+    if (saved is! Map ||
+        saved['ipv6'] != true ||
+        saved['general-override-keys'] is! List ||
+        !(saved['general-override-keys'] as List).contains('ipv6')) {
+      throw StateError('Initial IPv6 preference was not persisted');
+    }
+    if (!await prefs.setBool(kXbIpv6DefaultAppliedKey, true)) {
+      throw StateError('Failed to mark initial IPv6 preference');
+    }
+    await prefs.reload();
+    if (prefs.getBool(kXbIpv6DefaultAppliedKey) != true) {
+      throw StateError('Initial IPv6 marker was not persisted');
+    }
   }
   if (!await prefs.remove(key)) {
     throw StateError('Failed to complete initial brand TLS preference');

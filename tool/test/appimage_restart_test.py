@@ -14,6 +14,58 @@ SCRIPT=re.search(r"const xbAppImageRestartScript = r'''(.*?)''';",(ROOT/'lib/xbo
 
 @unittest.skipUnless(sys.platform=='linux','Linux proc identity')
 class AppImageRestartTests(unittest.TestCase):
+    def test_exec_failure_is_not_an_application_exit(self):
+        # CI and users may have different /bin/sh implementations.
+        shells = ['/bin/sh'] + [s for s in ('/bin/bash', '/bin/dash') if Path(s).is_file()]
+        for shell in shells:
+            for case in ('truncated', 'missing', 'blocked', 'exit126', 'exit127'):
+                with self.subTest(shell=shell, case=case), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    control = root / 'control'
+                    control.mkdir()
+                    (control / 'commit').touch()
+                    target = root / "新版 ' app.AppImage"
+                    backup = root / 'previous.AppImage'
+                    marker = root / 'started'
+                    old = b'#!/bin/sh\nprintf old >> started\n'
+                    backup.write_bytes(old)
+                    backup.chmod(0o700)
+                    if case == 'blocked':
+                        target.mkdir()
+                        (target / 'keep').touch()
+                    elif case == 'truncated':
+                        target.write_bytes(b'\x7fELF\x00\x01\x02\x03')
+                        target.chmod(0o700)
+                    elif case.startswith('exit'):
+                        new = f'#!/bin/sh\nprintf new >> started\nexit {case[4:]}\n'.encode()
+                        target.write_bytes(new)
+                        target.chmod(0o700)
+                    # Invalidate the parent identity without killing any process.
+                    result = subprocess.run(
+                        [shell, '-c', SCRIPT, 'fixture', str(os.getpid()), '0',
+                         target, control / 'ready', backup], cwd=root, timeout=10,
+                        capture_output=True,
+                    )
+                    self.assertEqual(backup.read_bytes(), old)
+                    log = root / 'previous.AppImage.restart.log'
+                    if case.startswith('exit'):
+                        self.assertEqual(result.returncode, int(case[4:]))
+                        self.assertEqual(target.read_bytes(), new)
+                        self.assertEqual(marker.read_text(), 'new')
+                        self.assertFalse(log.exists())
+                    elif case == 'blocked':
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertTrue((target / 'keep').exists())
+                        self.assertFalse(marker.exists())
+                        self.assertTrue(log.is_file(), result.stderr)
+                        self.assertIn('restore_failed', log.read_text())
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(target.read_bytes(), old)
+                        self.assertTrue(os.access(target, os.X_OK))
+                        self.assertEqual(marker.read_text(), 'old')
+                        self.assertIn('previous_image_restored', log.read_text())
+
     def test_brand_paths_wait_for_exact_old_process(self):
         for brand in ('OmoFly','袋鼠加速'):
             with self.subTest(brand=brand), tempfile.TemporaryDirectory() as tmp:

@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:test/test.dart';
 import '../../lib/xboard/services/xb_update_lease.dart';
 import '../../lib/xboard/services/xb_appimage_install.dart';
+import '../../lib/xboard/services/xb_appimage_owner.dart';
 import '../../lib/xboard/services/xb_appimage_restart.dart';
 
 class Ticket extends XbAppImageRestartTicket {
@@ -29,38 +30,185 @@ class Ticket extends XbAppImageRestartTicket {
   }
 }
 
-void main() {
-  test('UB20 existing unrelated target is replaced without process identity proof', () async {
-    final root = await Directory.systemTemp.createTemp('unrelated-image-probe-');
-    addTearDown(() => root.delete(recursive: true));
-    final target = File('${root.path}/unrelated.AppImage');
-    final download = File('${root.path}/replacement');
-    await target.writeAsString('unrelated synthetic old image');
-    await download.writeAsString('synthetic replacement');
-    final ticket = Ticket(root);
-    var exits = 0;
-    await xbInstallAppImage(downloadedPath: download.path, appImagePath: target.path,
-      prepareRestart: (_) async => ticket, requestExit: () async { exits++; });
-    expect(await target.readAsString(), 'synthetic replacement');
-    expect(ticket.committed, isTrue);
-    expect(exits, 1);
-    final backups = await root.list(recursive: true)
-      .where((entry) => entry.path.endsWith('/previous.AppImage')).toList();
-    expect(backups, hasLength(1));
-    expect(await File(backups.single.path).readAsString(), 'unrelated synthetic old image');
-  }, skip: !Platform.isLinux);
+// Model AppImageKit's mount, inherited pipe and daemon without mounting FUSE.
+String _stat(int started) => '1 (app) R ${'0 ' * 18}$started 0\n';
 
-  test('UB20 missing target fails before restart preparation (control)', () async {
-    final root = await Directory.systemTemp.createTemp('missing-image-probe-');
-    addTearDown(() => root.delete(recursive: true));
-    final download = File('${root.path}/replacement');
-    await download.writeAsString('synthetic replacement');
-    var prepares = 0;
-    await expectLater(xbInstallAppImage(downloadedPath: download.path,
-      appImagePath: '${root.path}/missing.AppImage', requestExit: () async {},
-      prepareRestart: (_) async { prepares++; return Ticket(root); }), throwsStateError);
-    expect(prepares, 0);
-  }, skip: !Platform.isLinux);
+Future<XbAppImageRuntime> _runtime(File image) async {
+  final dir = await Directory.systemTemp.createTemp('xb-proc-');
+  addTearDown(() => dir.delete(recursive: true));
+  final proc = dir.path;
+  final root = '$proc/.mount_中文 space';
+  final exe = '$root/app';
+  for (final process in ['self', '42']) {
+    await Directory('$proc/$process/fd').create(recursive: true);
+    await Directory('$proc/$process/fdinfo').create();
+  }
+  await Link('$proc/self/exe').create(exe);
+  await File('$proc/self/stat').writeAsString(_stat(100));
+  await Link('$proc/self/fd/1023').create(root);
+  await File('$proc/self/fdinfo/1023').writeAsString('mnt_id:\t51\n');
+  await File('$proc/self/mountinfo').writeAsString(
+    '51 1 0:44 / ${root.replaceAll(' ', r'\040')} ro,nodev - fuse.app app rw\n',
+  );
+  await Link('$proc/self/fd/3').create('pipe:[123]');
+  await File('$proc/self/fdinfo/3').writeAsString('flags:\t00\n');
+  await Link('$proc/42/exe').create(image.path);
+  await File('$proc/42/stat').writeAsString(_stat(100));
+  await Link('$proc/42/fd/4').create('pipe:[123]');
+  await File('$proc/42/fdinfo/4').writeAsString('flags:\t01\n');
+  await Link('$proc/42/fd/5').create('/dev/fuse');
+  return XbAppImageRuntime(
+    proc: proc,
+    environment: {
+      'APPIMAGE': image.path,
+      'APPDIR': root,
+      'XBOARD_APPIMAGE_ROOT': root,
+      'XBOARD_APPIMAGE_EXECUTABLE': exe,
+    },
+  );
+}
+
+void main() {
+  group('UB20 reject unowned targets before staging', () {
+    late Directory root;
+    late File target;
+    late File download;
+    late XbAppImageRuntime runtime;
+    setUp(() async {
+      root = await Directory.systemTemp.createTemp('unrelated-image-probe-');
+      addTearDown(() => root.delete(recursive: true));
+      target = await File('${root.path}/app').writeAsString('unrelated');
+      download = await File('${root.path}/download').writeAsString('new');
+      runtime = await _runtime(target);
+    });
+
+    Future<void> reject(File candidate, XbAppImageRuntime evidence) async {
+      await expectLater(
+        xbInstallAppImage(
+          downloadedPath: download.path,
+          appImagePath: candidate.path,
+          runtime: evidence,
+          prepareRestart: (_) async => fail('must not prepare'),
+          requestExit: () async => fail('must not exit'),
+        ),
+        throwsStateError,
+      );
+      expect(await target.readAsString(), 'unrelated');
+      expect(root.listSync().whereType<Directory>(), isEmpty);
+    }
+
+    test('plain Dart process with an existing unrelated file', () async {
+      await reject(target, const XbAppImageRuntime());
+    });
+    test('DEB/RPM inheriting every AppRun variable', () async {
+      await Link('${runtime.proc}/self/exe').update('/usr/bin/app');
+      await reject(target, runtime);
+    });
+    test('different image with the same basename', () async {
+      await Link('${runtime.proc}/42/exe').update('/another/app');
+      await reject(target, runtime);
+    });
+    test('other instance running this image but a different pipe', () async {
+      await Link('${runtime.proc}/42/fd/4').update('pipe:[999]');
+      await reject(target, runtime);
+    });
+    test('pipe belongs to an older outer AppImage', () async {
+      await File('${runtime.proc}/42/stat').writeAsString(_stat(99));
+      await reject(target, runtime);
+    });
+    test('inherited pipe reader is not its writer', () async {
+      await File('${runtime.proc}/42/fdinfo/4').writeAsString('flags:\t00\n');
+      await reject(target, runtime);
+    });
+    test('ordinary directory with fabricated AppRun markers', () async {
+      await File('${runtime.proc}/self/mountinfo').writeAsString('');
+      await reject(target, runtime);
+    });
+    test('missing image', () async {
+      final missing = File('${root.path}/missing');
+      await reject(missing, await _runtime(missing));
+    });
+    test('symlink to another file', () async {
+      final alias = File('${root.path}/alias');
+      await Link(alias.path).create(target.path);
+      await reject(alias, await _runtime(alias));
+      expect(await Link(alias.path).target(), target.path);
+    });
+    test('image replaced while the waiter is starting', () async {
+      final ticket = Ticket(root);
+      await expectLater(
+        xbInstallAppImage(
+          downloadedPath: download.path,
+          appImagePath: target.path,
+          runtime: runtime,
+          prepareRestart: (_) async {
+            await target.rename('${root.path}/moved');
+            await Link('${runtime.proc}/42/exe').update('${root.path}/moved');
+            await target.writeAsString('other app');
+            return ticket;
+          },
+          requestExit: () async => fail('must not exit'),
+        ),
+        throwsStateError,
+      );
+      expect(ticket.cancelled, isTrue);
+      expect(await target.readAsString(), 'other app');
+      expect(root.listSync().whereType<Directory>(), isEmpty);
+    });
+    test('rollback never replaces a different file on exit failure', () async {
+      await expectLater(
+        xbInstallAppImage(
+          downloadedPath: download.path,
+          appImagePath: target.path,
+          runtime: runtime,
+          prepareRestart: (_) async => Ticket(root),
+          requestExit: () async {
+            await download.rename(target.path);
+            await target.writeAsString('other app');
+            throw StateError('exit failed');
+          },
+        ),
+        throwsStateError,
+      );
+      expect(await target.readAsString(), 'other app');
+      final staging = root.listSync().whereType<Directory>().single;
+      final backup = File('${staging.path}/previous.AppImage');
+      expect(await backup.readAsString(), 'unrelated');
+    });
+    test('waiter refuses a different file after accepting commit', () async {
+      final parent = await Process.start('/bin/sh', ['-c', 'read line']);
+      addTearDown(() => parent.kill());
+      final stat = await File('/proc/${parent.pid}/stat').readAsString();
+      late Process waiter;
+      final ticket = await xbPrepareAppImageRestart(
+        target.path,
+        replacementPath: download.path,
+        backupPath: '${root.path}/backup',
+        startProcess: (args, env) async {
+          args[3] = '${parent.pid}';
+          args[4] = xbParseAppImageProcess(stat).started;
+          return waiter = await Process.start(
+            '/bin/sh',
+            args,
+            environment: env,
+            includeParentEnvironment: false,
+          );
+        },
+      );
+      addTearDown(ticket.cancel);
+      await target.copy('${root.path}/backup');
+      await download.rename(target.path);
+      await ticket.commit();
+      final other = File('${root.path}/other');
+      await other.writeAsString('#!/bin/sh\nexit 42\n');
+      expect((await Process.run('chmod', ['+x', other.path])).exitCode, 0);
+      await other.rename(target.path);
+      await parent.stdin.close();
+      await parent.exitCode;
+      expect(await waiter.exitCode.timeout(const Duration(seconds: 5)), 125);
+      expect(await target.readAsString(), '#!/bin/sh\nexit 42\n');
+    });
+  }, testOn: 'linux');
 
   for (final brand in ['omofly', 'daishu']) {
     test(
@@ -82,11 +230,17 @@ void main() {
         final helper = File(
           'lib/xboard/services/xb_appimage_install.dart',
         ).absolute.uri;
+        final owner = helper.resolve('xb_appimage_owner.dart');
+        final runtime = await _runtime(target);
         final source = File('${root.path}/parent.dart');
         await source.writeAsString("""import 'dart:io';
+import 'dart:convert';
 import '$helper';
+import '$owner';
 Future<void> main(List<String> args) async {
   await xbInstallAppImage(downloadedPath: args[0], appImagePath: args[1],
+    runtime: XbAppImageRuntime(proc: args[2], environment:
+        Map<String, String>.from(jsonDecode(args[3]) as Map)),
     requestExit: () async { exit(0); });
 }
 """);
@@ -94,6 +248,8 @@ Future<void> main(List<String> args) async {
           source.path,
           download.path,
           target.path,
+          runtime.proc,
+          jsonEncode(runtime.environment),
         ]);
         addTearDown(() {
           parent.kill();
@@ -294,6 +450,7 @@ Future<void> main(List<String> args) async {
           xbInstallAppImage(
             downloadedPath: download.path,
             appImagePath: target.path,
+            runtime: await _runtime(target),
             requestExit: () async {
               fail('must not exit');
             },
@@ -329,6 +486,7 @@ Future<void> main(List<String> args) async {
           xbInstallAppImage(
             downloadedPath: download.path,
             appImagePath: target.path,
+            runtime: await _runtime(target),
             requestExit: () async {
               fail('must not exit');
             },
@@ -370,6 +528,7 @@ Future<void> main(List<String> args) async {
           xbInstallAppImage(
             downloadedPath: download.path,
             appImagePath: target.path,
+            runtime: await _runtime(target),
             requestExit: () async {
               fail('must not exit');
             },
@@ -409,6 +568,7 @@ Future<void> main(List<String> args) async {
           xbInstallAppImage(
             downloadedPath: download.path,
             appImagePath: target.path,
+            runtime: await _runtime(target),
             requestExit: () async {
               fail('must not exit');
             },
@@ -554,6 +714,7 @@ Future<void> main(List<String> args) async {
           xbInstallAppImage(
             downloadedPath: download.path,
             appImagePath: target.path,
+            runtime: await _runtime(target),
             prepareRestart: (_) async {
               expect(await target.readAsString(), 'old image');
               if (failure == 'prepare') throw StateError('cannot start helper');
@@ -582,6 +743,7 @@ Future<void> main(List<String> args) async {
         await xbInstallAppImage(
           downloadedPath: download.path,
           appImagePath: target.path,
+          runtime: await _runtime(target),
           prepareRestart: (_) async => ticket,
           requestExit: () async {
             exits++;
@@ -604,6 +766,7 @@ Future<void> main(List<String> args) async {
         xbInstallAppImage(
           downloadedPath: download.path,
           appImagePath: target.path,
+          runtime: await _runtime(target),
           prepareRestart: (_) async => Ticket(root),
           requestExit: () async {
             await target.delete();

@@ -28,6 +28,10 @@
 
 ## 当前状态从哪里判断
 
+从上次 v0.9.3 正式版接手时，先读[双品牌 v0.9.5 正式版交接](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.5/release-a62-b63.md)。不要用 Jenkins 测试包、GitHub 草稿创建顺序、当前编号文件或 `main` 最新提交反推用户安装版本。
+
+准备下一次升级时先看[正式版到下一次冻结点](UPGRADE_BASELINE.md#从正式版到下一次冻结点)，按[升级流程](UPGRADING.md#每次升级的实际顺序)建立本批清单。若旧检出缺少最新修复或文档，先确认旧品牌输入，不能拿候选代码倒推升级前行为。
+
 先看[当前交付表](https://github.com/wvjh3z/proxy-suite-docs/blob/main/STATUS.md#当前交付与设备验收概览)和[当前缺口索引](https://github.com/wvjh3z/proxy-suite-docs/blob/main/STATUS.md#当前缺口索引)。成功构建批次、设备验收和修复源码分别列证据，不在本页复制结果清单。
 
 涉及发布时还需读[发布待办](https://github.com/wvjh3z/proxy-suite-docs/blob/main/STATUS.md#基线局部缺口与发布待办)：全局构建编号、最终APK验签以及设备/恢复材料缺口以该表为准。历史缺陷先复核，不能据旧记录直接宣布仍然复现或已经修复。
@@ -45,13 +49,25 @@
 ```bash
 pwd
 git status --short --branch
-git remote get-url origin
 git rev-parse HEAD
 git branch --show-current
-git submodule status
+git submodule status --recursive
+git ls-tree HEAD core/Clash.Meta plugins/prism_ui
+for module in core/Clash.Meta plugins/prism_ui; do
+  root=$(git -C "$module" rev-parse --show-toplevel 2>/dev/null) || root=''
+  if [ -n "$root" ] && [ "$root" = "$(cd "$module" && pwd -P)" ]; then
+    printf '%s: ' "$module"
+    git -C "$module" rev-parse HEAD
+    git -C "$module" status --short --branch
+  else
+    printf '%s: 未确认独立 Git 检出，先查目录与对象\n' "$module"
+  fi
+done
 ```
 
-客户端远端应为 `https://github.com/wvjh3z/XFlClash.git`。检查平级Docs及SDK各自的status、origin和HEAD，不从客户端提交推断它们一致。本机当前目录与基线见[对照基线](UPGRADE_BASELINE.md)；磁盘目录名可能旧于实际分支。
+客户端远端应为 `https://github.com/wvjh3z/XFlClash.git`。检查平级Docs及SDK各自的status、origin和HEAD，不从客户端提交推断它们一致。核对 origin 时不要把可能含认证信息的完整 URL 粘入记录。本机当前目录与基线见[对照基线](UPGRADE_BASELINE.md)；磁盘目录名可能旧于实际分支。
+
+`git submodule status` 的 `-` 表示父仓未按标准方式初始化该项，不等于磁盘无源码。将 `git ls-tree` 的 gitlink 分别与子目录的独立仓库 HEAD、内部差异核对；也要防止空目录向上找到父仓。本机曾出现两项均为 `-`、两个独立 HEAD 都匹配，Core 子仓仍有 CA 差异。先保留现场，不据此直接初始化或覆盖目录。
 
 保留已有修改、未跟踪文件和dirty子模块，不用reset/clean初始化“干净环境”。当前Core CA临时差异有历史登记，不纳入普通客户端提交；实际差异仍须检查。若当前仓库/分支与目标不同，先查是否另有已存在的正确检出，不在有未知改动的目录直接切分支。
 
@@ -59,7 +75,7 @@ git submodule status
 
 ## 2. 确定执行范围
 
-从用户任务确认品牌、平台、分支及允许动作，按[项目约定](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONVENTIONS.md)判断权限；实际环境能力见[ACCESS](ACCESS.md#构建机与平台能力)。代码、测试、构建、发布和生产变更是不同范围，未知关键前提先确认。本机只做源码与轻量检查，不恢复构建工具链。
+从用户任务确认品牌、平台、分支及允许动作，按[项目约定](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONVENTIONS.md)判断权限；实际环境能力见[ACCESS](ACCESS.md#构建机与平台能力)。代码、测试、构建、发布和生产变更是不同范围，未知关键前提先确认。新机隔离测试的授权范围见上方「选择执行环境」；不能由此推定正式构建授权。
 
 ## 3. 跟到真实消费者
 

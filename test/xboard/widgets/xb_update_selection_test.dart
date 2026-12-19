@@ -1,5 +1,6 @@
 import 'dart:async';
 import '../../_fixtures/fake_connectivity.dart';
+import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/providers/xboard_connectivity_provider.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,10 +23,13 @@ class DelayedLookup extends XbUpdateRegionLookup {
 }
 
 void main() {
+  tearDown(XboardConfig.resetForTest);
   for (final brand in ['brand_a', 'brand_b']) {
     for (final force in [false, true]) {
       for (final phase in ['initial', 'selecting', 'failed']) {
         testWidgets('D11 $brand force=$force back during $phase', (tester) async {
+          XboardConfig.bind(XboardConfig(subscribeUserAgent: 'fixture', flavorId: brand,
+              devApiEndpoint: 'https://api.invalid', devSubscriptionEndpoint: 'https://sub.invalid', kIsTest: true, debug: false));
           final lookup = DelayedLookup();
           await tester.pumpWidget(ProviderScope(
             overrides: [
@@ -40,6 +44,7 @@ void main() {
           ));
           await tester.tap(find.text('open'));
           await tester.pumpAndSettle();
+          expect(find.text('以后再说'), force ? findsNothing : findsOneWidget);
           if (phase != 'initial') {
             await tester.tap(find.text('立即更新'));
             await tester.pump();
@@ -49,6 +54,11 @@ void main() {
             lookup.result.complete(null);
             await tester.pumpAndSettle();
             expect(find.text('无法打开下载链接，请重试'), findsOneWidget);
+          }
+          if (force || phase == 'selecting') {
+            await tester.tapAt(const Offset(4, 4));
+            await tester.pump(const Duration(milliseconds: 300));
+            expect(find.byType(AlertDialog), findsOneWidget);
           }
           await tester.binding.handlePopRoute();
           if (phase == 'selecting') {
@@ -60,6 +70,10 @@ void main() {
             expect(find.text('选择线路中…'), findsOneWidget);
             lookup.result.complete(null);
             await tester.pumpAndSettle();
+          } else if (force) {
+            expect(find.text('此为重要更新，必须更新后使用'), findsOneWidget);
+            expect(find.text(phase == 'initial' ? '立即更新' : '重试'), findsOneWidget);
+            expect(find.text('以后再说'), findsNothing);
           } else {
             expect(find.text('立即更新'), findsNothing);
             expect(find.text('重试'), findsNothing);

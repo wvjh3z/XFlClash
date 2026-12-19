@@ -58,6 +58,28 @@ final accountAutoRefreshProvider = Provider.autoDispose<void>((ref) {
   ref.onDispose(timer.cancel);
 });
 
+/// A manual refresh can outlive its profile read (Mine also checks updates).
+/// Only its owner may release the gate, including across account changes.
+final accountRefreshBusyProvider =
+    NotifierProvider<AccountRefreshBusy, bool>(AccountRefreshBusy.new);
+
+class AccountRefreshBusy extends Notifier<bool> {
+  @override
+  bool build() {
+    ref.watch(authStateProvider);
+    return false;
+  }
+
+  VoidCallback? acquire() {
+    if (state) return null;
+    final owner = ref;
+    state = true;
+    return () {
+      if (owner.mounted) state = false;
+    };
+  }
+}
+
 /// Both account buttons share the same cooldown. Automatic reads never start it.
 final accountCooldownProvider = NotifierProvider<AccountCooldown, int>(
   AccountCooldown.new,

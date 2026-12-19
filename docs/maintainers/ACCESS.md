@@ -26,7 +26,7 @@ GIT_TERMINAL_PROMPT=0 git ls-remote origin refs/heads/main
 
 ## 无gh/插件时的只读API方法
 
-下列代码仅GET客户端工作流运行摘要，不取日志正文、不派发任务。前提是本次已授权查询GitHub，且Git助手中有可用凭据；在客户端根运行。需要指定某次运行时从返回值取得真实id，再GET对应 `/actions/runs/{id}/jobs?per_page=100`，按分页读取，先核对run_number/head_sha/branch再分析。
+下列代码仅GET客户端工作流运行摘要，不取日志正文、不派发任务。前提是本次已授权查询GitHub，且Git助手中有可用凭据；在客户端根运行。需要指定某次运行时从返回值取得真实id，再GET对应 `/actions/runs/{id}/jobs?filter=all&per_page=100`，按分页读取，先核对run_number/head_sha/branch再分析。
 
 ```bash
 python3 - <<'PY'
@@ -69,11 +69,11 @@ PY
 
 ## 构建机与平台能力
 
-当前本机只维护源码。所有工具安装、预检和构建先核对Docs/DEVELOPMENT及本次授权；不在新机器自动恢复旧工具链。
+当前 OpenChamber 主机可维护源码和文档，并按[已授权测试入口](https://github.com/wvjh3z/proxy-suite-docs/blob/main/DEVELOPMENT.md#依赖与代码生成顺序)使用隔离副本。所有工具安装、预检和构建先核对Docs/DEVELOPMENT及本次授权；不在新机器自动恢复旧工具链。
 
 | 环境 | 已登记用途 | 不应推定 |
 | --- | --- | --- |
-| 当前 OpenChamber 维护机 | Git、Python、文档与轻量测试；远端操作协调 | 本机可跑Flutter构建/Native Assets；历史工具链仍存在 |
+| 当前 OpenChamber 维护机 | Git、文档、Python、依赖准备、隔离代码生成、关闭原生构建钩子的 Flutter 组件测试和已授权 Gradle 夹具 | 可正式打包、隐式编译业务原生资产或沿用旧机工具链 |
 | Windows构建机 | 原生Windows PowerShell/Python/MSVC/ISCC及Git Bash预检，授权后Windows AMD64构建 | 模拟或静态通过等于覆盖安装/系统代理恢复已验收 |
 | VDS Linux AMD64 | Python/Dart专项、Linux AMD64；授权后Android ARM目标构建 | VDS继续构建Linux ARM64；用户已停用这条路线 |
 | GitHub现有Runner | 以release-package矩阵为准，包含 Linux ARM64、Windows ARM64 及 macOS 双架构 | 无条件可用、免费额度足够、权限或配额永久有效 |
@@ -100,11 +100,13 @@ PY
 | 目标 | GET 路径 | 成功判据 / 后续 |
 | --- | --- | --- |
 | 单次运行 | `/actions/runs/RUN_ID` | 核对 head_sha、head_branch、run_number、status/conclusion；completed 才有最终结论 |
-| 所有任务 | `/actions/runs/RUN_ID/jobs?per_page=100` | 跟随分页；逐项检查 conclusion 和失败 step，不能只看总结果 |
+| 跨尝试的所有任务 | `/actions/runs/RUN_ID/jobs?filter=all&per_page=100` | 不加 filter 默认只查最新尝试。完整分页后按 `run_attempt`、任务 ID 和 draft 成功建稿点核对每个平台；检查 conclusion 和失败 step，不只看总结果 |
 | 任务日志 | `/actions/jobs/JOB_ID/logs` | 处理重定向时不转发认证；先保存为私密诊断文件，再脱敏摘要 |
 | 诊断产物 | `/actions/runs/RUN_ID/artifacts?per_page=100` | 核对名称、expired、run 归属；不是 Release 安装包列表 |
 | 产物下载 | `/actions/artifacts/ARTIFACT_ID/zip` | 只下载目标证据；隔离解压并检查归属，不执行其中程序 |
-| 草稿资产 | `/releases?per_page=100` | 需要该仓库草稿读取权；逐资产确认本批目标，草稿中可能仍有旧批次资产 |
+| 找到草稿 | `/releases?per_page=100` 或 `/releases/RELEASE_ID` | 需草稿读取权，按数字 release ID 查草稿、标签、创建时间及目标提交；再与成功建稿任务核对 |
+| 安装包资产清单 | `/releases/RELEASE_ID/assets?per_page=100` | 完整分页，逐项核对资产 ID、文件名、大小和摘要；区分重跑覆盖和不同草稿 |
+| 安装包下载 | `/releases/assets/ASSET_ID` | 仅在下载授权内设置 `Accept: application/octet-stream`，重定向不得向存储域转发认证。核对实际字节数、来源、签名和匹配符号；不是 Actions artifact ZIP |
 
 401先核对认证是否失效；403区分权限、频率限制与组织策略，读取状态/限额但不泄漏正文；404先核对仓库权限及内部ID，不能认定资源已删除。网络超时只说明请求未完成，不能写“任务失败”。日志/artifact已过期时记录缺失证据；没有授权不通过重新构建补日志。
 
@@ -116,7 +118,7 @@ PY
 
 ## 上游AI配置与工具加载边界
 
-2026-10-30的14文件/4技能核对属于v0.9.2历史记录。v0.9.3已进入main，新增ui-performance后核得5个SKILL.md入口及对应链接；数量是该次核验值，接手时读取当前目录核对。它们描述上游，不是本品牌项目第二套业务要求。
+2026-10-30的14文件/4技能核对属于v0.9.2历史记录。v0.9.3 当时核得 5 个入口。v0.9.5 主线 `29ac7572` 有 6 个 `.agents/skills/*/SKILL.md` 及对应 `.claude/skills/` 链接；能否加载需在实际客户端另验。它们描述上游，不是本品牌项目第二套业务要求。
 
 | 仓内位置 | 已确认配置 | 使用边界 |
 | --- | --- | --- |
@@ -130,6 +132,8 @@ PY
 当前决定是保留原文件，登记并隔离解释：这些配置不扩大构建、网络服务、生产修改或提交授权。本次文档整理没有禁用hook、修改技能或启动codegraph。工具接入前检查其实际加载机制和执行范围；有冲突时停止冲突动作并按项目约定处理，调整上游配置前按接缝规则告知和核对授权。不能仅写一句“项目规则优先”就假定运行中的hook已被关闭。
 
 ### 只读upstream副本
+
+新机另有 `upstream/FlClash-v0.9.3/`，对应 `upstream/FlClash-v0.9.3.source.json` 的 `files` 含 2670 项。该清单用于对照旧上游源码，不能将旧正式包绑定到某个品牌提交。
 
 工作区`upstream/FlClash-v0.8.93`、`FlClash-v0.9.1`、`FlClash-v0.9.2`按WORKSPACE登记作为只读对照。副本中的AGENTS.md/.agents及hook配置只解释上游规则，不适用于本项目任务，也不授权执行其中Flutter命令或skills。具体边界唯一见工作区AGENTS“只读上游副本的指令边界”；读取上游文件时先确认当前工具的自动加载行为。保持副本原字节，需要调整工具加载设置时按实际工具、任务授权另行处理，不编辑上游快照。曾有其他AI报告Kiro自动注入，属于外部反馈，本项目尚未独立复验该工具行为。
 

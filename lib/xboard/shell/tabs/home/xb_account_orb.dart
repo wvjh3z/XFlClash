@@ -76,20 +76,18 @@ class _AccountControls extends ConsumerStatefulWidget {
 }
 
 class _AccountControlsState extends ConsumerState<_AccountControls> {
-  bool _manual = false;
-
   Future<void> _refresh() async {
     final auth = ref.read(authStateProvider.notifier);
     final revision = auth.sessionRevision;
-    if (_manual ||
-        !auth.isSessionCurrent(revision) ||
+    if (!auth.isSessionCurrent(revision) ||
         !ref.read(bootstrapReadyProvider) ||
         ref.read(interfaceUnavailableProvider) ||
         ref.read(accountCooldownProvider) > 0 ||
         ref.read(userProfileProvider).isLoading) {
       return;
     }
-    setState(() => _manual = true);
+    final release = ref.read(accountRefreshBusyProvider.notifier).acquire();
+    if (release == null) return;
     try {
       ref.invalidate(userProfileProvider);
       await ref.read(userProfileProvider.future);
@@ -103,7 +101,7 @@ class _AccountControlsState extends ConsumerState<_AccountControls> {
         xbRefreshFailure(context, '套餐资料刷新失败，请稍后重试');
       }
     } finally {
-      if (mounted) setState(() => _manual = false);
+      release();
     }
   }
 
@@ -113,7 +111,8 @@ class _AccountControlsState extends ConsumerState<_AccountControls> {
     final profile = ref.watch(userProfileProvider);
     final offline = ref.watch(interfaceUnavailableProvider);
     final seconds = ref.watch(accountCooldownProvider);
-    final busy = _manual || profile.isLoading;
+    final manual = ref.watch(accountRefreshBusyProvider);
+    final busy = manual || profile.isLoading;
     final disabled = busy || offline || seconds > 0;
     final age = offline
         ? '已离线'
@@ -122,7 +121,7 @@ class _AccountControlsState extends ConsumerState<_AccountControls> {
         : profile.isLoading && !profile.hasValue
         ? '获取中'
         : ref.watch(_ageLabel);
-    final label = _manual
+    final label = manual
         ? '刷新中'
         : seconds > 0
         ? '${seconds}s'
@@ -174,7 +173,7 @@ class _AccountControlsState extends ConsumerState<_AccountControls> {
               child: Semantics(
                 label: seconds > 0
                     ? '$seconds 秒后可刷新套餐资料'
-                    : _manual
+                    : manual
                     ? '正在刷新套餐资料'
                     : '$label套餐资料',
                 excludeSemantics: true,
@@ -186,7 +185,7 @@ class _AccountControlsState extends ConsumerState<_AccountControls> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     spacing: XbTokens.s1,
                     children: [
-                      if (_manual)
+                      if (manual)
                         XbSpinner(color: ink, stroke: 2)
                       else
                         GlyphIcon(AppGlyphs.refresh, size: 17, color: ink),

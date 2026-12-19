@@ -14,7 +14,7 @@ XFlclash 是 FlClash fork，形态 A 商业客户端在 `lib/xboard/` 中维护�
 
 当前 DEVELOPMENT 已承接执行细节，不需要读取旧 AGENTS 快照或旧 spec；不要沿用旧 IPC、Manager 或 Flutter 固定值。
 
-升级实施后及交付前，必须执行 [三原则升级流程](docs/maintainers/UPGRADING.md)及[品牌行为基线](docs/maintainers/UPGRADE_BASELINE.md)，对照本项目旧版品牌A/B的实际行为，覆盖未改动但依赖旧底座语义的代码；源码差异、验证和待验收不能由构建通过替代。
+升级前先按[三原则升级流程](docs/maintainers/UPGRADING.md#逐项登记与漏项检查)冻结旧品牌并生成清单。适配中对照[品牌行为基线](docs/maintainers/UPGRADE_BASELINE.md)，覆盖未改动但受底座影响的调用。合并前核对新旧两份基线及逐项证据，构建通过不能代替。日常业务变更按[文档闭环](docs/maintainers/WORKFLOWS.md#功能变更的文档闭环)同步基线。
 
 ## 改动边界
 
@@ -47,17 +47,17 @@ XFlclash 是 FlClash fork，形态 A 商业客户端在 `lib/xboard/` 中维护�
 
 ```bash
 flutter analyze lib
-python tool/flutter_check.py test/xboard/ test/sdk_contract_test.dart test/_fixtures/ test/common/lock_test.dart test/widgets/scaffold_search_test.dart test/providers/proxies_action_test.dart test/providers/setup_action_test.dart test/plugins/code_forge/caret_scroll_test.dart plugins/rust_api/test/xboard_symbols_test.dart
-python tool/flutter_check.py --no-pub tool/test/windows_installer_metadata_test.dart tool/test/inject_desktop_brand_test.dart tool/test/inject_system_icons_cli_test.dart tool/test/prepare_release_context_test.dart
+python3 tool/flutter_check.py --no-pub test/xboard/ test/sdk_contract_test.dart test/_fixtures/ test/common/lock_test.dart test/widgets/scaffold_search_test.dart test/providers/database_test.dart test/providers/profiles_action_test.dart test/providers/proxies_action_test.dart test/providers/setup_action_test.dart test/plugins/code_forge/caret_scroll_test.dart plugins/rust_api/test/xboard_symbols_test.dart
+python3 tool/flutter_check.py --no-pub tool/test/windows_installer_metadata_test.dart tool/test/inject_desktop_brand_test.dart tool/test/inject_system_icons_cli_test.dart tool/test/prepare_release_context_test.dart
 dart --packages=.dart_tool/package_config.json tool/check_seam_imports.dart
 dart --packages=.dart_tool/package_config.json tool/check_xb_theme_entrypoints.dart
-dart --packages=.dart_tool/package_config.json tool/check-line-anchors.dart
-dart --packages=.dart_tool/package_config.json tool/check-seam-whitelist.dart --baseline upstream/main
 ```
+
+锚点和白名单另在对应候选的真实 Git 检出根目录按[升级守卫](docs/maintainers/WORKFLOWS.md#升级守卫执行与资源边界)运行。不能用无 Git 历史的导出快照或其外层仓库代验。
 
 不对tool/test/整目录使用flutter test：其中包含独立main脚本。完整模块清单及品牌启动、协议开关专项以 [xboard-ci.yml](.github/workflows/xboard-ci.yml) 为准；CodeForge 需匹配的编辑器动态库。各平台附加检查以正式workflow和distributor_preflight为准，入口层级见维护流程。
 
-按改动选择必需测试；upstream/main 必须存在并代表真实上游。没有该引用时，可显式传真实上游 commit，或配置 `git config xflclash.seamBaseline <真实上游提交>` 供 pre-commit 使用；不得用当前 HEAD 冒充上游。本次 GitHub 维护的基线与验证结果见 Docs/STATUS。核心工具兼容新 Docs 和旧 `.kiro` 布局，跨布局可显式传 --anchors/--patches。
+按改动选择必需测试。仅当 `upstream/main` 存在且指向目标上游时才可使用，否则显式传真实上游 commit，或配置 `git config xflclash.seamBaseline <真实上游提交>` 供 pre-commit 使用；不得用当前 HEAD 冒充上游。本次 GitHub 维护的基线与验证结果见 Docs/STATUS。核心工具兼容新 Docs 和旧 `.kiro` 布局，跨布局可显式传 --anchors/--patches。
 
 [UI_FRAMEWORK](.github/UI_FRAMEWORK.md) 与 [golden 环境](test/xboard/golden/README.md) 继续作为专项参考。fork 提交使用现有 `[xfork] type(scope): subject` hook 格式，上游同步使用 `sync(flclash): ...`；保留上游 CHANGELOG，产品变化记 CHANGELOG_XBOARD。
 

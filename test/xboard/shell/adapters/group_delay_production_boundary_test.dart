@@ -409,7 +409,7 @@ void main() {
     expect(container.read(xbMeasuringNodesProvider), isEmpty);
   });
   for (final brand in ['brand_a', 'brand_b']) {
-    for (final scenario in ['old-null', 'old-positive', 'old-negative', 'fresh-control', 'leave-retry', 'leave-pool', 'single-null', 'single-positive', 'dispose-owner', 'offline', 'drop', 'rapid-reconnect', 'profile-switch', 'profile-roundtrip', 'profile-unchanged']) {
+    for (final scenario in ['old-null', 'old-positive', 'old-negative', 'fresh-control', 'leave-retry', 'leave-pool', 'single-null', 'single-positive', 'single-no-reply', 'dispose-owner', 'offline', 'drop', 'rapid-reconnect', 'profile-switch', 'profile-roundtrip', 'profile-unchanged']) {
       testWidgets('$brand production group $scenario', (tester) async {
         XboardConfig.bind(XboardConfig(subscribeUserAgent: 'gap-validation',
           devApiEndpoint: 'https://fixture.invalid', devSubscriptionEndpoint: 'https://fixture.invalid',
@@ -460,8 +460,8 @@ void main() {
           container.read(coreStatusProvider.notifier).value = CoreStatus.connected;
         }
         var ownerDisposed = false;
-        final old = scenario == 'old-positive' || scenario == 'single-positive'
-            ? 123 : scenario == 'old-negative' ? -1 : null;
+        final old = scenario == 'old-positive' || scenario == 'single-positive' || scenario == 'single-no-reply'
+            ? 124 : scenario == 'old-negative' ? -1 : null;
         if (old != null) {
           container.read(delayDataSourceProvider.notifier).setDelay(
             Delay(name: 'node-0', url: _url, value: old));
@@ -484,6 +484,10 @@ void main() {
         });
         Object? failure;
         final progress = <int>[];
+        final previous = find.textContaining(RegExp(r'^31\s?ms$'));
+        if (scenario.startsWith('single-') && old != null) {
+          expect(previous, findsOneWidget);
+        }
         final operation = scenario.startsWith('single-')
             ? const XbNodesAdapter().testNode(widgetRef, proxyName: 'node-0', type: 'ss', testUrl: _url)
             : const XbNodesAdapter().testGroupDelay(widgetRef, group.name,
@@ -533,8 +537,12 @@ void main() {
           expect(container.read(delayTestPhaseProvider(proxyName: 'node-0', testUrl: _url)), isNotNull);
           expect(container.read(xbMeasuringNodesProvider), isEmpty);
           expect(find.byType(XbSpinner), findsOneWidget);
-          if (old != null) expect(find.text('61ms'), findsNothing);
-          pending.single.reply.complete(const Delay(name: 'node-0', url: _url, value: 120));
+          expect(previous, findsNothing);
+          if (scenario == 'single-no-reply') {
+            pending.single.reply.completeError(TimeoutException('no response'));
+          } else {
+            pending.single.reply.complete(const Delay(name: 'node-0', url: _url, value: 120));
+          }
         }
         if (scenario.startsWith('leave-')) {
           expect(calls, scenario == 'leave-pool' ? 10 : 1);
@@ -565,8 +573,17 @@ void main() {
         } else {
           expect(failure, isNull);
           expect(calls, scenario.startsWith('old-') ? 3 : scenario == 'fresh-control' ? 2 : 1);
-          expect(container.read(delayProvider(proxyName: 'node-0', testUrl: _url)),
-            scenario == 'fresh-control' || scenario.startsWith('single-') ? 120 : -1);
+          if (scenario.startsWith('single-')) {
+            expect(find.byType(XbSpinner), findsNothing);
+            expect(previous, findsNothing);
+            expect(scenario == 'single-no-reply'
+                ? find.text('超时')
+                : find.textContaining(RegExp(r'^30\s?ms$')), findsOneWidget);
+          }
+          if (scenario != 'single-no-reply') {
+            expect(container.read(delayProvider(proxyName: 'node-0', testUrl: _url)),
+              scenario == 'fresh-control' || scenario.startsWith('single-') ? 120 : -1);
+          }
         }
       });
     }

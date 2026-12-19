@@ -57,8 +57,8 @@ python3 tool/flutter_check.py --no-pub --concurrency=1 test/xboard/golden
 只维护桌面外壳时限定范围，审阅 PNG 后再进行第二条不更新基线的检查：
 
 ```bash
-flutter test --no-pub --update-goldens test/xboard/golden/desktop_shell_golden_test.dart
-flutter test --no-pub test/xboard/golden/desktop_shell_golden_test.dart
+python3 tool/flutter_check.py --no-pub --update-goldens test/xboard/golden/desktop_shell_golden_test.dart
+python3 tool/flutter_check.py --no-pub test/xboard/golden/desktop_shell_golden_test.dart
 ```
 
 ## 看不懂某个 golden 失败？

@@ -3,14 +3,15 @@
 /// **为什么自起**（F23）：FlClash 无 Riverpod connectivity provider（其网络检测在别处），
 /// Xboard 模块需独立的 connectivity 流驱动「首次离线提示页（§F）」+「离线 banner（R11.4）」。
 ///
-/// **类型**：`StreamProvider<List<ConnectivityResult>>`（connectivity_plus ^7 返 List，
-/// ζ9 跨平台一致：`r.contains(ConnectivityResult.none)` 4 平台一致表示无网络）。
+/// **类型**：`StreamProvider<List<ConnectivityResult>>`，仅 `[ConnectivityResult.none]` 表示明确无网络。
 ///
 /// **W4 范围**：建立 provider + `isOfflineProvider` 派生 + 首帧当前值。W5.4 扩展
 /// lifecycle 联动（移动端后台暂停订阅）+ 与 bootstrap 异步阶段 endpoint 竞速协同。
 ///
 /// **测试**：override 为固定值或 `fake_connectivity.dart` 的可控流，**不**裸 listen 真实硬件。
 library;
+
+import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -43,28 +44,65 @@ class InterfaceUnavailable extends Notifier<bool> {
 ///
 /// keepAlive：与 App 同寿（连接状态全局共享，避免每个 widget 各自订阅）。
 @Riverpod(keepAlive: true)
-Stream<List<ConnectivityResult>> xboardConnectivity(Ref ref) async* {
+Stream<List<ConnectivityResult>> xboardConnectivity(Ref ref) {
   final connectivity = ref.watch(xboardConnectivityClientProvider);
-  // 首帧：当前连接状态（避免 stream 首次事件前 UI 无数据）。
-  try {
-    final results = await connectivity.checkConnectivity();
+  final output = StreamController<List<ConnectivityResult>>();
+  StreamSubscription<List<ConnectivityResult>>? subscription;
+  Timer? retry;
+  var retrySeconds = 1;
+
+  void publish(List<ConnectivityResult> results) {
+    if (!ref.mounted) return;
     _tagInterface(results);
-    yield results;
-  } on MissingPluginException {
-    SentryBootstrap.setTag('connectivity.interface', 'unknown');
-    SentryBootstrap.setTag(SentryTagKeys.connectivityOnline, 'unknown');
-    yield const <ConnectivityResult>[];
-    return;
-  } catch (_) {
-    SentryBootstrap.setTag('connectivity.interface', 'unknown');
-    SentryBootstrap.setTag(SentryTagKeys.connectivityOnline, 'unknown');
-    // A platform/permission failure is unknown, not a confirmed disconnection.
-    yield const <ConnectivityResult>[];
+    output.add(results);
   }
-  await for (final results in connectivity.onConnectivityChanged) {
-    _tagInterface(results);
-    yield results;
+
+  Future<void> connect() async {
+    // Re-read the current state after a closed stream: broadcast channels
+    // don't replay events missed during the reconnect delay.
+    try {
+      publish(await connectivity.checkConnectivity());
+    } catch (error) {
+      if (!ref.mounted) return;
+      SentryBootstrap.setTag('connectivity.interface', 'unknown');
+      SentryBootstrap.setTag(SentryTagKeys.connectivityOnline, 'unknown');
+      output.add(const []);
+      if (error is MissingPluginException) return;
+    }
+
+    if (!ref.mounted) return;
+    void reconnect() {
+      if (!ref.mounted) return;
+      subscription = null;
+      retry = Timer(Duration(seconds: retrySeconds), connect);
+      retrySeconds = (retrySeconds * 2).clamp(1, 30);
+    }
+
+    try {
+      // Keep the platform subscription independent of paused UI consumers.
+      // A transient error must not discard the last confirmed interface.
+      subscription = connectivity.onConnectivityChanged.listen(
+        (results) {
+          retrySeconds = 1;
+          publish(results);
+        },
+        onError: (Object _) {},
+        onDone: reconnect,
+      );
+    } on MissingPluginException {
+      return;
+    } catch (_) {
+      reconnect();
+    }
   }
+
+  ref.onDispose(() {
+    retry?.cancel();
+    unawaited(subscription?.cancel());
+    unawaited(output.close());
+  });
+  unawaited(connect());
+  return output.stream;
 }
 
 void _tagInterface(List<ConnectivityResult> results) {
@@ -73,7 +111,7 @@ void _tagInterface(List<ConnectivityResult> results) {
   SentryBootstrap.setTag(SentryTagKeys.connectivityOnline, absent ? 'false' : 'unknown');
 }
 
-/// 是否离线（派生）—— `none` 在结果集中即视为离线（ζ9 跨平台一致）。
+/// 仅明确的单项 `none` 视为离线。
 ///
 /// 未就绪 / 错误时**不**判离线（保守：避免误弹离线页），返 false。
 @Riverpod(keepAlive: true)
