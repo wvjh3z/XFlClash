@@ -19,7 +19,10 @@ from tool.test import release_draft_retention_test as drafts
 class HostTests(unittest.TestCase):
     def test_isolated_msys_install_requires_a_trusted_local_signature(self):
         source = (ROOT/'.github/workflows/release-package.yml').read_text(encoding='utf-8')
-        install = source.split('      - name: Install pinned signed Inno reader', 1)[1].split('      - name:', 1)[0]
+        install = source.split('name: Install pinned signed Inno reader', 1)[1].split('      - ', 1)[0]
+        for anchor in ('prepare-msys', 'install-inno', 'build-inno', 'verify-inno'):
+            self.assertIn('      - &' + anchor, source.split('  reserve:\n', 1)[0])
+            self.assertIn('      - *' + anchor, source.split('  package:\n', 1)[1])
         self.assertNotIn('pacman-key --verify', install)
         self.assertIn('LocalFileSigLevel = Required TrustedOnly', install)
         command = 'pacman --config "$work/pacman.conf" --noconfirm -U "$pkg"'
@@ -84,6 +87,8 @@ class HostTests(unittest.TestCase):
                 ('Check AppImage recovery','Prepare native build inputs'),
                 ('Verify Windows reader before restoring','Restore flavor secrets'),
                 ('tool/android_release_dependencies.py','name: Prepare flavor'),
+                ('tool/android_release_dependencies.py','tool/test/android_brand_identity_gradle_test.py'),
+                ('tool/android_release_dependencies.py','tool/test/android_version_gradle_test.py'),
                 ('tool/release_host.py ready','Package (flutter_distributor)'),
                 ('Normalize artifact names','tool/verify_macos_dmg.py'),
                 ('Normalize artifact names','Verify extracted Windows installer'),

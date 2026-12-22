@@ -29,6 +29,30 @@ def pe(path, machine):
 
 
 class WindowsArchitectureTests(unittest.TestCase):
+    def test_arm64x_verifier_uses_only_windows_powershell_modules(self):
+        windows = mock.Mock(name='windows_os', spec=os)
+        windows.name = 'nt'
+        windows.pathsep = ';'
+        windows.environ = {'SystemRoot': 'C:/Windows', 'ProgramFiles(x86)': 'C:/Program Files (x86)',
+                           'ProgramData': 'C:/ProgramData', 'ALLUSERSPROFILE': 'C:/ProgramData',
+                           'PSModulePath': 'foreign/modules', 'GH_TOKEN': 'private'}
+        with mock.patch.object(windows_architecture, 'os', windows), \
+                mock.patch.object(windows_architecture.subprocess, 'run') as check:
+            windows_architecture.verify_arm64x_crt(Path('vcruntime140_1.dll'))
+            args = check.call_args.args[0]
+            home = Path('C:/Windows/System32/WindowsPowerShell/v1.0')
+            self.assertEqual(Path(args[0]), home/'powershell.exe')
+            env = check.call_args.kwargs['env']
+            self.assertEqual(Path(env['PSModulePath']), home/'Modules')
+            self.assertEqual(env['ProgramData'], 'C:/ProgramData')
+            self.assertEqual(env['ALLUSERSPROFILE'], 'C:/ProgramData')
+            self.assertNotIn('foreign/modules', env.values())
+            self.assertNotIn('GH_TOKEN', env)
+            self.assertTrue(check.call_args.kwargs['check'])
+            check.side_effect = subprocess.CalledProcessError(1, args)
+            with self.assertRaises(subprocess.CalledProcessError):
+                windows_architecture.verify_arm64x_crt(Path('vcruntime140_1.dll'))
+
     def test_local_entry_accepts_arm64_and_resolves_emulated_bash_before_abi_gate(self):
         source = Path(__file__).resolve().parents[2] / 'scripts/package_desktop_local.sh'
         with tempfile.TemporaryDirectory() as temporary:

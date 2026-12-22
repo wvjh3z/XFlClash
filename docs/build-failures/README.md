@@ -2,6 +2,29 @@
 
 ## 构建与验收事件复盘
 
+### v0.9.5 · 上游工具测试与品牌发行入口的差异
+
+提交前通过 `python3 -B tool/flutter_check.py --no-pub test/tool/` 对照独立检出的 `bd02f855` 和本轮发行候选，均为 124 过、11 败，失败用例名称逐一相同。8 项依赖当前品牌仓未保留的上游 `.github/workflows/build.yaml` 或 `.github/release_template.md`，另 3 项为下文已记录的 Inno 模板和 DEB/RPM 服务删除断言。未恢复上游发布入口或改写测试；品牌发行共享门禁单独核验，不能将这组上游测试记为全过。
+
+### v0.9.5 · Jenkins 三仓检出后 Android 与 Linux 同报 ValueError
+
+品牌 B 测试号 65，`android-arm64` #32、`linux-amd64` #8 的 `source` 阶段均在三次 Git 检出成功后报 `Build adapter failed: ValueError`，没有进入编译。首轮 `c8e46740850f` 对 SDK 的原始文件树另建了快照提交 `37ca9ab5`。上传入口验证清单和 bundle 通过，Windows #9 的预检也通过，但 Linux/Android v2 驱动在 `source` 中另要求客户端 `tool/release-config.json` 的 `sdk_ref` 与 `source-manifest.json` 的 `repos.sdk.revision` 完全相同。
+
+第二轮 `737713afa7a4` 直接打包原始 SDK 提交 `4b01633a46b789e7bea512416ccbaed0cafc7ee3`。独立克隆回读三仓树与首轮逐一相同。冻结时先比对 SDK 的完整提交号，再核对树和 bundle 摘要；不修改客户端锁定值，不用 Windows 预检代替其他平台验收。
+
+第二轮 Android #33、Linux #9 在首次拉取时提前失败：`fatal: couldn't find remote ref HEAD`。`git bundle list-heads` 仅列出 `refs/heads/snapshot-b65`，本地裸克隆后按 SHA 读树不能发现此问题。第三轮 `381c219cfcd1` 显式打包分支和 `HEAD`，分别在空仓从三个 bundle 拉取 `HEAD:refs/heads/frozen/source`、分离检出并回读提交号和树，再从实际检出的客户端复核 SDK。三轮文件树完全一致，上传 #145 后 Android #34、Linux #10 均通过预检，已核验两项 `preflight.json` 的品牌、目标和 Flutter 修订。
+
+<a id="historical-inno-67"></a>
+
+### v0.9.5 · 历史安装包验收：Inno 6.7 与 Windows PowerShell
+
+- **最终实测**：临时运行 `51139727634`，提交 `366102d9f7a312faba362e566eabe5a206a94600`，Windows 2022 与 Windows 11 ARM 作业 `157931929913`、`157931932660` 均通过。两台各自核实 A62/B63 两品牌 AMD64（各 79 文件）、ARM64（各 77 文件），每台共 312 文件，官方和自建工具各拒绝一次损坏载荷。自建工具 SHA-256 均为 `fb708bf5b2478622cdaf3c24383d9328768298716a620eb77320d1ef95b30029`。两端隔离环境缺少机器数据目录时 `vswhere` 返回 0 个实例，仅恢复 `ProgramData` 即找到 1 个实例，与系统环境一致。保留系统模块路径、机器数据目录和严格 ARM64X 检查。此次未执行安装器、未重新打包，也未验证新包与本次编译目录的一致性。
+- **先区分下载和验包**：临时只读 `contents: read` 在读取私有草稿资产时收到 403，未进入读取器。获授权的临时作业只按固定 ID 发 GET，在隔离目录逐个核对归档大小及 SHA-256。不要把临时作业的访问权限、历史包或解包目录带进正式工作流和公开附件。
+- **版本资源**：A62 与 B63 各两种架构的 EXE 都在 `ProductVersion` 显示文本后补了 34 个 ASCII 空格，总长 50 个 UTF-16 单元，数值版本正确。原合成样本只覆盖紧接 NUL 的情况。保留精确原值及定长空格填充两种形式，错误编号、前导空白、额外内容、非 ASCII 空白、缺少终止符与错误数值版本都必须失败。`ProductName` 不放宽。
+- **读取器停滞**：两台 Windows 首次真实验包在 300 秒超时。版本和清单读取均不到 0.1 秒，UCRT64、CLANG64 两种签名发行版本单独 `--test` 都约 3 秒通过，`--extract` 和关闭时间戳的组合都停在首个 18863624 字节的 VC 载荷。四份原始 VC 数据均与微软包的固定摘要一致，另一个 LZMA 数据流均可读到 EOF。`innoextract` PR 210 固定提交 `376a13e7` 的 `file.cpp` 给 `FileVerificationNone` 也设置额外校验，但普通文件的多段大小仍为零；`extract.cpp` 会试图回读只写流且只判断 EOF。CI 自建副本仅接受无额外验证策略的普通条目，回读无进度即失败。仍要求官方签名版先独立校验数据，修正版再解包并校验，正式入口还要核对原始 bundle 与每个附加文件。两个工具均不随客户端发布。
+- **分层定位**：真实运行 `51136955067` 两台 Windows 均已通过 A62 AMD64 的 79 个文件，随后 ARM64X CRT 的 `Get-AuthenticodeSignature` 模块加载失败。检查 `pwsh` 传给 Windows PowerShell 的模块路径，不能因此忽略签名、文件名或 dumpbin 重定向表。首个失败会阻断后面的包，必须分别确认每个包的 `REPLAY_OK` 和损坏字节负控。
+- **Windows 环境对照**：`51138452388` 的两个宿主均在继承 `pwsh` 的模块路径时退出 1，改用系统 Windows PowerShell 5.1 的 `Modules` 后退出 0。官方与自建读取器分别拒绝被改动一个载荷字节的历史包。A62 AMD64 通过，ARM64 的签名检查随后越过模块加载阶段，报 `Cannot inspect ARM64X: dumpbin not found`。`verify_arm64x_crt.ps1` 在验签与文件名核对之后才使用 `vswhere` 查找工具。应分别检查机器级 VS 实例数据路径、宿主工具路径和二进制检查结果；不要把宿主诊断当成 CRT 不符合要求。
+
 <a id="release-246"></a>
 
 ### v0.9.5 · A64 #246 安装工具和冷启动夹具（2026-12-23）

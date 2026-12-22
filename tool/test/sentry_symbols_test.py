@@ -30,14 +30,18 @@ DEBUG_ID = "12345678-1234-1234-1234-123456789abc-1"
 OTHER_ID = "87654321-1234-1234-1234-123456789abc-1"
 
 
-def elf_fixture(*, architecture="x86_64", debug=True, executable=False, build_id="1234567890abcdef1234567890abcdef12345678"):
+def elf_fixture(*, architecture="x86_64", debug=True, executable=False, build_id="1234567890abcdef1234567890abcdef12345678", rodata=False):
     """Portable section/ID fixture for mocked-CLI tests, never executed."""
     strings = b"\0.shstrtab\0.note.gnu.build-id\0.debug_info\0.debug_line\0.text\0"
+    if rodata:
+        strings += b'.rodata\0'
     note = struct.pack("<III", 4, 20, 3) + b"GNU\0" + bytes.fromhex(build_id)
     records = [(b".shstrtab", 3, 0, strings), (b".note.gnu.build-id", 7, 0, note)]
     if debug:
         records.extend([(b".debug_info", 1, 0, b"i" * 16), (b".debug_line", 1, 0, b"l" * 16)])
     records.append((b".text", 1 if executable else 8, 6, b"\x90\x90\xc3\0"))
+    if rodata:
+        records.append((b'.rodata', 1, 2, b'fixture'))
     payload, headers = bytearray(), [b"\0" * 64]
     for name, kind, flags, data in records:
         offset = 64 + len(payload) if kind != 8 else 0

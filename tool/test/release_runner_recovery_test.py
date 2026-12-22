@@ -121,6 +121,85 @@ class RecoveryTests(unittest.TestCase):
             self.simulate(api)
             self.assertEqual(len(self.posts), threshold - 2)
 
+    def test_manual_batch_only_replays_approved_unassigned_jobs_in_order(self):
+        self.jobs[2]['conclusion'] = 'failure'
+        self.jobs.append(job(6, 'macos-amd64 (brand_a, build 62)', 'cancelled'))
+        self.notes[106] = [MISSED]
+        event = dict(self.event, ref='refs/heads/main',
+                     inputs=dict(run_id='99', attempt='1', source_sha='a'*40, job_id='4,6'))
+        self.assertIn('Preview', manual(event, self.api))
+        event['inputs']['apply'] = 'true'
+        for ids in ['4,4', '4,3', '4,8', '4,', '4,6,0', '4,1']:
+            with self.assertRaises(ValueError):
+                manual(dict(event, inputs={**event['inputs'], 'job_id': ids}), self.api)
+        self.assertFalse(self.posts)
+        original = [dict(j) for j in self.jobs]
+        def replay(method, path):
+            if path.endswith('/jobs?filter=all&per_page=100'):
+                history = original + [j for j in self.jobs if j['run_attempt'] > 1]
+                return dict(total_count=len(history), jobs=history)
+            result = self.api(method, path)
+            if method == 'POST':
+                self.run['run_attempt'] += 1
+                self.jobs[3] = dict(self.jobs[3], id=44, run_attempt=2, conclusion='success')
+            return result
+        manual(event, replay)
+        self.assertEqual(self.posts, [(0, 'actions/jobs/4/rerun'), (0, 'actions/jobs/6/rerun')])
+
+    def test_copied_jobs_require_unchanged_execution_and_current_missed_annotation(self):
+        for case in ('copy', 'rerun', 'different_steps', 'missing_note', 'duplicate'):
+            with self.subTest(case=case):
+                self.setUp()
+                self.jobs[2]['conclusion'] = 'failure'
+                self.jobs.append(job(6, 'macos-amd64 (brand_a, build 62)', 'cancelled'))
+                self.notes[106] = [MISSED]
+                self.notes[206] = [] if case == 'missing_note' else [MISSED]
+                for j in self.jobs:
+                    j.update(run_id=99, head_sha='a'*40, labels=['hosted'], runner_name='',
+                             started_at='2026-12-22T18:31:29Z', completed_at='2026-12-22T18:34:29Z')
+                copies = [dict(j, id=j['id']+100, run_attempt=2,
+                               check_run_url=f"https://example/check-runs/{j['id']+200}",
+                               created_at='2026-12-22T18:49:01Z') for j in self.jobs]
+                copies[3].update(conclusion='success', runner_id=51, steps=[{'name':'checkout'}],
+                                 started_at='2026-12-22T18:49:10Z', completed_at='2026-12-22T18:50:01Z')
+                if case == 'rerun':
+                    copies[2]['completed_at'] = '2026-12-22T18:50:01Z'
+                if case == 'different_steps':
+                    copies[2]['steps'] = [{'name':'changed'}]
+                if case == 'duplicate':
+                    copies.append(dict(copies[-1], id=999))
+                def replay(method, path):
+                    if path.endswith('/jobs?filter=all&per_page=100'):
+                        history = self.jobs + copies
+                        return dict(total_count=len(history), jobs=history)
+                    result = self.api(method, path)
+                    if method == 'POST':
+                        self.run['run_attempt'] += 1
+                    return result
+                event = dict(self.event, ref='refs/heads/main', inputs=dict(
+                    run_id='99', attempt='1', source_sha='a'*40, job_id='4,6', apply='true'))
+                if case == 'copy':
+                    manual(event, replay)
+                    self.assertEqual(self.posts, [(0, 'actions/jobs/4/rerun'), (0, 'actions/jobs/106/rerun')])
+                else:
+                    with self.assertRaises(ValueError):
+                        manual(event, replay)
+                    self.assertEqual(self.posts, [(0, 'actions/jobs/4/rerun')])
+
+    def test_batch_never_continues_after_unrelated_attempt(self):
+        self.jobs.append(job(6, 'macos-amd64 (brand_a, build 62)', 'cancelled'))
+        self.notes[106] = [MISSED]
+        event = dict(self.event, ref='refs/heads/main', inputs=dict(
+            run_id='99', attempt='1', source_sha='a'*40, job_id='4,6', apply='true'))
+        def changed(method, path):
+            result = self.api(method, path)
+            if method == 'POST':
+                self.run['run_attempt'] = 3
+            return result
+        with self.assertRaises(ValueError):
+            manual(event, changed)
+        self.assertEqual(self.posts, [(0, 'actions/jobs/4/rerun')])
+
     def test_retry_window_and_rate_limit_precedence(self):
         self.errors = [APIError(503, {}, '')] * 21
         with self.assertRaises(RuntimeError):

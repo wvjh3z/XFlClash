@@ -87,6 +87,14 @@ def trusted_extractor(msys):
     return exe
 
 
+def built_reader(official):
+    expected = os.environ.get('XF_INNO_READER_SHA256', '')
+    require(re.fullmatch(r'[0-9a-f]{64}', expected), 'missing_reader_build_digest')
+    reader = checked(official.with_name('xf-innoextract.exe'))
+    require(digest(reader) == expected, 'reader_build_changed')
+    return reader
+
+
 def pe_resources(path):
     """Read the PE resource section as data; the ISCC 6 bootstrapper is x86."""
     machine = pe_machine(path)
@@ -116,10 +124,14 @@ def pe_resources(path):
 
 def resource_string(data, key, value):
     # StringFileInfo values are DWORD-aligned UTF-16 strings.
-    key = (key + '\0').encode('utf-16le')
-    value = (value + '\0').encode('utf-16le')
-    offsets = [m.end() for m in re.finditer(re.escape(key), data)]
-    require(offsets and all(data.startswith(value, (end + 3) & ~3) for end in offsets),
+    # Inno's stub reserves 50 UTF-16 units for ProductVersion (A62/B63).
+    # Keep the NUL and exact number; never trim arbitrary whitespace or accept prefixes.
+    accepted = [(value + '\0').encode('utf-16le')]
+    if key == 'ProductVersion' and len(value) < 50:
+        accepted.append((value.ljust(50, ' ') + '\0').encode('utf-16le'))
+    encoded = (key + '\0').encode('utf-16le')
+    offsets = [m.end() for m in re.finditer(re.escape(encoded), data)]
+    require(offsets and all(data.startswith(tuple(accepted), (end + 3) & ~3) for end in offsets),
             'wrong_version_resource')
 
 
@@ -163,6 +175,21 @@ def expected_files(root, context):
     name = brand['name']
     require(context['package_app_name'] == name, 'wrong_context_brand')
     bundle = root / 'build/windows' / ('x64' if arch == 'amd64' else arch) / 'runner/Release'
+    files = verify_runtime(bundle, context, brand)
+    for key, source in ((f'data/flutter_assets/flavors/{flavor}/assets/fallback.bin', 'fallback.bin'),
+                        ('data/flutter_assets/assets/images/icon.png', f'icons/{flavor}.png')):
+        require(digest(files[key]) == digest(checked(root / 'flavors' / flavor / 'assets' / source)),
+                'wrong_brand_asset')
+    expected = {'app/' + key: path for key, path in files.items()}
+    for key, source in EXTRAS.items():
+        require(key not in expected, 'duplicate_component')
+        expected[key] = checked(root / source)
+        require(expected[key].stat().st_size, 'empty_component')
+    return expected
+
+
+def verify_runtime(bundle, context, brand):
+    flavor, arch, name = context['flavor'], context['arch'], brand['name']
     files = inventory(bundle)
     runner, core, helper = name + '.exe', name + 'Core.exe', brand['windowsService'] + '.exe'
     fallback = f'data/flutter_assets/flavors/{flavor}/assets/fallback.bin'
@@ -175,19 +202,16 @@ def expected_files(root, context):
     require(executables == {runner, core, helper}, 'mixed_brand')
     require([key for key in files if key.lower().endswith('/fallback.bin')] == [fallback],
             'mixed_fallback')
-    for key, source in ((fallback, 'fallback.bin'), (icon, f'icons/{flavor}.png')):
-        require(digest(files[key]) == digest(checked(root / 'flavors' / flavor / 'assets' / source)),
-                'wrong_brand_asset')
     resource_string(pe_resources(files[runner])[1], 'ProductName', brand['slug'])
     fields = json.loads(files['manifest.json'].read_text('utf-8'), object_pairs_hook=tuple)
     require(fields == (('coreSha256', digest(files[core])),), 'wrong_core_manifest')
     verify_bundle(bundle, arch)
-    expected = {'app/' + key: path for key, path in files.items()}
-    for key, source in EXTRAS.items():
-        require(key not in expected, 'duplicate_component')
-        expected[key] = checked(root / source)
-        require(expected[key].stat().st_size, 'empty_component')
-    return expected
+    return files
+
+
+def check_data_version(version):
+    require(re.fullmatch(r'6\.[4-7]\.[0-9]+(?: \(unicode\))?', version),
+            'unsupported_inno_format')
 
 
 def invoke(exe, work, *options):
@@ -195,15 +219,21 @@ def invoke(exe, work, *options):
     # send extractor output (which may contain arbitrary filenames) to CI.
     env = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR') if key in os.environ}
     env.update(PATH=str(exe.parent), TEMP=str(work), TMP=str(work))
-    result = subprocess.run(
-        [str(exe), '--silent', '--no-extract-unknown', '--no-gog-galaxy',
-         '--collisions=error', *options, '--', 'setup.exe'],
-        stdin=subprocess.DEVNULL, capture_output=True, timeout=300, cwd=work, env=env)
-    require(result.returncode == 0 and not result.stderr.strip(), 'innoextract_failed')
+    stage = ('version' if '--data-version' in options else 'listing' if '--list-sizes' in options
+             else 'extract' if '--extract' in options else 'integrity')
+    budget = {'version': 30, 'listing': 60, 'integrity': 300, 'extract': 300}[stage]
+    try:
+        result = subprocess.run(
+            [str(exe), '--silent', '--no-extract-unknown', '--no-gog-galaxy',
+             '--collisions=error', *options, '--', 'setup.exe'],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=budget, cwd=work, env=env)
+    except subprocess.TimeoutExpired:
+        raise AuditError(f'innoextract_{stage}_timeout') from None
+    require(result.returncode == 0 and not result.stderr.strip(), f'innoextract_{stage}_failed')
     return result.stdout.decode('utf-8')
 
 
-def check_listing(text, expected):
+def listing_sizes(text):
     sizes = {}
     directories = set()
     for line in text.splitlines():
@@ -215,7 +245,7 @@ def check_listing(text, expected):
             require('/' not in relative and '{' not in relative.replace('{{', ''), 'unsafe_member')
             key = 'app/' + relative.replace('\\', '/').replace('{{', '{')
             validate_name(key)
-            require(key.casefold() not in directories and key not in expected, 'duplicate_member')
+            require(key.casefold() not in directories, 'duplicate_member')
             directories.add(key.casefold())
             continue
         match = re.fullmatch(r'([0-9]+) \{(app|tmp)\}\\(.+)', line)
@@ -226,8 +256,25 @@ def check_listing(text, expected):
         validate_name(name)
         require(name not in sizes, 'duplicate_member')
         sizes[name] = int(size)
-    require(sizes == {key: path.stat().st_size for key, path in expected.items()},
+    folded = {name.casefold() for name in sizes}
+    require(len(folded) == len(sizes) and not directories.intersection(folded), 'duplicate_member')
+    return sizes
+
+
+def check_listing(text, expected):
+    require(listing_sizes(text) == {key: path.stat().st_size for key, path in expected.items()},
             'wrong_member_inventory')
+
+
+def extract_payload(official, work):
+    # Test the original archive with the signed tool, independently of the
+    # source-built reader's verification while writing the actual files.
+    reader = built_reader(official)
+    invoke(official, work, '--test')
+    payload = work/'payload'
+    payload.mkdir()
+    invoke(reader, work, '--extract', '--test', '--output-dir', 'payload')
+    return inventory(payload)
 
 
 def verify(root, msys):
@@ -254,21 +301,18 @@ def verify(root, msys):
         require(digest(candidate) == record['sha256'], 'installer_changed')
         check_setup(candidate, context)
         version = invoke(exe, work, '--data-version').strip()
-        require(re.fullmatch(r'6\.[4-7]\.[0-9]+(?: \(unicode\))?', version),
-                'unsupported_inno_format')
+        check_data_version(version)
         # --dump disables path sanitization: only use it for the read-only list.
         # Don't rely on --list-checksums: some builds print truncated SHA256.
         check_listing(invoke(exe, work, '--dump', '--list-sizes'), expected)
-        payload = work / 'payload'
-        payload.mkdir()
-        invoke(exe, work, '--extract', '--test', '--output-dir', 'payload')
-        actual = inventory(payload)
+        actual = extract_payload(exe, work)
         require(actual.keys() == expected.keys(), 'wrong_extracted_inventory')
         for key, path in expected.items():
             require(digest(actual[key]) == digest(path), 'wrong_member_bytes')
     require(digest(installer) == record['sha256'], 'installer_changed')
     return {'schema_version': 1, 'passed': True, 'installer_execution': False,
             'extractor': {'package': PACKAGE, 'version': VERSION, 'sha256': EXE_SHA256},
+            'reader_build_sha256': os.environ['XF_INNO_READER_SHA256'],
             'inno_data_version': version, 'checked_files': len(expected),
             'installer': {k: record[k] for k in ('file', 'size', 'sha256')},
             **{k: context[k] for k in ('flavor', 'arch', 'product_version',
@@ -289,10 +333,11 @@ def main(argv=None):
             exe = trusted_extractor(args.msys2_root)
             with tempfile.TemporaryDirectory(prefix='xf-reader-') as tmp:
                 # Check that all runtime DLLs can actually load on this CPU.
-                result = subprocess.run([str(exe), '--version'], cwd=tmp, capture_output=True,
-                                        stdin=subprocess.DEVNULL, timeout=30)
-                require(result.returncode == 0 and b'innoextract' in result.stdout.lower(),
-                        'extractor_start_failed')
+                for tool in (exe, built_reader(exe)):
+                    result = subprocess.run([str(tool), '--version'], cwd=tmp, capture_output=True,
+                                            stdin=subprocess.DEVNULL, timeout=30)
+                    require(result.returncode == 0 and b'innoextract' in result.stdout.lower(),
+                            'extractor_start_failed')
             print('Checked installer reader:', PACKAGE, VERSION)
             return 0
         checked(report.parent, directory=True)
@@ -303,6 +348,12 @@ def main(argv=None):
     except Exception as error:
         code = str(error) if isinstance(error, AuditError) else 'windows_installer_audit_failed'
         print('FAIL Windows installer:', code)
+        if not args.check_tool and isinstance(error, AuditError) and code.startswith('innoextract_'):
+            try:
+                checked(report.parent, directory=True)
+                write_json(report, dict(failure, error=code))
+            except (AuditError, OSError):
+                print('Failed to preserve reader diagnostics')
         return 1
     print('PASS Windows installer:', result['checked_files'], 'files')
     return 0

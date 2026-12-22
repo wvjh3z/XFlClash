@@ -50,8 +50,8 @@ def job_mirror():
     return script
 
 
-def recovery_script(output, folder):
-    versions = set(throttled_versions(output))
+def retained_versions():
+    versions = set()
     # Each successful fallback must retain earlier confirmed coordinates too.
     # Re-validate values as literals rather than copying executable script text.
     previous = job_mirror()
@@ -64,6 +64,11 @@ def recovery_script(output, folder):
                     and not module.endswith('.gradle.plugin') and not version.startswith('latest.')):
                 raise ValueError('Invalid retained Maven coordinate')
             versions.add((group, module, version))
+    return versions
+
+
+def recovery_script(output, folder, *, confirmed=()):
+    versions = set(throttled_versions(output)) | set(confirmed) | retained_versions()
     if not versions:
         return MIRROR_INIT
     script = folder / MIRROR_INIT.name
@@ -84,26 +89,41 @@ def run_agp_fixture(command, project, timeout):
         return code, '\n'.join(lines), report
 
     code, output, report = attempt(argv, timeout)
-    if (not code or report['outcome'] != 'failed' or report['attempts'][-1]['reason'] != 'exit'
-            or report['attempts'][-1]['permanent'] or not throttled_versions(output)
-            or PERMANENT.search(output)):
+    def eligible(log, outcome):
+        return (outcome['outcome'] == 'failed' and outcome['attempts'][-1]['reason'] == 'exit'
+                and not outcome['attempts'][-1]['permanent'] and not PERMANENT.search(log))
+
+    if not code or not eligible(output, report) or not throttled_versions(output):
         return code, output
+    # Only the dependency-only task has a graph guard against native/app
+    # producers. Never extend the retry count for other Gradle invocations.
+    rounds = 3 if argv[-1] == 'resolveXflclashReleaseDependencies' else 1
+    confirmed = retained_versions()
+    diagnostics = [f'Gradle original exit {code}', output]
     with tempfile.TemporaryDirectory(prefix='gradle-mirror-') as tmp:
-        script = recovery_script(output, Path(tmp))
-        remaining = deadline - time.monotonic()
-        if remaining < 1:
-            return code, output
-        print('Gradle: Maven Central HTTP 429; using its HTTPS mirror once within the original timeout',
-              flush=True)
-        try:
-            retry_code, retry_output, _ = attempt([argv[0], '--init-script', str(script), *argv[1:]], remaining)
-        except (OSError, subprocess.SubprocessError) as error:
-            return code, f'{output}\nGradle mirror failed: {type(error).__name__} (original exit {code})'
-        if retry_code:
-            return code, (f'Gradle original exit {code}\n{output}\n'
-                          f'Gradle mirror exit {retry_code}\n{retry_output}')
-        retain_working_mirror(script)
-        return 0, retry_output
+        for index in range(rounds):
+            hits = set(throttled_versions(output))
+            if not hits - confirmed:
+                break
+            script = recovery_script(output, Path(tmp), confirmed=confirmed)
+            confirmed.update(hits)
+            remaining = deadline - time.monotonic()
+            if remaining < 1:
+                break
+            print(f'Gradle: Maven Central HTTP 429; mirror {index+1}/{rounds}, '
+                  f'{len(confirmed)} exact coordinates, original deadline', flush=True)
+            try:
+                retry_code, output, report = attempt([argv[0], '--init-script', str(script), *argv[1:]], remaining)
+            except (OSError, subprocess.SubprocessError) as error:
+                diagnostics.append(f'Gradle mirror failed: {type(error).__name__}')
+                break
+            if not retry_code:
+                retain_working_mirror(script)
+                return 0, output
+            diagnostics.extend([f'Gradle mirror exit {retry_code}', output])
+            if not eligible(output, report):
+                break
+    return code, '\n'.join(diagnostics)
 
 
 def retain_working_mirror(script=MIRROR_INIT):

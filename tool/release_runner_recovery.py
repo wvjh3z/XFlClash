@@ -7,7 +7,7 @@ import re
 import time
 
 from tool.release_draft_retention import (
-    MAX_EVENT_AGE, RECOVERY_WINDOW, completion_age, recoverable_run,
+    MAX_EVENT_AGE, MAX_RERUNS, RECOVERY_WINDOW, completion_age, recoverable_run,
 )
 
 PACKAGE = re.compile(r'(?:android|(?:windows|linux|macos)-(?:amd64|arm64)) \(brand_[ab], build [1-9]\d*\)')
@@ -102,38 +102,126 @@ def rerun_target(run, get, selected=None):
     return None
 
 
-def manual(event, api=request):
+def inherited_job(old, new):
+    # GitHub copies untouched jobs into later attempts with a fresh check ID.
+    # An actual execution cannot have finished before its record was created.
+    fields = ('name', 'run_id', 'head_sha', 'labels', 'status', 'conclusion',
+              'started_at', 'completed_at', 'runner_id', 'runner_name', 'steps')
+    return (old is not None and old['status'] == 'completed'
+            and all(k in old and old[k] == new.get(k) and k in new for k in fields)
+            and bool(new['started_at'] and new['completed_at'] and new.get('created_at'))
+            and new['started_at'] <= new['completed_at'] < new['created_at'])
+
+
+def batch_remaining(get, path, original, approved, submitted):
+    """Prove that every later attempt was ours and no untouched target was replaced."""
+    jobs = []
+    for page in range(1, 21):
+        query = f'{path}/jobs?filter=all&per_page=100' + (f'&page={page}' if page > 1 else '')
+        data = get(query)
+        if page == 1:
+            total = data['total_count']
+        if total != data['total_count']:
+            raise ValueError('Job history changed')
+        jobs.extend(data['jobs'])
+        if len(jobs) >= total or not data['jobs']:
+            break
+    if len(jobs) != total or len({j['id'] for j in jobs}) != total:
+        raise ValueError('Incomplete job history')
+    initial = [j for j in jobs if j['run_attempt'] == original]
+    latest = {j['name']: j for j in initial}
+    if len(latest) != len(initial) or any(
+            latest.get(name, {}).get('id') != job_id for job_id, name in approved.items()):
+        raise ValueError('Ambiguous or changed original jobs')
+    for index, name in enumerate(submitted, 1):
+        attempt = [j for j in jobs if j['run_attempt'] == original + index]
+        if len({j['name'] for j in attempt}) != len(attempt):
+            raise ValueError('Duplicate attempt job')
+        changed = [j for j in attempt if not inherited_job(latest.get(j['name']), j)]
+        latest.update((j['name'], j) for j in attempt)
+        executed = [j for j in changed if j['name'] != 'Bump versionCode (next release)']
+        if (len(executed) != 1 or executed[0]['name'] != name
+                or executed[0]['status'] != 'completed' or executed[0]['conclusion'] != 'success'
+                or any(j['steps'] or j['runner_id'] for j in changed if j not in executed)):
+            raise ValueError('Unexpected or unsuccessful intervening attempt')
+    remaining = {}
+    for job_id, name in approved.items():
+        if name in submitted:
+            continue
+        current = latest[name]
+        if current['status'] != 'completed' or not unassigned(current, get):
+            raise ValueError('An approved target changed')
+        remaining[name] = current['id']
+    return remaining
+
+
+def manual(event, api=request, clock=time.monotonic, sleep=time.sleep):
     # Bind approval to the old source and attempt. Never use a fresh dispatch
     # as a substitute for a job rerun or guess what to repeat after a timeout.
     inputs = event['inputs']
     repo = event['repository']
     if event['ref'] != 'refs/heads/' + repo['default_branch']:
         raise ValueError('Manual recovery requires the default branch')
-    for key in ('run_id', 'attempt', 'job_id'):
+    for key in ('run_id', 'attempt'):
         if not re.fullmatch(r'[1-9]\d{0,18}', inputs[key]):
             raise ValueError('Expected positive run, attempt and job IDs')
     if not re.fullmatch('[a-f0-9]{40}', inputs['source_sha']):
         raise ValueError('Expected the original full source SHA')
+    if not re.fullmatch(r'[1-9][0-9]{0,18}(?:, *[1-9][0-9]{0,18}){0,6}', inputs['job_id']):
+        raise ValueError('Supply one to seven comma-separated job IDs')
+    ids = list(map(int, inputs['job_id'].split(',')))
+    original = int(inputs['attempt'])
+    if len(set(ids)) != len(ids) or original + len(ids) - 1 > MAX_RERUNS:
+        raise ValueError('Duplicate ID or rerun limit exceeded')
     path = 'actions/runs/' + inputs['run_id']
     def get(endpoint):
         return api('GET', endpoint)
-    def checked_run():
+    def checked_run(attempt, *, waiting=False):
         run = get(path)
-        if (not recoverable_run(run) or run['id'] != int(inputs['run_id'])
-                or run['run_attempt'] != int(inputs['attempt'])
+        if (run['id'] != int(inputs['run_id'])
                 or run['head_branch'] != repo['default_branch']
                 or run['head_repository']['full_name'] != repo['full_name']
                 or run['head_sha'] != inputs['source_sha']):
             raise ValueError('Run changed or is not eligible for recovery')
+        if waiting and (run['run_attempt'] == attempt - 1 or
+                        run['run_attempt'] == attempt and run['status'] != 'completed'):
+            return None
+        if run['run_attempt'] != attempt or not recoverable_run(run):
+            raise ValueError('Run changed or is not eligible for recovery')
         return run
-    target = rerun_target(checked_run(), get, int(inputs['job_id']))
-    if not target:
-        raise ValueError('Job not confirmed unassigned in this run')
+    run = checked_run(original)
+    page = get(f'{path}/jobs?filter=latest&per_page=100')
+    jobs = page['jobs']
+    if page['total_count'] != len(jobs) or any(j['status'] != 'completed' for j in jobs):
+        raise ValueError('Incomplete job list')
+    approved = {}
+    for job_id in ids:
+        chosen = [j for j in jobs if j['id'] == job_id]
+        if (len(chosen) != 1 or chosen[0]['run_attempt'] != original or not unassigned(chosen[0], get)
+                or chosen[0]['name'] in approved.values()):
+            raise ValueError('Job not confirmed unassigned in this run')
+        approved[job_id] = chosen[0]['name']
     if inputs.get('apply') != 'true':
-        return 'Preview only: ' + target
-    checked_run()
-    api('POST', target)
-    return 'GitHub accepted selected job rerun'
+        return 'Preview only: ' + ', '.join(f'{i}: {name}' for i, name in approved.items())
+    submitted = []
+    deadline = clock() + 240 * 60
+    for job_id, name in approved.items():
+        attempt = original + len(submitted)
+        if submitted:
+            while checked_run(attempt, waiting=True) is None:
+                if clock() + INTERVAL >= deadline:
+                    raise TimeoutError('Previous rerun not confirmed; remaining jobs not sent')
+                sleep(INTERVAL)
+            job_id = batch_remaining(get, path, original, approved, submitted)[name]
+        elif not all(rerun_target(run, get, i) for i in ids):
+            raise ValueError('Selected job changed before submission')
+        checked_run(attempt)
+        if clock() >= deadline:
+            raise TimeoutError('Recovery approval expired')
+        api('POST', f'actions/jobs/{job_id}/rerun')
+        submitted.append(name)
+        print(f'GitHub accepted job {job_id} ({len(submitted)}/{len(ids)})', flush=True)
+    return 'GitHub accepted selected job reruns'
 
 
 def recover(event, api=request, clock=time.monotonic, sleep=time.sleep):

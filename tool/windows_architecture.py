@@ -10,12 +10,26 @@ import struct
 import subprocess
 from sentry_elf import inspect_elf
 
+def verification_environment():
+    # pwsh (PowerShell 7) exports a module search path incompatible with
+    # Windows PowerShell 5.1. Resolve both the host and its modules together.
+    system = Path(os.environ['SystemRoot'])/'System32'
+    home = system/'WindowsPowerShell/v1.0'
+    # vswhere consults the Visual Studio Installer instance registry in ProgramData.
+    env = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR', 'ProgramData', 'ALLUSERSPROFILE', 'ProgramFiles(x86)',
+           'ProgramFiles', 'ProgramW6432', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA',
+           'PROCESSOR_ARCHITECTURE', 'PROCESSOR_ARCHITEW6432', 'ComSpec', 'PATHEXT') if key in os.environ}
+    env.update(PSModulePath=str(home/'Modules'), PATH=str(system) + os.pathsep + str(home))
+    return home, env
+
+
 def verify_arm64x_crt(path):
     if os.name != 'nt':
         raise ValueError('Windows signature and ARM64X inspection required for ' + path.name)
-    subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy',
+    home, env = verification_environment()
+    subprocess.run([str(home/'powershell.exe'), '-NoProfile', '-NonInteractive', '-ExecutionPolicy',
                     'Bypass', '-File', str(Path(__file__).parent/'windows/verify_arm64x_crt.ps1'),
-                    '-Path', str(path.resolve())], check=True, timeout=90)
+                    '-Path', str(path.resolve())], check=True, timeout=90, env=env)
 
 
 def pe_machine(path):

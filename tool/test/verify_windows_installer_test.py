@@ -46,6 +46,10 @@ class WindowsInstallerTest(unittest.TestCase):
         self.root = self.home / 'work'
         self.msys = self.home / 'msys64'
         self.exe = put(self.msys / 'ucrt64/bin/innoextract.exe', b'trusted fixture')
+        self.reader = put(self.exe.with_name('xf-innoextract.exe'), b'source-built fixture')
+        reader_env = mock.patch.dict(os.environ, XF_INNO_READER_SHA256=audit.digest(self.reader))
+        reader_env.start()
+        self.addCleanup(reader_env.stop)
         self.desc = put(self.msys / 'var/lib/pacman/local' / f'{audit.PACKAGE}-{audit.VERSION}/desc',
                         f'%NAME%\n{audit.PACKAGE}\n\n%VERSION%\n{audit.VERSION}\n\n%VALIDATION%\npgp\n'.encode())
         pin = mock.patch.object(audit, 'EXE_SHA256', hashlib.sha256(self.exe.read_bytes()).hexdigest())
@@ -97,7 +101,7 @@ class WindowsInstallerTest(unittest.TestCase):
         self.installer, = self.dist.iterdir()
 
     def extractor(self, argv, **kwargs):
-        self.assertEqual(argv[0], str(self.exe))
+        self.assertEqual(argv[0], str(self.reader if '--extract' in argv else self.exe))
         self.assertEqual(argv[-2:], ['--', 'setup.exe'])
         self.assertNotIn('SENTRY_AUTH_TOKEN', kwargs['env'])
         self.assertNotIn('GITHUB_TOKEN', kwargs['env'])
@@ -117,6 +121,8 @@ class WindowsInstallerTest(unittest.TestCase):
                 folder, name = key.split('/', 1)
                 rows.append(f'{len(data)} {{{folder}}}\\' + name.replace('/', '\\') + '\r\n')
             output = (''.join(rows) + self.extra_listing).encode()
+        elif '--test' in argv and '--extract' not in argv:
+            output = b''
         else:
             self.assertNotIn('--dump', argv)
             self.assertIn('--extract', argv)
@@ -157,6 +163,26 @@ class WindowsInstallerTest(unittest.TestCase):
         with self.assertRaisesRegex(audit.AuditError, 'truncated_pe'):
             audit.verify(self.root, self.msys)
         self.run_tool.assert_not_called()
+
+    def test_inno_product_version_padding_is_specific_and_bounded(self):
+        self.fixture()
+        version = '1.2.3 (build 4)'
+        for value in (version, version.ljust(50)):
+            self.installer.write_bytes(pe(0x14c, 'ProductVersion', value))
+            audit.check_setup(self.installer, self.context)
+        for bad in (version + '\t', version + '\u00a0', version.ljust(51),
+                    ' ' + version, version + ' extra', '1.2.3 (build 5)'.ljust(50)):
+            self.installer.write_bytes(pe(0x14c, 'ProductVersion', bad))
+            with self.subTest(value=bad), self.assertRaisesRegex(audit.AuditError, 'wrong_version_resource'):
+                audit.check_setup(self.installer, self.context)
+        with self.assertRaisesRegex(audit.AuditError, 'wrong_version_resource'):
+            audit.resource_string(pe(0x8664, 'ProductName', 'omofly'.ljust(50)), 'ProductName', 'omofly')
+        data = pe(0x14c, 'ProductVersion', version.ljust(50))
+        with self.assertRaisesRegex(audit.AuditError, 'wrong_version_resource'):
+            audit.resource_string(data[:-2], 'ProductVersion', version)
+        self.installer.write_bytes(data.replace(struct.pack('<I', 0x30004), struct.pack('<I', 0x30005)))
+        with self.assertRaisesRegex(audit.AuditError, 'wrong_setup_build'):
+            audit.check_setup(self.installer, self.context)
 
     def test_valid_pe_wrong_setup_build_and_unsupported_inno(self):
         self.fixture()
@@ -283,6 +309,16 @@ class WindowsInstallerTest(unittest.TestCase):
             audit.verify(self.root, self.msys)
         self.run_tool.assert_not_called()
 
+    def test_built_reader_replacement_or_missing_receipt_fails_closed(self):
+        self.fixture()
+        with mock.patch.dict(os.environ, XF_INNO_READER_SHA256=''), \
+                self.assertRaisesRegex(audit.AuditError, 'missing_reader_build_digest'):
+            audit.verify(self.root, self.msys)
+        self.reader.write_bytes(b'changed')
+        with self.assertRaisesRegex(audit.AuditError, 'reader_build_changed'):
+            audit.verify(self.root, self.msys)
+        self.assertEqual(self.extractions, 0)
+
     def test_integrity_failure_invalidates_previous_success_without_leaking_output(self):
         self.fixture()
         args = ['--msys2-root', str(self.msys)]
@@ -296,6 +332,38 @@ class WindowsInstallerTest(unittest.TestCase):
             self.assertFalse(json.loads(report.read_bytes())['passed'])
         self.assertNotIn('sensitive', output.getvalue() + report.read_text())
         self.assertFalse(self.run_tool.call_args.kwargs['cwd'].exists())
+
+    def test_official_integrity_failure_stops_before_writing_files(self):
+        self.fixture()
+        def damaged(argv, **kwargs):
+            if '--test' in argv and '--extract' not in argv:
+                self.assertEqual(argv[0], str(self.exe))
+                self.assertFalse((kwargs['cwd']/'payload').exists())
+                return subprocess.CompletedProcess(argv, 1, b'', b'private diagnostic')
+            return self.extractor(argv, **kwargs)
+        self.run_tool.side_effect = damaged
+        with self.assertRaisesRegex(audit.AuditError, 'innoextract_integrity_failed'):
+            audit.verify(self.root, self.msys)
+        self.assertEqual(self.extractions, 0)
+
+    def test_timeout_identifies_stage_without_exposing_process_data(self):
+        self.fixture()
+        args = ['--msys2-root', str(self.msys)]
+        for flag, stage in [('--data-version', 'version'), ('--list-sizes','listing'),
+                            ('--test', 'integrity'), ('--extract','extract')]:
+            def timeout(argv, **kwargs):
+                if flag in argv:
+                    raise subprocess.TimeoutExpired(['private-fixture'], 300, output=b'private-path')
+                return self.extractor(argv, **kwargs)
+            self.run_tool.side_effect = timeout
+            stream = io.StringIO()
+            with self.subTest(stage=stage), mock.patch.object(Path, 'cwd', return_value=self.root), \
+                    contextlib.redirect_stdout(stream):
+                self.assertEqual(audit.main(args), 1)
+                result = json.loads((self.root/audit.REPORT).read_bytes())
+                self.assertFalse(result['passed'])
+                self.assertEqual(result['error'], 'innoextract_' + stage + '_timeout')
+                self.assertNotIn('private-', json.dumps(result) + stream.getvalue())
 
 
 if __name__ == '__main__':

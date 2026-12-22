@@ -90,6 +90,7 @@ jobs:
       contents: read
     outputs:
       include: ${{ steps.r.outputs.include }}
+      precheck: ${{ steps.probes.outputs.matrix }}
       requested_number: ${{ steps.request.outputs.requested_number }}
       flavor: ${{ steps.request.outputs.flavor }}
       upload: ${{ steps.request.outputs.upload }}
@@ -170,10 +171,138 @@ jobs:
           args=(--flavor "$PLAN_FLAVOR" --matrix "$PLAN_MATRIX" --build-number "$PLAN_NUMBER" --ref "$GITHUB_REF")
           if [[ "$PLAN_UPLOAD" == true ]]; then args+=(--upload); fi
           python3 tool/release_plan.py "${args[@]}"
+      - name: Select public prechecks for requested platforms
+        id: probes
+        shell: python
+        env:
+          TARGET_MATRIX: ${{ steps.r.outputs.include }}
+        run: |
+          import json, os
+          targets = json.loads(os.environ['TARGET_MATRIX'])
+          if not targets:
+              raise ValueError('Missing package targets')
+          matrix = [t for t in targets if t['platform'] != 'macos']
+          if not matrix:
+              matrix = [{'platform': 'macos', 'os': 'ubuntu-24.04'}]
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print('matrix=' + json.dumps(matrix), file=output)
+
+  precheck:
+    needs: setup
+    name: Public precheck (${{ matrix.platform }} ${{ matrix.arch }})
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.setup.outputs.precheck) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.setup.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test release evidence chain before reserving a number
+        run: python -m unittest tool.test.release_proof_chain_test
+      - name: Prepare Flutter for public Android package fixtures
+        if: matrix.platform == 'android'
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: false
+      - name: Exercise actual distributor with public Android inputs
+        if: matrix.platform == 'android'
+        run: |
+          set -euo pipefail
+          python3 tool/checkout_distributor.py
+          python3 tool/distributor_preflight.py activate
+          python3 tool/test/android_package_arguments_test.py
+          python3 tool/test/android_artifact_pipeline_test.py
+      - name: Check DEB and real SquashFS readback on target Linux
+        if: matrix.platform == 'linux'
+        run: |
+          set -euo pipefail
+          if ! command -v mksquashfs || ! command -v unsquashfs; then
+            mkdir -p "$RUNNER_TEMP/squash"
+            (cd "$RUNNER_TEMP/squash" && apt-get download squashfs-tools liblzo2-2 && for d in *.deb; do dpkg-deb -x "$d" .; done)
+            triplet=$(gcc -dumpmachine)
+            export PATH="$RUNNER_TEMP/squash/usr/bin:$PATH"
+            export LD_LIBRARY_PATH="$RUNNER_TEMP/squash/usr/lib/$triplet:${LD_LIBRARY_PATH:-}"
+          fi
+          python3 -m unittest tool.test.linux_appimage_readback_test
+      - name: Check macOS public DMG fixtures without private inputs
+        if: matrix.platform == 'macos'
+        run: python3 -m unittest tool.test.verify_macos_dmg_test
+      # Use the same signed UCRT64 reader on both hosts (x64 emulation on
+      # Windows 11 ARM64). It is never bundled and it never runs the installer.
+      - &prepare-msys
+        name: Prepare isolated Windows installer reader
+        if: matrix.platform == 'windows'
+        id: msys
+        timeout-minutes: 12
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e
+        with:
+          msystem: UCRT64
+          release: true
+          cache: false
+          install: >-
+            curl mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-xz mingw-w64-ucrt-x86_64-python
+
+      - &install-inno
+        name: Install pinned signed Inno reader in the isolated MSYS2 home
+        if: matrix.platform == 'windows'
+        timeout-minutes: 8
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          pkg=mingw-w64-ucrt-x86_64-innoextract-1.9.r82.6e9e34e-5-any.pkg.tar.zst
+          url="https://repo.msys2.org/mingw/ucrt64/$pkg"
+          work=$(mktemp -d)
+          cd "$work"
+          for file in "$pkg" "$pkg.sig"; do
+            curl --fail --location --proto '=https' --proto-redir '=https' --max-time 60 \
+              --retry 2 --retry-max-time 120 --output "$file" "${url%/*}/$file"
+          done
+          printf '%s  %s\n' 8f24a56eec40c92f6867c62aead4ca143b307034af873af7ef95f149170595f0 "$pkg" | sha256sum --check -
+          # Let libalpm verify the adjacent detached signature using the
+          # provisioned keyring. Do not initialize or change keyring permissions.
+          test -s "$pkg.sig"
+          awk '
+            /^[[:space:]]*LocalFileSigLevel[[:space:]]*=/ { next }
+            { print }
+            /^\[options\][[:space:]]*$/ { print "LocalFileSigLevel = Required TrustedOnly"; n++ }
+            END { if (n != 1) exit 1 }
+          ' /etc/pacman.conf > "$work/pacman.conf"
+          pacman --config "$work/pacman.conf" --noconfirm -U "$pkg"
+
+      - &build-inno
+        name: Build pinned Inno extraction reader
+        id: inno_build
+        if: matrix.platform == 'windows'
+        timeout-minutes: 25
+        shell: msys2 {0}
+        run: bash tool/windows/build_inno_reader.sh
+
+      - &verify-inno
+        name: Verify Windows reader before restoring private inputs
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+          XF_INNO_READER_SHA256: ${{ steps.inno_build.outputs.sha256 }}
+        run: python tool/verify_windows_installer.py --msys2-root "$env:MSYS_ROOT" --check-tool
+
   # Reserve once per workflow run, not once per matrix job. A rerun reuses
   # its original reservation even if newer builds already advanced the floor.
   reserve:
-    needs: setup
+    needs: [setup, precheck]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -223,8 +352,13 @@ jobs:
             -f tag_name="$tag" -f target_commitish="$BUILD_SOURCE_SHA" -F draft=true \
             -f name="${FLAVOR} (build ${BUILD_NUMBER}) · run ${GITHUB_RUN_ID}" \
             -f body="构建草稿，仅协作者可见。flavor=${FLAVOR} build=${BUILD_NUMBER} source=${BUILD_SOURCE_SHA}。以对应 Actions 运行结果为准。" |
-            jq -er --arg tag "$tag" --arg sha "$BUILD_SOURCE_SHA" \
-              'select(.draft == true and .tag_name == $tag and .target_commitish == $sha) | .id | numbers')
+            python3 -c '
+          import json, sys
+          r = json.load(sys.stdin)
+          if (r.get("draft") is not True or r.get("tag_name") != sys.argv[1]
+                  or r.get("target_commitish") != sys.argv[2] or type(r.get("id")) is not int or r["id"] <= 0):
+              sys.exit("Unexpected draft release response")
+          print(r["id"])' "$tag" "$BUILD_SOURCE_SHA")
           [[ "$id" =~ ^[1-9][0-9]*$ ]]
           printf 'release_id=%s\ntag=%s\n' "$id" "$tag" >> "$GITHUB_OUTPUT"
 
@@ -308,51 +442,10 @@ jobs:
         if: matrix.platform == 'windows'
         run: python tool/test/windows_webview_shutdown_test.py
 
-      # Use the same signed UCRT64 reader on both hosts (x64 emulation on
-      # Windows 11 ARM64). It is never bundled and it never runs the installer.
-      - name: Prepare isolated Windows installer reader
-        if: matrix.platform == 'windows'
-        id: msys
-        timeout-minutes: 12
-        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e
-        with:
-          msystem: UCRT64
-          release: true
-          cache: false
-          install: curl
-
-      - name: Install pinned signed Inno reader in the isolated MSYS2 home
-        if: matrix.platform == 'windows'
-        timeout-minutes: 8
-        shell: msys2 {0}
-        run: |
-          set -euo pipefail
-          pkg=mingw-w64-ucrt-x86_64-innoextract-1.9.r82.6e9e34e-5-any.pkg.tar.zst
-          url="https://repo.msys2.org/mingw/ucrt64/$pkg"
-          work=$(mktemp -d)
-          cd "$work"
-          for file in "$pkg" "$pkg.sig"; do
-            curl --fail --location --proto '=https' --proto-redir '=https' --max-time 60 \
-              --retry 2 --retry-max-time 120 --output "$file" "${url%/*}/$file"
-          done
-          printf '%s  %s\n' 8f24a56eec40c92f6867c62aead4ca143b307034af873af7ef95f149170595f0 "$pkg" | sha256sum --check -
-          # Let libalpm verify the adjacent detached signature using the
-          # provisioned keyring. Do not initialize or change keyring permissions.
-          test -s "$pkg.sig"
-          awk '
-            /^[[:space:]]*LocalFileSigLevel[[:space:]]*=/ { next }
-            { print }
-            /^\[options\][[:space:]]*$/ { print "LocalFileSigLevel = Required TrustedOnly"; n++ }
-            END { if (n != 1) exit 1 }
-          ' /etc/pacman.conf > "$work/pacman.conf"
-          pacman --config "$work/pacman.conf" --noconfirm -U "$pkg"
-
-      - name: Verify Windows reader before restoring private inputs
-        if: matrix.platform == 'windows'
-        shell: pwsh
-        env:
-          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
-        run: python tool/verify_windows_installer.py --msys2-root "$env:MSYS_ROOT" --check-tool
+      - *prepare-msys
+      - *install-inno
+      - *build-inno
+      - *verify-inno
 
       - name: Check Windows runtime prerequisite rules
         if: matrix.platform == 'windows'
@@ -620,6 +713,11 @@ jobs:
           python tool/test/dart_package_test.py
           python tool/test/native_hook_environment_test.py
 
+      - name: Resolve Android release dependencies without signing inputs
+        if: matrix.platform == 'android'
+        timeout-minutes: 12
+        run: python tool/android_release_dependencies.py --flavor "$FLAVOR"
+
       - name: Check Android brand identity and task title
         if: matrix.platform == 'android'
         timeout-minutes: 20
@@ -636,11 +734,6 @@ jobs:
           python tool/test/android_version_gradle_test.py
           python tool/flutter_check.py --no-pub --dart-define=XB_NATIVE_ID=com.cloud.app.omofly --dart-define=XB_URL_SCHEME=com.cloud.app.omofly test/common/android_channel_identity_test.dart
           python tool/flutter_check.py --no-pub --dart-define=XB_NATIVE_ID=com.cloud.app.daishu --dart-define=XB_URL_SCHEME=com.cloud.app.daishu test/common/android_channel_identity_test.dart
-
-      - name: Resolve Android release dependencies without signing inputs
-        if: matrix.platform == 'android'
-        timeout-minutes: 12
-        run: python tool/android_release_dependencies.py --flavor "$FLAVOR"
 
       - name: Restore flavor secrets
         env:
@@ -797,6 +890,7 @@ jobs:
         shell: pwsh
         env:
           MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+          XF_INNO_READER_SHA256: ${{ steps.inno_build.outputs.sha256 }}
         run: python tool/verify_windows_installer.py --msys2-root "$env:MSYS_ROOT"
 
       - name: Verify mounted macOS disk image

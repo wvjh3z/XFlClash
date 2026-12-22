@@ -264,12 +264,37 @@ class ReleaseWorkflowStructureTests(unittest.TestCase):
             with self.subTest(script=script), self.assertRaises(AssertionError):
                 flutter_test_commands(script)
 
+    def test_requested_targets_select_public_checks_before_reservation(self):
+        from tool.release_request import TARGETS
+        resolve = script_after_marker('      - id: r')
+        select = step_script('Select public prechecks for requested platforms')
+        for target in TARGETS:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)/'outputs'
+                env = dict(os.environ, TARGET=target, GITHUB_OUTPUT=str(out))
+                subprocess.run(['bash', '-ec', resolve], env=env, check=True, timeout=15)
+                raw = out.read_text().strip().split('=', 1)[1]
+                matrix = json.loads(raw)
+                out.unlink()
+                subprocess.run([sys.executable, '-c', select], env=dict(env, TARGET_MATRIX=raw),
+                               check=True, timeout=15)
+                actual = json.loads(out.read_text().strip().split('=', 1)[1])
+                expected = [row for row in matrix if row['platform'] != 'macos']
+                self.assertEqual(actual, expected or [{'os':'ubuntu-24.04', 'platform':'macos'}])
+
     def test_shared_preflight_blocks_matrix_and_is_not_duplicated_in_symbol_checks(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         setup = text.split("  setup:\n", 1)[1].split("  package:\n", 1)[0]
         package = text.split("  package:\n", 1)[1].split("    steps:\n", 1)[0]
         self.assertIn("needs: [setup, reserve, draft]", package)
-        self.assertIn("  reserve:\n    needs: setup", setup)
+        self.assertIn("  precheck:\n    needs: setup", setup)
+        self.assertIn("  reserve:\n    needs: [setup, precheck]", setup)
+        precheck = setup.split("  precheck:\n", 1)[1].split("  reserve:", 1)[0]
+        self.assertNotRegex(precheck.split('    steps:', 1)[0], r'(?m)^    if:')
+        self.assertNotIn('secrets.', precheck)
+        for check in ('android_package_arguments_test.py', 'android_artifact_pipeline_test.py',
+                      'linux_appimage_readback_test', 'verify_windows_installer.py --msys2-root'):
+            self.assertIn(check, precheck)
         self.assertIn("  draft:\n    needs: [setup, reserve]", setup)
         self.assertIn("needs.reserve.outputs.build_number", package)
         self.assertNotIn("needs.setup.outputs.build_number", text)
@@ -296,6 +321,7 @@ class ReleaseWorkflowStructureTests(unittest.TestCase):
         original = WORKFLOW.read_text(encoding="utf-8")
         mutations = [
             original.replace("    needs: setup", "    needs: []", 1),
+            original.replace("    needs: [setup, precheck]", "    needs: setup", 1),
             original.replace("  setup:\n", "  setup:\n    if: false\n", 1),
             original.replace("  package:\n", "  package:\n    if: always()\n", 1),
             original.replace("      - name: Check shared release contracts\n", "      - name: Check shared release contracts\n        if: false\n", 1),
@@ -660,7 +686,7 @@ fields = dict(args[i+1].split('=', 1) for i,a in enumerate(args) if a in ('-f','
 assert fields['target_commitish'] == os.environ['BUILD_SOURCE_SHA']
 assert fields['draft'] == 'true' and '101' in fields['name']
 assert fields['tag_name'] == 'pkg-brand_a-b101-r456-a2'
-print(json.dumps(dict(id=123, draft=not os.getenv('PUBLISHED'), **{
+print(json.dumps(dict(id=json.loads(os.getenv('DRAFT_RESULT', '123')), draft=not os.getenv('PUBLISHED'), **{
     k: fields[k] for k in ('tag_name','target_commitish')})))
 """)
         gh.chmod(0o755)
@@ -672,6 +698,11 @@ print(json.dumps(dict(id=123, draft=not os.getenv('PUBLISHED'), **{
         self.assertEqual(dict(line.split('=',1) for line in output.read_text().splitlines()),
                          {'release_id':'123', 'tag':'pkg-brand_a-b101-r456-a2'})
         output.unlink()
+        for invalid in ('true', '0', '-1', '1.5', '"123"'):
+            self.env['DRAFT_RESULT'] = invalid
+            self.assertNotEqual(self.execute('Create run draft', 'linux').returncode, 0)
+            self.assertFalse(output.exists() and output.read_text())
+        self.env.pop('DRAFT_RESULT')
         self.env['PUBLISHED'] = '1'
         self.assertNotEqual(self.execute('Create run draft', 'linux').returncode, 0)
         self.assertFalse(output.exists() and output.read_text())
