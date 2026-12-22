@@ -8,8 +8,10 @@ from pub_get_retry import execute_cancellable
 
 
 def fetch(command, budget):
+    # Keep both attempts, backoff and process cleanup inside the caller's budget.
+    delay = min(10, budget / 10)
     code, _ = execute_cancellable(command, Path.cwd(), os.environ, attempts=2,
-                                  attempt_timeout=budget, total_timeout=budget, delays=(10,),
+                                  attempt_timeout=budget / 2 - delay, total_timeout=budget, delays=(delay,),
                                   emit=lambda line: print(line.replace('[pub-get', '[sdk-fetch', 1), flush=True))
     if code:
         raise RuntimeError(f'{Path(command[0]).name} dependency preparation failed (exit {code})')

@@ -435,6 +435,10 @@ class PostbuildTests(unittest.TestCase):
 
 class AndroidLocalTests(unittest.TestCase):
     def setUp(self):
+        pins = mock.patch.dict('check_android_release_contract.SIGNER_SHA256',
+                               {'brand_a': hashlib.sha256(b'original-der-certificate').hexdigest()})
+        pins.start()
+        self.addCleanup(pins.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name).resolve()
@@ -442,7 +446,9 @@ class AndroidLocalTests(unittest.TestCase):
         self.sdk = self.base / "Xboard_sdk"
         for directory in (self.root / "android/app", self.root / "flavors/brand_a/assets", self.root / "scripts", self.root / "lib", self.root / "core/Clash.Meta", self.sdk / "lib"):
             directory.mkdir(parents=True)
-        (self.root / "pubspec.yaml").write_text("version: 0.8.93+123\n    # xboard-fallback-assets:begin\n    - flavors/brand_a/assets/\n    # xboard-fallback-assets:end\n", encoding="utf-8")
+        (self.root / "pubspec.yaml").write_text(
+            "hooks:\n  user_defines:\n    setup:\n      build_assets: true\n    rust_api:\n      build_assets: true\n"
+            "version: 0.8.93+123\n    # xboard-fallback-assets:begin\n    - flavors/brand_a/assets/\n    # xboard-fallback-assets:end\n", encoding="utf-8")
         (self.root / "pubspec.lock").write_text("client lock", encoding="utf-8")
         (self.sdk / "pubspec.lock").write_text("SDK lock", encoding="utf-8")
         (self.root / "lib/source.dart").write_text("original client source", encoding="utf-8")
@@ -1076,6 +1082,12 @@ finally:
         self.assertEqual(report["crispResourceCount"], 1295)
         evidence_path = self.root / "build/android-release-contract/test.apk.json"
         self.assertTrue(json.loads(evidence_path.read_text(encoding="utf-8"))["passed"])
+        swapped = outputs.copy()
+        swapped[2:4] = [b'replacement', pem_certificate(b'replacement').encode()]
+        with mock.patch.object(android, 'captured', side_effect=swapped), self.assertRaisesRegex(
+                android.ReleaseError, 'historical Android brand certificate'):
+            android.verify_apk(self.root, apk, inputs, self.base, {})
+        self.assertFalse(json.loads(evidence_path.read_bytes())['passed'])
         wrong_metadata = list(outputs)
         wrong_metadata[0] = wrong_metadata[0].replace(b"1000018", b"2018")
         with mock.patch.object(android, "captured", side_effect=wrong_metadata), self.assertRaisesRegex(android.ReleaseError, 'APK metadata mismatch'):
@@ -1123,6 +1135,10 @@ finally:
                     archive.writestr('assets/flutter_assets/assets/images/icon.png', flavor.encode())
                     archive.writestr('classes.dex', '\0'.join('com.follow.clash/' + s for s in ['service', 'core', 'app', 'battery', 'battery/optimization', 'tile']) + '\0')
                 inputs = {'flavor': flavor, 'arch': 'arm64', 'packageName': package, 'baseVersion': '0.9.1', 'buildNumber': 38, 'displayName': 'Test Brand'}
+                pin = mock.patch.dict('check_android_release_contract.SIGNER_SHA256',
+                                      {flavor: hashlib.sha256(b'certificate').hexdigest()})
+                pin.start()
+                self.addCleanup(pin.stop)
                 outputs = [f"package: name='{package}' versionCode='1000038' versionName='0.9.1'\napplication-label:'Test Brand'\n".encode(), resource_dump(package).encode(), b'certificate', pem_certificate(b'certificate').encode(), b'']
                 path = self.root / 'build/android-release-contract' / (apk.name + '.json')
                 # Each tool can fail after a previous success; no raw failure text is recorded.
@@ -1280,7 +1296,16 @@ if '--preflight' not in args:
             environment["FAKE_FAIL_SYMBOLS"] = "1"
         # This covers the full coordinator and all its stub interpreter starts,
         # not a single tool. Keep a bound even on slow hosted macOS runners.
-        return subprocess.run([sys.executable, str(Path(android.__file__).resolve()), *self.arguments],
+        bootstrap = '''
+import hashlib, runpy, sys
+from pathlib import Path
+sys.argv.pop(0)
+sys.path.insert(0, str(Path(sys.argv[0]).parent))
+import check_android_release_contract as contract
+contract.SIGNER_SHA256['brand_a'] = hashlib.sha256(b'original-der-certificate').hexdigest()
+runpy.run_path(sys.argv[0], run_name='__main__')
+'''
+        return subprocess.run([sys.executable, '-c', bootstrap, str(Path(android.__file__).resolve()), *self.arguments],
                               env=environment, capture_output=True, text=True, timeout=120)
 
     @unittest.skipIf(os.name == "nt", "Executable POSIX shebang/symlink fixtures require a Unix host; Windows runs mocked coordinator cases")

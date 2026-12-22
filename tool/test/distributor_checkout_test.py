@@ -11,6 +11,27 @@ sys.path.insert(0,str(ROOT/'tool'))
 import checkout_distributor as checkout
 
 
+class CheckoutBudgetTests(unittest.TestCase):
+    def test_fetch_and_local_git_share_a_deadline_inside_the_step(self):
+        for setup, fetch_budget in ((0, 600), (90, 570)):
+            with self.subTest(setup=setup), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                # Four local Git commands, fetch, then checkout with 5s left.
+                times = [0, 0, 30, 60, 90, setup, 655, 660] if setup else [0] * 6 + [655, 660]
+                with patch.object(checkout.time, 'monotonic', side_effect=times), \
+                     patch.object(checkout.subprocess, 'check_output', return_value=b'') as git, \
+                     patch.object(checkout, 'execute_cancellable', return_value=(0, {})) as fetch:
+                    with self.assertRaisesRegex(TimeoutError, 'budget exhausted'):
+                        checkout.ensure_checkout(root)
+                fetch.assert_called_once()
+                self.assertEqual(fetch.call_args.kwargs['attempt_timeout'], 180)
+                self.assertEqual(fetch.call_args.kwargs['total_timeout'], fetch_budget)
+                self.assertEqual(git.call_count, 5)
+                self.assertEqual(git.call_args.kwargs['timeout'], 5)
+                self.assertFalse((root / checkout.RELATIVE).exists())
+                self.assertLess(checkout.CHECKOUT_TIMEOUT, 12 * 60)
+
+
 class CleanDistributorCheckoutTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(prefix='distributor-cold-');self.addCleanup(self.temp.cleanup)

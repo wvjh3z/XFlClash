@@ -55,8 +55,8 @@ done
 [ -d "$control" ] && [ ! -f "$control/cancel" ] || exit 125
 "$remove_command" -rf -- "$control"
 still_installed || exit 125
-# A successful exec replaces the shell and discards its EXIT trap. Even an
-# application that subsequently exits 126 or 127 must not trigger recovery.
+# Only a failed exec can return here or exit the shell with its trap intact.
+# A successfully started application owns its exit status, including 126/127.
 recover_launch() {
   failure=$?
   trap - 0
@@ -74,15 +74,15 @@ recover_launch() {
   printf 'restore_failed; backup retained\n' >> "$log" || :
   exit "$failure"
 }
-# Bash (also when invoked as sh) can exit without running EXIT on exec
-# failure. Let exec return, then exit normally with its status. Keep errexit
-# for the handoff above and for shells such as dash that trap failed exec.
+# Dash exits on failed exec and runs EXIT. Bash with execfail returns, but
+# 5.1 clears EXIT on the way. Call recovery directly on return; it disarms
+# any surviving trap before trying the backup, so recovery runs only once.
 if [ -n "${BASH_VERSION-}" ] && shopt -s execfail 2>/dev/null; then
   set +e
 fi
 trap recover_launch 0
 exec "$target" </dev/null >/dev/null 2>&1
-exit "$?"
+recover_launch
 ''';
 
 class XbAppImageRestartTicket {

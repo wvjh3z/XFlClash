@@ -228,13 +228,43 @@ class PipelineTests(unittest.TestCase):
             run.assert_not_called()
         self.assertEqual(old.read_bytes(),b'keep')
 
-    def test_upload_uses_only_verified_manifest_files_and_propagates_failure(self):
+    def _upload_fixture(self):
         (self.dist/'old-setup.exe').write_bytes(b'fixture')
         pipeline.normalize(context(),self.dist,self.report)
         context_path=self.root/'context.json';context_path.write_text(json.dumps(context()))
         argv=['upload','--context',str(context_path),'--dist',str(self.dist),'--manifest',str(self.report)]
         tag='pkg-brand_a-b30-r456-a1'
-        draft=json.dumps({'id':123,'tag_name':tag,'target_commitish':'a'*40,'draft':True,'assets':[]})
+        bot={'login':'github-actions[bot]'}
+        draft=dict(id=123,tag_name=tag,target_commitish='a'*40,draft=True,assets=[],author=bot,
+                   name='brand_a (build 30) · run 456',
+                   body='构建草稿，仅协作者可见。flavor=brand_a build=30 source='+'a'*40+'。以对应 Actions 运行结果为准。')
+        asset=dict(id=42,name='omo-0.0.1-windows-amd64-setup.exe',size=7,state='uploaded',
+                   uploader=bot,digest='sha256:'+hashlib.sha256(b'fixture').hexdigest())
+        env=mock.patch.dict(os.environ,{'TAG':tag,'GITHUB_REPOSITORY':'fixture/repo',
+                                        'DRAFT_ID':'123','GITHUB_RUN_ID':'456'})
+        env.start()
+        self.addCleanup(env.stop)
+        return argv,draft,asset
+
+    def _upload_calls(self,argv,responses,code):
+        replies=[mock.Mock(stdout=json.dumps(r)) if not isinstance(r,Exception) else r for r in responses]
+        with mock.patch.object(pipeline.subprocess,'run',side_effect=replies) as run, \
+                mock.patch('sys.stderr',new=io.StringIO()):
+            self.assertEqual(pipeline.main(argv),code)
+        commands=[c.args[0] for c in run.call_args_list]
+        self.assertEqual(len(commands),len(responses))
+        for command in commands:
+            self.assertEqual(command[:2],['gh','api'])
+            if '--method' in command:
+                self.assertEqual(command[command.index('--method')+1],'POST')
+                self.assertNotIn('--silent',command)
+            else:
+                self.assertEqual(command[2],'repos/fixture/repo/releases/123')
+        return [c for c in commands if 'POST' in c]
+
+    def test_upload_uses_only_verified_manifest_files_and_propagates_failure(self):
+        argv,draft,asset=self._upload_fixture()
+        tag=draft['tag_name']
         with mock.patch.dict(os.environ,{'TAG':tag,'GITHUB_REPOSITORY':'fixture/repo',
                                          'DRAFT_ID':'123','GITHUB_RUN_ID':'456'}):
             for bad in [{'GITHUB_RUN_ID':'123'},{'DRAFT_ID':''},{'TAG':'pkg-brand_a-b31-r456-a1'},
@@ -244,20 +274,74 @@ class PipelineTests(unittest.TestCase):
                     self.assertEqual(pipeline.main(argv),1)
                     run.assert_not_called()
             with mock.patch.object(pipeline.subprocess,'run',side_effect=[
-                    mock.Mock(stdout=draft),pipeline.subprocess.CalledProcessError(7,'gh')]) as run:
+                    mock.Mock(stdout=json.dumps(draft)),pipeline.subprocess.CalledProcessError(7,'gh')]) as run:
                 self.assertEqual(pipeline.main(argv),7)
                 command=run.call_args.args[0]
                 self.assertIn(str(self.dist/'omo-0.0.1-windows-amd64-setup.exe'),command)
                 self.assertNotIn('dist/*',command)
-            for change in ({'id':456},{'id':True},{'draft':1},{'target_commitish':'b'*40},{'assets':[{'id':False,'name':'omo-0.0.1-windows-amd64-setup.exe'}]}):
+            for change in ({'id':456},{'id':True},{'draft':1},{'target_commitish':'b'*40},
+                           {'author':{'login':'manual'}},{'name':'edited'},{'body':'edited'},
+                           {'assets':[dict(asset,id=False)]}):
                 with self.subTest(change=change),mock.patch('sys.stderr',new=io.StringIO()), \
                         mock.patch.object(pipeline.subprocess,'run',side_effect=[
-                            mock.Mock(stdout=json.dumps({**json.loads(draft),**change}))]):
+                            mock.Mock(stdout=json.dumps({**draft,**change}))]):
                     self.assertEqual(pipeline.main(argv),1)
             (self.dist/'omo-0.0.1-windows-amd64-setup.exe').write_bytes(b'altered')
             with mock.patch.object(pipeline.subprocess,'run') as run,mock.patch('sys.stderr',new=io.StringIO()):
                 self.assertEqual(pipeline.main(argv),1)
                 run.assert_not_called()
+
+    def test_upload_reuses_exact_match_and_refuses_every_conflict_without_writes(self):
+        argv,draft,asset=self._upload_fixture()
+        existing=dict(draft,assets=[asset])
+        self.assertEqual(self._upload_calls(argv,[existing,existing],0),[])
+        self.assertEqual(self._upload_calls(argv,[existing,dict(existing,draft=False)],1),[])
+        for change in (dict(id=0),dict(state='starter'),dict(size=True),dict(size=8),
+                       dict(digest=None),dict(digest='sha256:'+'1'*64),
+                       dict(uploader={'login':'manual'})):
+            with self.subTest(change=change):
+                self.assertEqual(self._upload_calls(argv,[dict(draft,assets=[dict(asset,**change)])],1),[])
+        for other in (dict(asset,id=43),dict(asset,name='omo-0.0.1-linux-amd64.deb'),
+                      dict(asset,id=43,name='manual.apk')):
+            self.assertEqual(self._upload_calls(argv,[dict(draft,assets=[asset,other])],1),[])
+
+    def test_upload_checks_receipt_then_reloads_the_same_draft_and_asset(self):
+        argv,draft,asset=self._upload_fixture()
+        final=dict(draft,assets=[asset])
+        posts=self._upload_calls(argv,[draft,asset,final],0)
+        self.assertEqual(len(posts),1)
+        self.assertEqual(posts[0][2],'https://uploads.github.com/repos/fixture/repo/releases/123/assets?name='+asset['name'])
+        for change in (dict(name='other.apk'),dict(state='starter'),dict(size=8),dict(id=True),
+                       dict(uploader={'login':'manual'}),dict(digest='sha256:'+'b'*64),dict(digest=None)):
+            with self.subTest(change=change):
+                self.assertEqual(len(self._upload_calls(argv,[draft,dict(asset,**change)],1)),1)
+        for change in (dict(draft=False),dict(id=124),dict(body='changed'),dict(assets=[]),
+                       dict(assets=[dict(asset,id=43)]),dict(assets=[dict(asset,size=8)]),
+                       dict(assets=[dict(asset,digest='sha256:'+'c'*64)])):
+            with self.subTest(change=change):
+                self.assertEqual(len(self._upload_calls(argv,[draft,asset,dict(final,**change)],1)),1)
+        failure=pipeline.subprocess.CalledProcessError(7,'gh')
+        self.assertEqual(len(self._upload_calls(argv,[draft,asset,failure],7)),1)
+
+    def test_upload_preflights_all_names_and_pins_previous_assets_across_parallel_uploads(self):
+        argv,draft,asset=self._upload_fixture()
+        (self.dist/asset['name']).unlink()
+        c=context('android')
+        (self.root/'context.json').write_text(json.dumps(c))
+        for _,name in pipeline.expected_artifacts(c):
+            (self.dist/name).write_bytes(b'fixture')
+        report=pipeline.normalize(c,self.dist,self.report)
+        first,second=[dict(asset,name=row['file'],id=i) for i,row in enumerate(report['artifacts'],50)]
+        conflict=dict(second,digest='sha256:'+'d'*64)
+        self.assertEqual(self._upload_calls(argv,[dict(draft,assets=[conflict])],1),[])
+        after=dict(draft,assets=[first,asset])
+        final=dict(draft,assets=[first,asset,second])
+        parallel=dict(draft,assets=[dict(asset,state='starter',size=0,digest=None)])
+        self.assertEqual(len(self._upload_calls(argv,[parallel,first,after,second,final],0)),2)
+        for changed in (dict(draft,assets=[asset,second]),dict(draft,assets=[dict(first,id=98),asset,second]),
+                        dict(draft,assets=[first,second]),dict(draft,assets=[first,dict(asset,id=98),second])):
+            self.assertEqual(len(self._upload_calls(argv,[draft,first,after,second,changed],1)),2)
+        self.assertEqual(len(self._upload_calls(argv,[draft,first,dict(draft,assets=[first,conflict])],1)),1)
 
     def test_validation_finishes_before_first_rename(self):
         (self.dist/'a.deb').write_bytes(b'keep')

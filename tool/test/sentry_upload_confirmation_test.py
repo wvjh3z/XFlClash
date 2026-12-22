@@ -143,6 +143,43 @@ class DiagnosticsTests(unittest.TestCase):
         error = c.cli_failure(1, '> File processing complete:\nThe file is still processing and not ready yet', 'HTTP status: 403')
         self.assertEqual(error.category, 'permission_rejected')
 
+    def test_hard_errors_anywhere_in_either_stream_survive_long_retryable_tails(self):
+        private = 'Bearer fixture-secret /private/路径 ' * 5000
+        tail = '\nHTTP status: 503\nHTTP status: 200\ntimeout'
+        for marker, category, status in (
+                ('HTTP status: 403', 'permission_rejected', 403),
+                ('HTTP/1.1 401 Unauthorized', 'authentication_rejected', 401),
+                ('HTTP 400', 'request_rejected', 400),
+                ('Status code: 429', 'rate_limited', 429),
+                ('INVALID TOKEN', 'authentication_rejected', None),
+                ('Some symbols could not be found!', 'invalid_or_missing_symbols', None)):
+            for stream in (0, 1):
+                with self.subTest(marker=marker, stream=stream):
+                    output = [tail, tail]
+                    output[stream] = marker + '\n' + private + tail
+                    error = c.cli_failure(1, *output)
+                    self.assertEqual(error.category, category)
+                    self.assertEqual(error.diagnostic.get('http_status'), status)
+                    for key, text in zip(('stdout_bytes', 'stderr_bytes'), output):
+                        self.assertEqual(error.diagnostic[key], len(text.encode()))
+                    self.assertNotIn('fixture-secret', repr(vars(error)) + str(error))
+
+    def test_midstream_rejection_is_not_retried_as_network_failure(self):
+        import upload_sentry_symbols as uploader
+        output = 'x' * 100000 + '\nHTTP status: 403\n' + 'x' * 100000 + '\ntimeout'
+        result = mock.Mock(returncode=1, stdout=output, stderr='')
+        with mock.patch.object(uploader.subprocess, 'run', return_value=result) as run, \
+             mock.patch.object(uploader.time, 'sleep') as sleep, \
+             self.assertRaisesRegex(c.UploadError, 'permission_rejected'):
+            uploader.run_cli('fixture', ['debug-files', 'upload'])
+        run.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_marker_across_chunk_boundary_is_detected_without_joining_streams(self):
+        message = 'x' * 65533 + 'permission denied' + 'x' * 100000 + ' timeout'
+        self.assertEqual(c.cli_failure(1, message, '').category, 'permission_rejected')
+        self.assertEqual(c.cli_failure(1, 'permission ', 'denied timeout').category, 'transport_error')
+
 
 class Response(io.BytesIO):
     def __init__(self, content, headers=None):

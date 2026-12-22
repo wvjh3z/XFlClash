@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import unittest
 from unittest.mock import patch
 
-from tool.release_runner_recovery import APIError, recover
+from tool.release_runner_recovery import APIError, manual, recover
 
 
 MISSED = 'The job was not acquired by Runner of type hosted even after multiple attempts'
@@ -86,6 +86,26 @@ class RecoveryTests(unittest.TestCase):
         self.run['run_attempt'] = self.jobs[3]['run_attempt'] = 20
         self.simulate()
         self.assertEqual(len(self.posts), 1)
+
+    def test_manual_mixed_recovery_requires_exact_unassigned_job_and_approval(self):
+        self.jobs[2]['conclusion'] = 'failure'
+        event = dict(self.event, ref='refs/heads/main',
+                     inputs=dict(run_id='99', attempt='1', source_sha='a'*40, job_id='4'))
+        self.assertIn('Preview', manual(event, self.api))
+        event['inputs']['apply'] = 'true'
+        for change in (dict(job_id='3'), dict(job_id='1'), dict(job_id='40'), dict(attempt='2'),
+                       dict(source_sha='b'*40), dict(job_id='4/../3')):
+            with self.assertRaises(ValueError):
+                manual(dict(event, inputs={**event['inputs'], **change}), self.api)
+        with self.assertRaises(ValueError):
+            manual(dict(event, ref='refs/heads/other'), self.api)
+        self.run['run_attempt'] = 2
+        with self.assertRaises(ValueError):
+            manual(dict(event, inputs={**event['inputs'], 'attempt':'2'}), self.api)
+        self.run['run_attempt'] = 1
+        self.assertFalse(self.posts)
+        manual(event, self.api)
+        self.assertEqual(self.posts, [(0, 'actions/jobs/4/rerun')])
 
     def test_changed_run_and_lost_response_do_not_double_submit(self):
         for threshold in (2, 3):

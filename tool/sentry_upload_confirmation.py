@@ -36,37 +36,50 @@ class UploadError(RuntimeError):
         super().__init__(f'Sentry {phase}: {category}{suffix}')
 
 
+_HTTP_STATUS = re.compile(
+    r'\b(?:http(?:/\d+(?:\.\d+)?)?(?:\s+status)?|status(?:\s+code)?)[\s:=(]+([45][0-9]{2})\b', re.I)
+# Priority is independent of output order: a retryable tail cannot override a
+# rejection from either stream. Store only fixed categories and numeric statuses.
+_CLI_SIGNALS = {
+    'authentication_rejected': ('authentication failed', 'invalid token'),
+    'permission_rejected': ('permission denied', 'forbidden'),
+    'rate_limited': ('rate limit',),
+    'request_rejected': (),
+    'invalid_or_missing_symbols': ('some symbols could not be found', 'invalid debug'),
+    'processing_incomplete': ('the file is still processing and not ready yet', 'processing timed out',
+                              'did not finish processing', 'processing timeout'),
+    'symbol_processing_failed': ('some symbols did not process correctly',),
+    'server_error': (),
+    'transport_error': ('timed out', 'timeout', 'could not resolve', 'failed to connect', 'connection reset', 'network'),
+}
+_OVERLAP = max(len(marker) for markers in _CLI_SIGNALS.values() for marker in markers) - 1
+
+
+def _scan_cli(text, signals):
+    for match in _HTTP_STATUS.finditer(text):
+        status = int(match[1])
+        category = {401: 'authentication_rejected', 403: 'permission_rejected', 429: 'rate_limited'}.get(
+            status, 'server_error' if status >= 500 else 'request_rejected')
+        signals[category] = status
+    size = 0
+    for start in range(0, len(text), 65536):
+        chunk = text[start:start + 65536]
+        size += len(chunk.encode('utf-8'))
+        window = (text[max(0, start - _OVERLAP):start] + chunk).lower()
+        for category, markers in _CLI_SIGNALS.items():
+            if category not in signals and any(marker in window for marker in markers):
+                signals[category] = None
+    return size
+
+
 def cli_failure(code, stdout, stderr):
-    # Inspect bounded tails in memory only. Do not persist any raw line: headers,
-    # signed URLs, env/config paths and arbitrary server bodies can contain secrets.
-    text = (stdout[-65536:] + '\n' + stderr[-65536:]).lower()
-    statuses = [int(x) for x in re.findall(r'\b(?:http(?:\s+status)?|status(?:\s+code)?)[\s:=(]+([1-5][0-9]{2})\b', text)]
-    status = 401 if 401 in statuses else 403 if 403 in statuses else statuses[-1] if statuses else None
-    if status == 401 or 'authentication failed' in text or 'invalid token' in text:
-        category = 'authentication_rejected'
-    elif status == 403 or 'permission denied' in text or 'forbidden' in text:
-        category = 'permission_rejected'
-    elif status == 429 or 'rate limit' in text:
-        category = 'rate_limited'
-    elif status and status >= 500:
-        category = 'server_error'
-    elif status and status >= 400:
-        category = 'request_rejected'
-    elif 'some symbols could not be found' in text or 'invalid debug' in text:
-        category = 'invalid_or_missing_symbols'
-    elif any(x in text for x in ('the file is still processing and not ready yet', 'processing timed out',
-                                 'did not finish processing', 'processing timeout')):
-        category = 'processing_incomplete'
-    elif 'some symbols did not process correctly' in text:
-        category = 'symbol_processing_failed'
-    elif any(x in text for x in ('timed out', 'timeout', 'could not resolve',
-                                 'failed to connect', 'connection reset', 'network')):
-        category = 'transport_error'
-    else:
-        category = 'cli_failed_unknown'
+    signals = {}
+    stdout_bytes = _scan_cli(stdout, signals)
+    stderr_bytes = _scan_cli(stderr, signals)
+    category = next((name for name in _CLI_SIGNALS if name in signals), 'cli_failed_unknown')
+    status = signals.get(category)
     error = UploadError(category, phase='upload', exit_code=code, http_status=status)
-    error.diagnostic.update(stdout_bytes=len(stdout.encode('utf-8')),
-                            stderr_bytes=len(stderr.encode('utf-8')))
+    error.diagnostic.update(stdout_bytes=stdout_bytes, stderr_bytes=stderr_bytes)
     return error
 
 

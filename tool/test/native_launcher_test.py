@@ -42,11 +42,12 @@ class LauncherTests(unittest.TestCase):
             for failure in [False,True]:
                 with tempfile.TemporaryDirectory() as tmp,chdir(tmp):
                     path=Path('pubspec.yaml');original=HOOKS.replace('\n',newline).encode();path.write_bytes(original)
-                    def run(argv):
+                    def run(argv, cancelled):
+                        self.assertFalse(cancelled())
                         self.assertEqual(path.read_bytes().count(b'build_assets: false'),2)
                         if failure:raise OSError('controlled launch failure')
-                        return subprocess.CompletedProcess(argv,37)
-                    with mock.patch.object(flutter_check,'command',return_value=['fake','test']),mock.patch.object(flutter_check.subprocess,'run',side_effect=run):
+                        return 37
+                    with mock.patch.object(flutter_check,'command',return_value=['fake','test']),mock.patch.object(flutter_check,'run_owned',side_effect=run):
                         self.assertEqual(flutter_check.main(['test.dart']),1 if failure else 37)
                     self.assertEqual(path.read_bytes(),original)
 

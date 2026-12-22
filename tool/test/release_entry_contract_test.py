@@ -127,6 +127,11 @@ python3 "tool/dart_package.py" build_runner build # client
 
     def test_local_desktop_declares_python3_for_pure_tools(self):
         text=(ROOT/'scripts/package_desktop_local.sh').read_text(encoding='utf-8')
+        dmg = text.index('python3 tool/verify_macos_dmg.py')
+        self.assertLess(text.index('python3 tool/release_pipeline.py normalize'), dmg)
+        self.assertLess(text.index('run_sentry_postbuild "${SENTRY_ARGS[@]}" --preflight'), dmg)
+        self.assertLess(dmg, text.index('run_sentry_postbuild "${SENTRY_ARGS[@]}" --architecture'))
+        self.assertNotIn('verify_windows_installer.py', text)
         selected=[argv for argv in commands(text) if len(argv)>1 and argv[1].replace('\\','/').rsplit('/',1)[-1]=='dart_package.py']
         self.assertTrue(selected)
         self.assertTrue(all(argv[0]=='python3' for argv in selected))

@@ -2,6 +2,48 @@
 
 ## 构建与验收事件复盘
 
+<a id="release-review-v095"></a>
+
+### v0.9.5 · 构建预演与模块验收（2026-12-23）
+
+- 后续 Linux 原生实测 `native-test-8fI9UMii`：Go 快照需包含 `lib/models/config.dart`，旧版转发探针的 `ForwardingHost` 需和当前 `ServiceStateHost` 一致。原探针在独立 Kotlin 编译和 `:app:compileBrand_aDebugUnitTestKotlin` 均失败；仅补 `updateMitm(Boolean)` 和 `notifyStopped(StartFailure?)` 测试替身并格式化 Go 测试。真实 ARM64 AAR、common/service 和两品牌 JVM 共 202 项通过，无 APK。带四条实际转发记录后 Go 352 项通过，无记录的独立任务 347 过、1 跳过。ARM32 在 `CGO_ENABLED=0` 下要求外部链接，改为单独使用 NDK r28c 的 ARMv7 Clang、项目 minSdk、CGO 和 GOARM=7；保持原有标签、检查目录及 ARM64/Linux 的无 CGO 设置，三目标 vet 复验通过。
+- 新增 `build_assets` 检查后，首轮共享门禁 384 项中两个品牌的 Android 正向脚本夹具失败。原夹具只复制了身份文件，没有 pubspec。现从当前源码复制真实声明，再以关掉首个 hook 为负控，要求在调用打包器前拒绝。正式入口仍要求 setup 和 rust_api 两项都启用。
+- Android JVM 任务图首次缺 `:flutter_inappwebview_android` 使用的 SDK 34，锁定的 JNI 还需要 35。隔离 SDK 仅补平台 34/35，沿用既有 36/37 和 NDK；CI 确认锁定插件声明的平台。`check_native_tests.py android-plan` 的离线 Gradle 任务图包含 common、service、A/B 四个单测和单 ABI bindCore；无应用编译、签名、APK 打包。dry-run 的 SKIPPED 不是单测通过。
+- Flutter 模块首次 5813 通过、15 跳过、6 失败：隔离检出漏了平级 Docs 导致两项锚点失败，三项编辑器初始化缺用户级 GTK，补库后查出旧桥 `2057839429` 与当前 `279494019` 不一致。改用有当前绑定的已生成测试库并设置它的 GTK 加载路径。保留真实入口，不关闭 FRB 哈希检查。
+- 强制更新截图在 `8ed37007` 不带覆盖率时和本轮带覆盖率时均差 24388 像素（7.41%），两张实测图字节相同。`6694b8f7` 已把提示从按钮区移出，旧图仍为 `25f0ca3a`。用户仅批准同步 `update_dialog_force.png`；限定单条用例重新生成并与实测摘要比对，不改 UI、容差和其他图片。
+- 上游 `test/tool/package_test.dart`、`packaging_config_test.dart` 在品牌 HEAD 为 24 过、3 败：DEB/RPM 已先核对服务归属才按 `$unit` 删除，旧断言匹配固定删除命令；原版 Windows 包器读取品牌 distributor 模板不存在的 `app_name`。仅在隔离对照中换回 `deba70d8` 的对应模板即 27/27。品牌链按自己的安装器、卸载保护和成品检查验收，不能用上游对照代替。Linux Helper 的安装副本会被 `--strip-debug`，故对照 ELF 架构、build ID、代码段及展开信息；真实测试 ELF 剥离后通过，换其他 ELF 失败。
+
+<a id="release-244-245"></a>
+
+### v0.9.5 · B64 #244 与 A63 #245 首轮失败（2026-12-22，本地修订，正式重建待验）
+
+`8ed37007` 的 [#244](https://github.com/wvjh3z/XFlClash/actions/runs/51070590393) 和 [#245](https://github.com/wvjh3z/XFlClash/actions/runs/51070619996) 首次尝试均失败，编号回写跳过。Windows 两架构和 Linux ARM64 两批成功，Android 仅 B 成功。以下仅诊断，不代表已出完整包。
+
+1. **Linux AMD64**：[B](https://github.com/wvjh3z/XFlClash/actions/runs/51070590393/job/157691064299)、[A](https://github.com/wvjh3z/XFlClash/actions/runs/51070619996/job/157691085452) 的 `distributor_preflight.py cold --platform linux` 停于 `linux-maker`，尚未进入产品打包。附件 17553283282 / 17552019466 内 `distributor-preflight/cold-linux-maker.log` 同报 74 项中 3 个子场景失败。`appimage_restart_test.py:60,63` 的 `/bin/bash` 截断目标返回 126、缺文件返回 127（预期恢复后为 0）、目录阻断未写失败日志。ARM64 两批同组 74 项通过。
+2. **隔离复现**：同一 Linux x64 主机用 Ubuntu Jammy `bash_5.1-6ubuntu1.1_amd64` 替换测试调用的 `/bin/bash`，5.1.16 重现全部三项；Noble 5.2.21 和本机 5.2.37 通过。将 `xbAppImageRestartScript` 用 `bash` 和 `sh` 两种 argv[0] 执行，第六参绑定已安装文件，5.1.16 截断目标均为 126 且旧程序未启动，5.2 两版均成功恢复。各版本已启动再退出 127 均保留新版。旧 `execfail` 加 EXIT 陷阱方案未覆盖 5.1；正式使用 `/bin/sh`，只有指向受影响实现时才可外推该风险。不可据此指称 Ubuntu 默认 sh 或所有 AMD64 用户均失败。修订需保留文件归属及正常退出 126/127 负控，勿跳用例或换掉 RPM 所需的 22.04。
+3. **[A Android](https://github.com/wvjh3z/XFlClash/actions/runs/51070619996/job/157691085332)**：`android_version_gradle_test.py:98` 首个正常夹具 build 38 退出 1。日志 2208–2236：镜像重试后插件门户仍重定向至 Maven Central，Gson 2.11.0 POM 返回 429；尚未核对版本值。隐式插件仓库镜像仅含 Kotlin 和 annotations。当前备用镜像同一 POM 只读检查返回 200，待验证增加 `com.google.code.gson:gson` 后真实 Gradle 解析。B 同夹具成功，不能归因品牌身份。
+4. **macOS**：两批各两个任务约 15 分钟未获 hosted runner，零步骤、无主机，检查注释 `The job was not acquired by Runner of type hosted even after multiple attempts`。两批还含已执行的失败任务，均不满足 `release_runner_recovery.py` 的纯调度失败条件。未改 macOS 或自动补跑策略。
+
+**后续修订与复验**：
+
+- Bash 5.1.16 启用 `execfail` 后，执行失败会返回但 EXIT 陷阱已被清掉；5.2.21 和 5.2.37 仍保留。等待器改为 `exec` 返回即直接调用 `recover_launch`，Dash 继续通过 EXIT 进入同一函数，入口先取原退出码并撤销陷阱。`XFLCLASH_TEST_BASH` 指向上述三个版本分别运行 `python3 -B -m unittest tool.test.appimage_restart_test`，每版 7 项通过，包含 `/bin/sh` 和 Dash。六参用例同时模拟撤销陷阱，截断和缺解释器时恢复；新旧都不能执行只恢复一次；执行成功后退出 126/127 不恢复。Dart 负控同时关闭两条恢复路径，`dart --packages=.dart_tool/package_config.json tool/test/update_handoff_test.dart` 38 项通过。
+- `maven_central_mirror.init.gradle` 为隐式插件仓库回退精确放行 `com.google.code.gson:gson`、`gson-parent` 及 `com.google.errorprone:error_prone_annotations`、`error_prone_parent`。单加 Gson 时真实 2.11.0 POM 仍报找不到父 POM；补齐后用本地只读缓存中的原始 POM/JAR 构成隔离文件仓库，空 Gradle 用户缓存解析出 Gson 2.11.0 和注解 2.27.0。`android_brand_identity_gradle_test.py` 的隐式插件仓库用例旧规则失败、新规则通过；依次去掉父 POM 或注解三个必要项，以及放宽两个组的五个负控均命中预期错误。原 429 触发条件、一次重试及超时不变。依赖回退与 distributor 预检单测合计 17 项通过。
+- Android `tool/test/android_version_gradle_test.py` 先按原入口通过，再向同一夹具的 Gradle 命令显式传 `-I tool/test/maven_central_mirror.init.gradle`（使用绝对路径），8 个场景通过。普通及分 ABI 模式均观测到 A/B `1000038`，无双重保护、故意错误策略和非法编号负控仍拒绝。强制镜像验证覆盖解析与版本行为，未重现真实网络 429。
+- `python3 -B tool/test/android_brand_identity_gradle_test.py` 完整 5 项通过，含前述隐式插件仓库夹具。另以三版 Bash 和 Dash 各用两种调用名复查无备份、目标文件身份不符、已取消三种边界，24 组均保留目标且未触发恢复。
+- 新增 `python3 -B tool/android_release_dependencies.py --flavor brand_a`（另跑 `brand_b`），在隔离 Android 工程中两品牌各解析 48 个编译、180 个运行依赖，未触发业务编译或签名。`tool/test/android_release_dependencies_test.py` 六项通过，含传递 JAR 缺失、精确限流坐标累积与校验错误禁止重试。混合失败仅允许人工指定本轮未接单 job，默认预览；已执行的 Linux、Android 失败不重放。
+- 只读复验发现 A62、B63 的原运行查询已返回 404；保留草稿并告警，继续保护 A63 的 4 包及 B64 的 6 包。旧工作流仍可能清理非空稿；新版只自动处理超过 31 天保护期并通过归属复查的空稿。
+- 本机无完整 RPM、SquashFS、固定 appimagetool 与 distributor 冷启动依赖图。未以普通客户端 Dart 包图冒充冷启动图，未触发 GitHub Actions。后续须用包含修订的新提交构建，不能通过重跑旧提交验证修复。
+
+### v0.9.5 · 发行复核：证书、镜像和首错（2026-12-22）
+
+- **签名**：APK 和本次密钥库一起换错时，两者互比仍可能通过。以 Docs 中 `evidence/upgrade-v0.9.5/release-a62-b63.json` 已登记的四份历史 APK 为独立证据，核大小、摘要、包名、安装编号和 `apksigner` 验签。CI 与本地 release 均要求密钥库 DER 证书匹配对应品牌历史指纹，再比对最终 APK。首次专项 125 项中 3 项失败：独立协调器子进程未继承测试证书替身，另有负控先于成功报告断言执行。仅在测试子进程注入合成基准，先读成功记录，再证明同换密钥与 APK 会拒绝并清除成功标志；复跑 125 项通过。不可从当前 keystore 自动生成信任基准。
+- **镜像**：旧 init 脚本会把整个显式 Central 地址替换掉，隐式插件仓库另有宽泛放行。现保留原地址，只对 429 明确命中的完整版本做排除与镜像包含。前文 Gson 固定名单是首轮排障历史，已移除；父 POM 或传递依赖若再限流，保留失败，不推定其也有镜像权限。用 `android_brand_identity_gradle_test.py` 对照显式 Central 与隐式插件门户，`release_dependency_recovery_test.py` 检查二次失败仍返回首次退出码、保留两次诊断，启动异常不泄露路径。
+- **DMG**：原 `finally` 的卸载错误会遮蔽验包错误。`verify_macos_dmg_test.py` 用内容变化与卸载失败叠加，要求主错误与清理错误分别写入报告、只卸载一次；单独卸载失败同样拦截。合成挂载不能替代真实 macOS 环境验证。上述修订未触发正式构建、签名或上传。
+
+### v0.9.5 · 桌面验包顺序与跨平台夹具（2026-12-22）
+
+新增本地 DMG 顺序断言后，共享预检 380 项中 1 项失败。首次匹配 `run_sentry_postbuild` 命中了打包前的 `--preflight`。分别定位该参数和实际处理的 `--architecture`，要求归一化后、符号处理前验 DMG。另在源码复核中发现 macOS 会执行 Android 参数夹具，GNU `sed -i` 语法不兼容 BSD sed。改用 Python 按行删除精确 `XB_TARGET_ABI=` 键，双品牌四平台检查保留其他键和原换行，非 Android 原字节不变。Linux 夹具只能验证命令与顺序，仍需 macOS 原生验收。
+
 ### v0.9.5 · Windows 教程迟回与输入框剪切（2026-12-22）
 
 只测窗口正常关闭不能发现迟回误投。`tool/test/windows_webview_shutdown_test.py` 从插件原版和实际构建副本提取成功、错误回调，在同一内存地址重建视图。补丁前两者都报 74；补入每视图弱标记并在析构起点撤销后，原版仍报 74，修订版返回 0，独立窗口与新视图均能正常回包。CMake 校验两对头/实现，测试源包含对应上游文件；不能仅更新摘要或修改本机缓存。Linux C++ 夹具未覆盖真实 WebView2。

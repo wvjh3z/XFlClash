@@ -2,7 +2,7 @@
 # apply disables project scrubbing and retains future raw dumps. verify sends one
 # synthetic info event to each project and checks only those events' stored JSON.
 # Requires SENTRY_MAINTENANCE_TOKEN; SENTRY_AUTH_TOKEN remains for symbol uploads.
-name: Sentry raw-log maintenance
+name: Sentry 日志维护
 
 on:
   workflow_dispatch:

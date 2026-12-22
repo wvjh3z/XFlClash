@@ -1,3 +1,5 @@
+import base64
+import io
 import json
 import hashlib
 from pathlib import Path
@@ -15,6 +17,41 @@ from apk_archive_fixture import corrupt_zip_entry
 from android_installer_fixture import (DISASSEMBLY, PATHS, UNBOUND, installer_aot, installer_outputs,
                                        isolate_installer_tools, minimal_aot, write_installer_libraries)
 from crisp_resource_inventory import inventory
+
+
+def release_inputs(root, package):
+    flavor = next(name for name, identity in contract.BRANDS.items() if identity['id'] == package)
+    context = {'platform': 'android', 'build_number': 38, 'flavor': flavor,
+               'base_version': '0.9.5', 'product_version': '1.2.3'}
+    defines = {'XB_NATIVE_ID': package, 'XB_FLAVOR_ID': flavor, 'XB_APP_NAME': '测试 ' + flavor}
+    for path, data in [('build/release-context.json', context), ('flavor_defines.json', defines)]:
+        (root / path).write_text(json.dumps(data), encoding='utf-8')
+    (root / 'android').mkdir(exist_ok=True)
+    (root / 'android/local.properties').write_text(
+        'keyAlias=fixture-alias\nstorePassword=fixture-password\n', encoding='utf-8')
+    return (f"package: name='{package}' versionCode='1000038' versionName='0.9.5'\n"
+            f"sdkVersion:'24'\napplication-label:'{defines['XB_APP_NAME']}'\n")
+
+
+def pem(certificate):
+    return b'-----BEGIN CERTIFICATE-----\n' + base64.b64encode(certificate) + b'\n-----END CERTIFICATE-----\n'
+
+
+def fake_android_tools(badging, package):
+    resources = resource_dump(package).encode()
+
+    def run(command, **kwargs):
+        if command[0] == 'keytool':
+            return mock.Mock(stdout=b'original')
+        if 'verify' in command:
+            return mock.Mock(stdout=pem(b'original'))
+        if command[1:3] == ['dump', 'badging']:
+            return mock.Mock(stdout=badging.encode())
+        if command[1:3] == ['dump', 'resources']:
+            return mock.Mock(stdout=resources)
+        raise AssertionError('Unexpected Android tool')
+
+    return run
 
 
 class InstallerContractTest(unittest.TestCase):
@@ -313,7 +350,144 @@ class InstallerContractTest(unittest.TestCase):
                 self.assertNotIn('private-output', evidence)
 
 
-class ContractTest(unittest.TestCase):
+class HistoricalSignerTests(unittest.TestCase):
+    def test_pins_are_distinct_and_not_interchangeable(self):
+        self.assertEqual(set(contract.SIGNER_SHA256), {'brand_a', 'brand_b'})
+        self.assertEqual(len(set(contract.SIGNER_SHA256.values())), 2)
+        for pin in contract.SIGNER_SHA256.values():
+            self.assertRegex(pin, r'^[0-9a-f]{64}$')
+        with mock.patch.dict(contract.SIGNER_SHA256, {'brand_a': hashlib.sha256(b'A').hexdigest()}):
+            contract.historical_signer('brand_a', b'A')
+            for other in ('brand_b', 'unknown'):
+                with self.assertRaises(ValueError):
+                    contract.historical_signer(other, b'A')
+
+
+class FixtureSigners(unittest.TestCase):
+    def setUp(self):
+        pins = mock.patch.dict(contract.SIGNER_SHA256, {
+            brand: hashlib.sha256(b'original').hexdigest() for brand in contract.BRANDS})
+        pins.start()
+        self.addCleanup(pins.stop)
+
+
+class OfficialReleaseTest(FixtureSigners):
+    def setUp(self):
+        super().setUp()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / 'build').mkdir()
+        (self.root / 'dist').mkdir()
+        self.apks = []
+        for abi in contract.OFFICIAL_ABIS:
+            apk = self.root / 'dist' / f'client-{abi}.apk'
+            self.apks.append(apk)
+            with zipfile.ZipFile(apk, 'w') as archive:
+                write_installer_libraries(archive, abi)
+                archive.writestr('classes.dex', '\0'.join('com.follow.clash/' + s for s in contract.CHANNELS) + '\0')
+
+    def run_release(self, package, *, change=None, signers=None, tool_failure=None, passed=(True, True)):
+        good = release_inputs(self.root, package)
+        run = fake_android_tools(good, package)
+        exports, verified = [], []
+
+        def tools(command, **kwargs):
+            self.assertTrue(kwargs['check'])
+            self.assertTrue(kwargs['capture_output'])
+            self.assertNotIn('fixture-password', command)
+            if command[0] == 'keytool':
+                exports.append(command)
+                self.assertEqual(command[1:], ['-exportcert', '-keystore', str(self.root / 'android/app/keystore.jks'),
+                                               '-alias', 'fixture-alias', '-storepass:env', 'XB_VERIFY_STORE_PASS'])
+                self.assertEqual(kwargs['env']['XB_VERIFY_STORE_PASS'], 'fixture-password')
+                if tool_failure == 'empty':
+                    return mock.Mock(stdout=b'')
+                if tool_failure == 'replaced':
+                    return mock.Mock(stdout=b'different')
+                if tool_failure == 'keytool':
+                    raise contract.subprocess.CalledProcessError(1, command, stderr=b'private-output')
+            elif 'verify' in command:
+                apk = Path(command[-1])
+                verified.append(apk)
+                self.assertEqual(command[-4:-1], ['verify', '--print-certs', '--print-certs-pem'])
+                self.assertIn(Path(command[command.index('verify') - 1]).name, ('apksigner', 'apksigner.jar'))
+                if tool_failure == 'apksigner' and apk == self.apks[0]:
+                    raise contract.subprocess.CalledProcessError(1, command, output=pem(b'original'))
+                if signers:
+                    return mock.Mock(stdout=signers[self.apks.index(apk)])
+            elif change and command[2] == 'badging' and Path(command[-1]) == self.apks[0]:
+                return mock.Mock(stdout=change(good).encode())
+            return run(command, **kwargs)
+
+        stream = io.StringIO()
+        with isolate_installer_tools(), mock.patch.object(contract, 'ROOT', self.root), \
+             mock.patch.object(contract, 'find_aapt', return_value='aapt'), \
+             mock.patch.object(contract.subprocess, 'run', side_effect=tools), \
+             mock.patch.object(sys, 'stderr', stream), mock.patch.object(sys, 'stdout', stream):
+            if all(passed):
+                contract.main()
+                self.assertEqual(len(exports), 1)
+                self.assertCountEqual(verified, self.apks)
+            else:
+                with self.assertRaises(ValueError) as failure:
+                    contract.main()
+                stream.write(str(failure.exception))
+        for apk, expected in zip(self.apks, passed):
+            text = (self.root / 'build/android-release-contract' / (apk.name + '.json')).read_text(encoding='utf-8')
+            stream.write(text)
+            report = json.loads(text)
+            self.assertEqual(report['passed'], expected)
+            self.assertEqual(report['expected']['versionName'], '0.9.5')
+            self.assertEqual(report['expected']['minSdk'], 24)
+            if expected:
+                self.assertTrue(report['result']['signatureVerified'])
+                self.assertTrue(report['result']['originalBrandCertificateMatched'])
+                self.assertEqual(report['result']['versionName'], '0.9.5')
+                self.assertEqual(report['result']['minSdk'], 24)
+            else:
+                self.assertNotIn('result', report)
+        for private in ('fixture-password', 'fixture-alias', 'private-output', 'BEGIN CERTIFICATE'):
+            self.assertNotIn(private, stream.getvalue())
+
+    def test_each_apk_requires_base_version_sdk_and_release_identity(self):
+        catalog = (contract.ROOT / 'android/gradle/libs.versions.toml').read_text(encoding='utf-8')
+        self.assertIn(f'minSdk = "{contract.OFFICIAL_MIN_SDK}"', catalog.splitlines())
+        for package in InstallerContractTest.packages:
+            self.run_release(package)
+            for old, new in [("versionName='0.9.5'", ''), ('0.9.5', '1.2.3'), ('0.9.5', '0.9.5+38'),
+                             ("sdkVersion:'24'", ''), ("'24'", "'23'"), ("'24'", "'25'"),
+                             ("'24'", "'24'\nsdkVersion:'25'"), ('测试', 'unrelated'),
+                             ('application-label:', 'application-debuggable\napplication-label:')]:
+                with self.subTest(package=package, old=old, new=new):
+                    self.run_release(package, change=lambda text: text.replace(old, new), passed=(False, True))
+
+    def test_both_apks_must_match_one_independent_original_certificate(self):
+        good, bad = pem(b'original'), pem(b'different')
+        for package in InstallerContractTest.packages:
+            self.run_release(package, tool_failure='replaced', signers=(bad, bad), passed=(False, False))
+            for first, second, passed in [
+                    (good, bad, (True, False)), (bad, good, (False, True)), (bad, bad, (False, False)),
+                    (good + bad, good, (False, True)), (b'', good, (False, True)),
+                    (b'not PEM', good, (False, True)), (good + good, good, (True, True))]:
+                with self.subTest(package=package, passed=passed):
+                    self.run_release(package, signers=(first, second), passed=passed)
+            for failure in ('keytool', 'empty', 'apksigner'):
+                with self.subTest(package=package, failure=failure):
+                    self.run_release(package, tool_failure=failure, passed=(False, failure == 'apksigner'))
+
+    def test_incomplete_or_cross_brand_inputs_do_not_select_another_certificate(self):
+        release_inputs(self.root, 'com.cloud.app.omofly')
+        context = json.loads((self.root / 'build/release-context.json').read_text(encoding='utf-8'))
+        defines = json.loads((self.root / 'flavor_defines.json').read_text(encoding='utf-8'))
+        for change in [{'base_version': None}, {'base_version': ''}, {'platform': 'linux'}, {'flavor': 'brand_b'}]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                contract.OfficialRelease.from_inputs({**context, **change}, defines)
+        with self.assertRaises(ValueError):
+            contract.OfficialRelease.from_inputs(context, {**defines, 'XB_NATIVE_ID': 'com.cloud.app.daishu'})
+
+
+class ContractTest(FixtureSigners):
     def test_range_and_legacy_upgrade(self):
         for n in [1, 33, 38, 39, 999, 1001]:
             self.assertGreater(contract.version_code(n), 4000 + n)
@@ -388,8 +562,7 @@ class ContractTest(unittest.TestCase):
                 root = Path(directory)
                 (root / 'build').mkdir()
                 (root / 'dist').mkdir()
-                (root / 'build/release-context.json').write_text(json.dumps({'platform': 'android', 'build_number': 38}), encoding="utf-8")
-                (root / 'flavor_defines.json').write_text(json.dumps({'XB_NATIVE_ID': brand}), encoding="utf-8")
+                release_inputs(root, brand)
                 for abi in ['armeabi-v7a', 'arm64-v8a']:
                     (root / 'dist' / (abi + '.apk')).touch()
                 bad = f"package: name='{brand}' versionCode='2038'"
@@ -419,12 +592,7 @@ class ContractTest(unittest.TestCase):
     @isolate_installer_tools()
     def test_ci_requires_one_correctly_labelled_apk_per_arm_abi(self):
         arm, arm64, x64 = 'armeabi-v7a', 'arm64-v8a', 'x86_64'
-        package = 'com.example.test'
-        badging = f"package: name='{package}' versionCode='1000038'"
-        resources = resource_dump(package)
-
-        def aapt(command, **kwargs):
-            return mock.Mock(stdout=(badging if command[2] == 'badging' else resources).encode())
+        package = 'com.cloud.app.omofly'
 
         # (filename ABI, AOT directories, additional library directory/machine)
         good = (arm, [arm], None)
@@ -443,10 +611,7 @@ class ContractTest(unittest.TestCase):
                 root = Path(directory)
                 (root / 'build').mkdir()
                 (root / 'dist').mkdir()
-                (root / 'build/release-context.json').write_text(
-                    json.dumps({'platform': 'android', 'build_number': 38}), encoding='utf-8')
-                (root / 'flavor_defines.json').write_text(
-                    json.dumps({'XB_NATIVE_ID': package}), encoding='utf-8')
+                aapt = fake_android_tools(release_inputs(root, package), package)
                 for i, (label, abis, extra) in enumerate((first, second)):
                     apk = root / 'dist' / f'client-{i}-android-{label}.apk'
                     with zipfile.ZipFile(apk, 'w') as archive:
@@ -475,8 +640,7 @@ class ContractTest(unittest.TestCase):
                     root = Path(directory)
                     (root / 'build').mkdir()
                     (root / 'dist').mkdir()
-                    (root / 'build/release-context.json').write_text(json.dumps({'platform': 'android', 'build_number': 38}), encoding="utf-8")
-                    (root / 'flavor_defines.json').write_text(json.dumps({'XB_NATIVE_ID': brand}), encoding="utf-8")
+                    aapt = fake_android_tools(release_inputs(root, brand), brand)
                     for name, abi in [(a, 'armeabi-v7a'), (b, 'arm64-v8a')]:
                         apk = root / 'dist' / name
                         if name in corrupt:
@@ -485,10 +649,6 @@ class ContractTest(unittest.TestCase):
                             with zipfile.ZipFile(apk, 'w') as z:
                                 write_installer_libraries(z, abi)
                                 z.writestr('classes.dex', '\0'.join('com.follow.clash/' + s for s in contract.CHANNELS) + '\0')
-                    def aapt(command, **kwargs):
-                        text = (f"package: name='{brand}' versionCode='1000038'"
-                                if command[2] == 'badging' else resource_dump(brand))
-                        return mock.Mock(stdout=text.encode())
                     with mock.patch.object(contract, 'ROOT', root), mock.patch.object(contract, 'find_aapt', return_value='aapt'), mock.patch.object(contract.subprocess, 'run', side_effect=aapt):
                         if corrupt:
                             with self.assertRaises(ApkArchiveError): contract.main()
@@ -510,8 +670,7 @@ class ContractTest(unittest.TestCase):
                         root = Path(directory)
                         (root / 'build').mkdir()
                         (root / 'dist').mkdir()
-                        (root / 'build/release-context.json').write_text(json.dumps({'platform': 'android', 'build_number': 38}), encoding="utf-8")
-                        (root / 'flavor_defines.json').write_text(json.dumps({'XB_NATIVE_ID': brand}), encoding="utf-8")
+                        aapt = fake_android_tools(release_inputs(root, brand), brand)
                         for name, abi in [(a, 'arm64-v8a'), (b, 'armeabi-v7a')]:
                             with zipfile.ZipFile(root / 'dist' / name, 'w', compression=zipfile.ZIP_DEFLATED) as z:
                                 write_installer_libraries(z, abi)
@@ -523,9 +682,6 @@ class ContractTest(unittest.TestCase):
                         with self.assertRaises(ApkArchiveError) as fault:
                             with ApkArchive(first) as archive: archive.read(target)
                         self.assertEqual(type(fault.exception.__cause__).__name__, cause)
-                        def aapt(command, **kwargs):
-                            return mock.Mock(stdout=(f"package: name='{brand}' versionCode='1000038'"
-                                if command[2] == 'badging' else resource_dump(brand)).encode())
                         with mock.patch.object(contract, 'ROOT', root), mock.patch.object(contract, 'find_aapt', return_value='aapt'), mock.patch.object(contract.subprocess, 'run', side_effect=aapt):
                             with self.assertRaises(ApkArchiveError): contract.main()
                             reports = root / 'build/android-release-contract'

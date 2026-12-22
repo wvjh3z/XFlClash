@@ -18,7 +18,7 @@ except ImportError:
 class AndroidPackageFixtureTests(unittest.TestCase):
     def test_both_brands_formal_entry_and_incomplete_inputs(self):
         for brand in ('brand_a','brand_b'):
-            for damage in (None,'module','catalog','defines','mixed_brand'):
+            for damage in (None,'module','catalog','defines','mixed_brand','disabled_hook'):
                 with self.subTest(brand=brand,damage=damage), tempfile.TemporaryDirectory(prefix='android-entry-') as tmp:
                     root=Path(tmp);prepare_android_package_fixture(root,brand)
                     binary=root/'bin';binary.mkdir();record=root/'argv.json'
@@ -28,6 +28,9 @@ class AndroidPackageFixtureTests(unittest.TestCase):
                     if damage=='module':(root/'tool/verify_brand_identity.py').unlink()
                     if damage=='catalog':(root/'tool/identity/brands.json').unlink()
                     if damage=='defines':(root/'env.json').unlink()
+                    if damage=='disabled_hook':
+                        spec = root/'pubspec.yaml'
+                        spec.write_bytes(spec.read_bytes().replace(b'build_assets: true', b'build_assets: false', 1))
                     if damage=='mixed_brand':
                         defines=json.loads((root/'env.json').read_text(encoding='utf-8'))
                         defines['XB_NATIVE_ID']='com.cloud.app.daishu' if brand=='brand_a' else 'com.cloud.app.omofly'

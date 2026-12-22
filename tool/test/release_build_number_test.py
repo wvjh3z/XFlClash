@@ -2,6 +2,7 @@
 """Number inputs and real temporary-Git publication races; no builds/network."""
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -13,10 +14,228 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import release_build_number as numbers
+import release_number_reservation as ledger
 try:
     from .sentry_release_workflow_test import step_script
 except ImportError:
     from sentry_release_workflow_test import step_script
+
+
+class FakeGitHub:
+    """Model create-only refs and fast-forward PATCH against immutable objects."""
+    def __init__(self):
+        self.refs, self.trees, self.commits, self.calls = {}, {}, {}, []
+        self.branches = [{"name": "main", "commit": {"sha": "a" * 40}}]
+        self.counters = {"a" * 40: "63\n"}
+        self.releases = []
+        self.before_write = self.after_write = None
+
+    def __call__(self, path, *, method="GET", data=None, raw=False):
+        self.calls.append((method, path))
+        if method == "GET":
+            if path.startswith(("branches?", "releases?")):
+                page = int(path.rsplit("=", 1)[1])
+                items = self.branches if path.startswith("branches?") else self.releases
+                return items[100 * (page - 1):100 * page]
+            if path.startswith("git/ref/"):
+                name = "refs/" + path[len("git/ref/"):]
+                if name not in self.refs:
+                    raise ledger.APIError(404)
+                return {"ref": name, "object": {"type": "commit", "sha": self.refs[name]}}
+            assert raw
+            tip = path.split("?ref=")[1]
+            if path.startswith("contents/scripts/build_number."):
+                if tip not in self.counters:
+                    raise ledger.APIError(404)
+                return self.counters[tip]
+            assert path.startswith("contents/reservations.json?")
+            return self.trees[self.commits[tip]["tree"]]
+        sha = f"{len(self.calls):040x}"
+        if path == "git/trees" and method == "POST":
+            entry, = data["tree"]
+            assert entry["path"] == "reservations.json" and entry["type"] == "blob"
+            self.trees[sha] = entry["content"]
+            return {"sha": sha}
+        if path == "git/commits" and method == "POST":
+            self.commits[sha] = data
+            return {"sha": sha}
+        if self.before_write:
+            hook, self.before_write = self.before_write, None
+            hook()
+        if method == "POST" and path == "git/refs":
+            name = data["ref"]
+            if name in self.refs:
+                raise ledger.APIError(422)
+            assert not self.commits[data["sha"]]["parents"]
+        else:
+            assert method == "PATCH" and path.startswith("git/refs/") and data["force"] is False
+            name = "refs/" + path[len("git/refs/"):]
+            if self.commits[data["sha"]]["parents"] != [self.refs[name]]:
+                raise ledger.APIError(409)
+        assert name in {"refs/heads/xf-release-numbers/brand_a", "refs/heads/xf-release-numbers/brand_b"}
+        self.refs[name] = data["sha"]
+        if self.after_write:
+            hook, self.after_write = self.after_write, None
+            hook()
+        return {"ref": name, "object": {"sha": data["sha"]}}
+
+
+class ReservationTests(unittest.TestCase):
+    def setUp(self):
+        self.api = FakeGitHub()
+        sleep = mock.patch.object(ledger.time, "sleep")
+        sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def reserve(self, run="10", brand="brand_a", current="50", requested="",
+                sha="a" * 40, ref="refs/heads/main"):
+        return ledger.reserve(self.api, brand, current, requested, sha, ref, run)
+
+    def test_brand_floors_survive_cleanup_and_manual_gaps(self):
+        self.assertEqual(self.reserve(), 64)
+        self.assertEqual(self.reserve("11", brand="brand_b"), 65)
+        self.assertEqual(self.reserve("12", requested="108"), 108)
+        self.assertEqual(self.reserve("13", ref="refs/tags/v1"), 109)
+        for requested in ("63", "64", "107", "108", "109"):
+            with self.assertRaises(numbers.BuildNumberError):
+                self.reserve("14", requested=requested)
+        self.assertEqual(self.reserve("15", brand="brand_b", current="75"), 75)
+        self.assertEqual(len(self.api.refs), 2)
+
+    def test_paginated_drafts_and_all_branch_next_counters(self):
+        self.api.releases = [{"tag_name": "pkg-brand_b-b777-r1-a1"}] * 100 + [
+            {"tag_name": "pkg-brand_a-b123-r44-a2", "draft": True, "assets": []},
+            {"tag_name": "pkg-brand_a-b115-r40-a1", "draft": False}]
+        self.api.branches.extend({"name": f"legacy/{i}", "commit": {"sha": "d" * 40}}
+                                 for i in range(99))
+        self.api.branches.append({"name": "upgrade/x", "commit": {"sha": "b" * 40}})
+        self.api.counters["b" * 40] = "110"
+        self.assertEqual(self.reserve(), 124)
+        self.api.counters["b" * 40] = "200"
+        self.assertEqual(self.reserve("11"), 200)
+        self.api.releases.clear()
+        self.api.counters["b" * 40] = "100"
+        self.assertEqual(self.reserve("12"), 201)
+        self.assertEqual(self.reserve(), 124)
+
+    def test_run_reuse_requires_same_source_and_requested_number(self):
+        self.assertEqual(self.reserve(requested="98"), 98)
+        self.assertEqual(self.reserve(requested="98"), 98)
+        for changes in ({"sha": "b" * 40}, {"ref": "refs/heads/x"}, {"requested": "99"}):
+            with self.assertRaises(numbers.BuildNumberError):
+                self.reserve(**changes)
+        self.assertEqual(len(self.api.commits), 1)
+
+    def test_create_and_update_races_recalculate_without_overwriting(self):
+        self.api.before_write = lambda: self.assertEqual(self.reserve("11", ref="refs/heads/x"), 64)
+        self.assertEqual(self.reserve(), 65)
+        self.api.before_write = lambda: self.assertEqual(self.reserve("12", requested="99"), 99)
+        self.assertEqual(self.reserve("13"), 100)
+        self.api.before_write = lambda: self.assertEqual(self.reserve("14", requested="101"), 101)
+        with self.assertRaises(numbers.BuildNumberError):
+            self.reserve("15", requested="101")
+        self.assertEqual(self.reserve("14"), 101)
+        self.assertEqual(self.reserve("15"), 102)
+
+    def test_simultaneous_same_run_and_interrupted_reservations(self):
+        self.api.before_write = lambda: self.assertEqual(self.reserve(), 64)
+        self.assertEqual(self.reserve(), 64)
+        self.api.after_write = mock.Mock(side_effect=ledger.APIError("unconfirmed"))
+        self.assertEqual(self.reserve("11"), 65)
+        self.api.after_write = mock.Mock(side_effect=KeyboardInterrupt)
+        with self.assertRaises(KeyboardInterrupt):
+            self.reserve("12")
+        self.assertEqual(self.reserve("13"), 67)
+        self.assertEqual(self.reserve("12"), 66)
+        self.api.before_write = mock.Mock(side_effect=ledger.APIError(503))
+        self.assertEqual(self.reserve("14"), 68)
+
+    def test_fail_closed_on_damaged_or_inaccessible_state_and_exhaustion(self):
+        self.api.counters.clear()
+        with self.assertRaises(ledger.APIError):
+            self.reserve()
+        self.api.counters["a" * 40] = "invalid"
+        with self.assertRaises(numbers.BuildNumberError):
+            self.reserve()
+        self.api.counters["a" * 40] = "65535"
+        self.assertEqual(self.reserve(), 65535)
+        with self.assertRaisesRegex(numbers.BuildNumberError, "exhausted"):
+            self.reserve("11")
+        tree = next(iter(self.api.trees))
+        state = json.loads(self.api.trees[tree])
+        state["runs"] *= 2
+        self.api.trees[tree] = json.dumps(state)
+        with self.assertRaisesRegex(numbers.BuildNumberError, "sequence"):
+            self.reserve()
+        self.assertEqual(len(self.api.commits), 1)
+
+    def test_persistent_rejection_is_bounded_and_never_acknowledged(self):
+        def rejecting(path, **kwargs):
+            if path == "git/refs":
+                raise ledger.APIError(422)
+            return original(path, **kwargs)
+        original, self.api = self.api, rejecting
+        with self.assertRaisesRegex(numbers.BuildNumberError, "unconfirmed"):
+            self.reserve()
+        self.assertEqual(len(original.commits), ledger.ATTEMPTS)
+        self.assertFalse(original.refs)
+
+    def test_api_does_not_follow_redirects_or_expose_token_or_response_body(self):
+        with mock.patch.object(ledger, "HTTPSConnection") as connection:
+            response = connection.return_value.getresponse.return_value
+            response.status = 302
+            response.read.return_value = b"private response"
+            api = ledger.GitHub("private-token")
+            with self.assertRaises(ledger.APIError) as failure:
+                api("git/refs", method="POST", data={"sha": "a" * 40})
+            self.assertEqual(str(failure.exception), "Reservation API failed (302)")
+            connection.assert_called_once_with("api.github.com", timeout=30)
+            connection.return_value.request.assert_called_once()
+            response.read.assert_not_called()
+            response.status = 200
+            self.assertEqual(api("contents/counter", raw=True), "private response")
+            connection.return_value.request.side_effect = TimeoutError("private-token")
+            with self.assertRaisesRegex(ledger.APIError, "^Reservation API failed \\(unconfirmed\\)$"):
+                api("git/refs", method="POST", data={})
+
+    def test_success_without_visible_ref_is_not_a_reservation(self):
+        original = self.api
+        def disconnected(path, **kwargs):
+            if path == "git/refs":
+                return {"ref": kwargs["data"]["ref"]}
+            return original(path, **kwargs)
+        self.api = disconnected
+        with self.assertRaisesRegex(numbers.BuildNumberError, "unconfirmed"):
+            self.reserve()
+        self.assertEqual(len(original.commits), ledger.ATTEMPTS)
+
+    def test_reserve_cli_offline_mode_and_fail_closed_context(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "scripts").mkdir()
+            counter = root / "scripts/build_number.brand_a.txt"
+            counter.write_text("63\n")
+            output, summary = root / "output", root / "summary"
+            env = {"GITHUB_REPOSITORY": ledger.REPOSITORY, "GITHUB_RUN_ID": "42",
+                   "BUILD_SOURCE_SHA": "a" * 40, "BUILD_SOURCE_REF": "refs/heads/main",
+                   "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}
+            def invoke(**extra):
+                with mock.patch.dict(os.environ, {**env, **extra}, clear=True), \
+                     mock.patch("release_request.check_source_checkout"), \
+                     contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                    return numbers.main(["reserve", "--flavor", "brand_a", "--project-root", str(root)])
+            with mock.patch.object(ledger, "GitHub", return_value=self.api) as api:
+                self.assertEqual(invoke(), 1)
+                self.assertEqual(invoke(UPLOAD="true", GITHUB_SHA="b" * 40), 1)
+                self.assertFalse(output.exists())
+                self.assertEqual(invoke(UPLOAD="false"), 0)
+                api.assert_not_called()
+                self.assertEqual(output.read_text(), "build_number=63\nnumber_mode=test\n")
+                self.assertIn("TEST ONLY", summary.read_text())
+                output.unlink()
+                self.assertEqual(invoke(UPLOAD="true", GH_TOKEN="fixture"), 0)
+                self.assertEqual(output.read_text(), "build_number=64\nnumber_mode=reserved\n")
+                self.assertEqual(counter.read_text(), "63\n")
 
 
 class NumberTests(unittest.TestCase):
@@ -332,7 +551,9 @@ class PublicationWorkflowTests(unittest.TestCase):
         self.assertIn('source_ref: ${{ steps.request.outputs.source_ref }}',workflow)
         bump=workflow.split('\n  bump:\n',1)[1]
         self.assertIn("if: needs.setup.outputs.upload == 'true' && startsWith(needs.setup.outputs.source_ref, 'refs/heads/')",bump)
-        self.assertIn('needs: [setup, package]',bump)
+        self.assertIn('needs: [setup, reserve, draft, package]', bump)
+        self.assertIn('RESOLVED_BUILD_NUMBER: ${{ needs.reserve.outputs.build_number }}',bump)
+        self.assertLess(bump.index('tool/confirm_release_inventory.py'), bump.index('Increment build_number'))
         self.assertIn('fetch-depth: 0',bump)
         self.assertIn('BUILD_SOURCE_REF: ${{ needs.setup.outputs.source_ref }}',bump)
         self.assertIn('BUILD_SOURCE_SHA: ${{ needs.setup.outputs.source_sha }}',bump)

@@ -319,9 +319,13 @@ Future<void> main(List<String> args) async {
           final script = scenario == 'old-script-negative'
               ? xbAppImageRestartScript.replaceFirst(
                   'trap recover_launch 0',
-                  ':',
+                  // Disable both EXIT and the explicit Bash recovery path.
+                  r'recover_launch() { exit "$?"; }',
                 )
               : xbAppImageRestartScript;
+          if (scenario == 'old-script-negative') {
+            expect(script, isNot(xbAppImageRestartScript));
+          }
           final child = await Process.start('/bin/sh', [
             '-c',
             script,

@@ -414,13 +414,17 @@ def set_abi(properties: Path, abi: str) -> None:
 
 
 def elf_code(data: bytes, machine: int) -> dict[str, bytes]:
-    if len(data) < 64 or data[:7] != b"\x7fELF\x02\x01\x01" or struct.unpack_from("<H", data, 18)[0] != machine:
-        raise ReleaseError("AOT library has an invalid or unexpected ELF64 architecture")
-    offset = struct.unpack_from("<Q", data, 40)[0]
-    width, count, strings = struct.unpack_from("<HHH", data, 58)
-    if width < 64 or not 0 < strings < count or offset < 64 or offset + width * count > len(data):
+    arm32 = machine == 40
+    header = 52 if arm32 else 64
+    fmt = '<10I' if arm32 else '<IIQQQQIIQQ'
+    if (len(data) < header or data[:7] != b'\x7fELF' + bytes([1 if arm32 else 2, 1, 1])
+            or struct.unpack_from("<H", data, 18)[0] != machine):
+        raise ReleaseError("AOT library has an invalid or unexpected ELF architecture")
+    offset = struct.unpack_from("<I" if arm32 else "<Q", data, 32 if arm32 else 40)[0]
+    width, count, strings = struct.unpack_from("<HHH", data, header - 6)
+    if width < struct.calcsize(fmt) or not 0 < strings < count or offset < header or offset + width * count > len(data):
         raise ReleaseError("AOT ELF section table is invalid")
-    headers = [struct.unpack_from("<IIQQQQIIQQ", data, offset + index * width) for index in range(count)]
+    headers = [struct.unpack_from(fmt, data, offset + index * width) for index in range(count)]
 
     def contents(header):
         start, size = header[4:6]
@@ -554,7 +558,7 @@ def verify_apk(root: Path, apk: Path, inputs: dict, tools: Path, environment: di
 def _verify_apk(root: Path, apk: Path, inputs: dict, tools: Path, environment: dict[str, str], diagnostic: dict) -> dict:
     from check_fallback_assets import verify as verify_fallback
     from check_android_release_contract import (
-        REQUIRED_LIBRARIES, ResourceConfigurationUncertain, verify as verify_contract, version_code,
+        REQUIRED_LIBRARIES, ResourceConfigurationUncertain, verify as verify_contract, version_code, historical_signer,
     )
     diagnostic['stage'] = 'fallback'
     verify_fallback(root, inputs['flavor'], 'android', packages=[apk])
@@ -588,7 +592,10 @@ def _verify_apk(root: Path, apk: Path, inputs: dict, tools: Path, environment: d
     signing_environment = {**environment, "XFL_KEYSTORE_PASSWORD": properties.get("storePassword", "")}
     certificate = captured(["keytool", "-exportcert", "-keystore", str(root / "android/app/keystore.jks"),
                             "-alias", properties.get("keyAlias", ""), "-storepass:env", "XFL_KEYSTORE_PASSWORD"], signing_environment)
-    expected_certificate = hashlib.sha256(certificate).hexdigest()
+    try:
+        expected_certificate = historical_signer(inputs['flavor'], certificate)
+    except ValueError as error:
+        raise ReleaseError(str(error)) from error
     signed = captured([str(tools / "apksigner"), "verify", "--print-certs", "--print-certs-pem", str(apk)], environment).decode("utf-8")
     if apk_certificate_sha256(signed) != expected_certificate:
         raise ReleaseError("APK certificate does not match the selected original brand keystore")
@@ -776,7 +783,9 @@ def main(argv: list[str] | None = None) -> int:
                        "--build-name=" + base, "--build-number=" + str(number), "--target-platform", ARCHES[args.arch][1]]
             if args.mode == "release":
                 command.append("--split-debug-info=build/debug-info")
-            from release_pipeline import require_native_content_checks
+            from release_pipeline import require_native_builds, require_native_content_checks
+            if args.mode == 'release':
+                require_native_builds(root)
             require_native_content_checks(root)
             builder.run(command, "flutter-apk")
             apk = root / f"build/app/outputs/flutter-apk/app-{args.flavor}-{args.mode}.apk"

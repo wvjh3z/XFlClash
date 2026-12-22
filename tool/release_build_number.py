@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Validate release numbers and advance the source counter.
+"""Validate, reserve and publish brand build numbers.
 
-Numbers are source-snapshot counters, not globally reserved allocations. Values
-enter through environment variables or structured JSON, never shell source.
+Only reserve with UPLOAD=true allocates a release number. The source branch
+counter is advanced separately after all selected targets succeed.
 """
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ def publish(root: Path, flavor: str, ref: str, source: str, built: str) -> None:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("resolve", "advance", "publish"))
+    parser.add_argument("action", choices=("resolve", "reserve", "advance", "publish"))
     parser.add_argument("--flavor", required=True, choices=FLAVORS)
     parser.add_argument("--project-root", type=Path, default=Path.cwd())
     args = parser.parse_args(argv)
@@ -117,19 +117,41 @@ def main(argv=None):
         else:
             import release_request as requests
             requested = os.environ.get("REQUESTED_BUILD_NUMBER", "")
-            if "BUILD_SOURCE_SHA" in os.environ:
-                requests.check_source_checkout(args.project_root, os.environ["BUILD_SOURCE_SHA"])
-                requests.source_ref(os.environ.get("BUILD_SOURCE_REF", ""))
+            if args.action == "reserve" or "BUILD_SOURCE_SHA" in os.environ:
+                sha = os.environ.get("BUILD_SOURCE_SHA", "")
+                requests.check_source_checkout(args.project_root, sha)
+                ref = requests.source_ref(os.environ.get("BUILD_SOURCE_REF", ""))
             number = resolve(current, requested)
+            source = "manual input" if requested else "source snapshot counter"
+            mode = ""
+            if args.action == "reserve":
+                import release_number_reservation as ledger
+                upload = os.environ.get("UPLOAD")
+                if (upload not in ("true", "false")
+                        or os.environ.get("GITHUB_REPOSITORY") != requests.REPOSITORY
+                        or os.environ.get("GITHUB_SHA", sha) != sha
+                        or os.environ.get("GITHUB_REF", ref) != ref):
+                    raise BuildNumberError("Invalid reservation context")
+                run = ledger.run_id(os.environ.get("GITHUB_RUN_ID"))
+                if upload == "true":
+                    api = ledger.GitHub(os.environ.get("GH_TOKEN"))
+                    number = ledger.reserve(api, args.flavor, current, requested, sha, ref, run)
+                    mode = "reserved"
+                    source = f"confirmed reservation for run {run}"
+                else:
+                    mode = "test"
+                    source = f"TEST ONLY — {source}, no release reservation (run {run})"
             with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
                 output.write(f"build_number={number}\n")
+                if mode:
+                    output.write(f"number_mode={mode}\n")
             with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
-                source = "manual input" if requested else "source snapshot counter"
-                summary.write(f"## Build {number}\n\nBrand: `{args.flavor}`\n\n"
+                title = "Test build" if mode == "test" else "Build"
+                summary.write(f"## {title} {number}\n\nBrand: `{args.flavor}`\n\n"
                               f"Number source: {source}. All targets in this run use **{number}**.\n")
                 if "BUILD_SOURCE_SHA" in os.environ:
                     summary.write(f"\nSource: `{os.environ['BUILD_SOURCE_SHA']}` (`{os.environ['BUILD_SOURCE_REF']}`).\n")
-            print(f"Using {args.flavor} build {number}")
+            print(f"Using {args.flavor} build {number} ({source})")
         return 0
     except ValueError as error:
         print("Build number: " + str(error), file=sys.stderr)

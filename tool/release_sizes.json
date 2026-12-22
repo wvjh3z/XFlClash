@@ -1,0 +1,36 @@
+{
+  "brand_a": {
+    "build": 62,
+    "run": 49883117923,
+    "bytes": {
+      "android-arm64-v8a.apk": 68211064,
+      "android-armeabi-v7a.apk": 68352524,
+      "linux-amd64.AppImage": 147883200,
+      "linux-amd64.deb": 51489688,
+      "linux-amd64.rpm": 64205470,
+      "linux-arm64.AppImage": 142897536,
+      "linux-arm64.deb": 48374914,
+      "macos-amd64.dmg": 86467322,
+      "macos-arm64.dmg": 81062064,
+      "windows-amd64-setup.exe": 63993033,
+      "windows-arm64-setup.exe": 60600379
+    }
+  },
+  "brand_b": {
+    "build": 63,
+    "run": 49863558575,
+    "bytes": {
+      "android-arm64-v8a.apk": 68059308,
+      "android-armeabi-v7a.apk": 68200776,
+      "linux-amd64.AppImage": 147821760,
+      "linux-amd64.deb": 51377874,
+      "linux-amd64.rpm": 63937415,
+      "linux-arm64.AppImage": 142836096,
+      "linux-arm64.deb": 48316872,
+      "macos-amd64.dmg": 86222852,
+      "macos-arm64.dmg": 80815741,
+      "windows-amd64-setup.exe": 63919838,
+      "windows-arm64-setup.exe": 60532521
+    }
+  }
+}

@@ -12,7 +12,7 @@ XFlclash 是 [FlClash](https://github.com/chen08209/FlClash) 的二次开发，�
 
 从[客户端维护入口](docs/README.md)查看当前状态、访问条件、工作区准备、任务流程和验收。SDK与共享Docs是私有平级仓库，访问与准备方法统一见该入口。
 
-获授权后，按 [Release Package 流程](docs/maintainers/WORKFLOWS.md#github正式构建需单独授权)构建 XFlclash 品牌客户端。
+获授权后，按[多平台正式构建](docs/maintainers/WORKFLOWS.md#github正式构建需单独授权)流程构建 XFlclash 品牌客户端。
 
 [协作规则](AGENTS.md) · [产品变更](CHANGELOG_XBOARD.md) · [安全决定](SECURITY.md)
 

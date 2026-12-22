@@ -14,9 +14,66 @@ SCRIPT=re.search(r"const xbAppImageRestartScript = r'''(.*?)''';",(ROOT/'lib/xbo
 
 @unittest.skipUnless(sys.platform=='linux','Linux proc identity')
 class AppImageRestartTests(unittest.TestCase):
+    def test_bash_exec_return_without_exit_trap(self):
+        # Bash 5.1 clears EXIT on a failed exec, even with execfail. Reproduce
+        # that loss on newer hosts too, without changing how exec itself runs.
+        bash = os.environ.get('XFLCLASH_TEST_BASH', '/bin/bash')
+        if not Path(bash).is_file() and 'XFLCLASH_TEST_BASH' not in os.environ:
+            self.skipTest('requires Bash')
+        self.assertTrue(Path(bash).is_file(), 'XFLCLASH_TEST_BASH must name an installed Bash')
+        self.assertEqual(SCRIPT.count('trap recover_launch 0'), 1)
+        for lose_trap in (False, True):
+            script = SCRIPT.replace('trap recover_launch 0', 'trap - 0') if lose_trap else SCRIPT
+            for case in ('truncated', 'missing-interpreter', 'exit126', 'exit127', 'both-invalid'):
+                with self.subTest(case=case, lose_trap=lose_trap), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    control = root / 'control'
+                    control.mkdir()
+                    (control / 'commit').touch()
+                    target = root / 'current image'
+                    backup = root / 'old image'
+                    marker = root / 'started'
+                    broken = b'\x7fELF\x00\x01\x02\x03'
+                    old = broken if case == 'both-invalid' else b'#!/bin/sh\nprintf old >> started\n'
+                    new = broken
+                    if case == 'missing-interpreter':
+                        new = b'#!/nonexistent/xb-fixture\n'
+                    elif case.startswith('exit'):
+                        new = f'#!/bin/sh\nprintf new >> started\nexit {case[4:]}\n'.encode()
+                    for path, data in ((target, new), (backup, old)):
+                        path.write_bytes(data)
+                        path.chmod(0o700)
+                    # The sixth argument pins the replacement as in production.
+                    result = subprocess.run(
+                        ['sh', '-c', script, 'fixture', str(os.getpid()), '0',
+                         target, control / 'ready', backup, target],
+                        executable=bash, cwd=root, capture_output=True, timeout=10)
+                    log = root / 'old image.restart.log'
+                    self.assertEqual(backup.read_bytes(), old)
+                    if case.startswith('exit'):
+                        self.assertEqual(result.returncode, int(case[4:]))
+                        self.assertEqual(marker.read_text(), 'new')
+                        self.assertEqual(target.read_bytes(), new)
+                        self.assertFalse(log.exists())
+                    else:
+                        self.assertTrue(log.is_file(), result.returncode)
+                        events = log.read_text()
+                        self.assertEqual(events.count('replacement_exec_failed='), 1)
+                        self.assertRegex(events, r'(?m)^replacement_exec_failed=12[67]$')
+                        self.assertEqual(events.count('previous_image_restored'), 1)
+                        self.assertEqual(target.read_bytes(), old)
+                        if case == 'both-invalid':
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertFalse(marker.exists())
+                        else:
+                            self.assertEqual(result.returncode, 0)
+                            self.assertEqual(marker.read_text(), 'old')
+
     def test_exec_failure_is_not_an_application_exit(self):
         # CI and users may have different /bin/sh implementations.
         shells = ['/bin/sh'] + [s for s in ('/bin/bash', '/bin/dash') if Path(s).is_file()]
+        if os.environ.get('XFLCLASH_TEST_BASH'):
+            shells.append(os.environ['XFLCLASH_TEST_BASH'])
         for shell in shells:
             for case in ('truncated', 'missing', 'blocked', 'exit126', 'exit127'):
                 with self.subTest(shell=shell, case=case), tempfile.TemporaryDirectory() as tmp:

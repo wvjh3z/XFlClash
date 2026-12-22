@@ -460,7 +460,7 @@ Android `startListener` 先发 Core 命令（无应答可继续，明确错误�
 <a id="f16"></a>
 ### F16 下载、安装交接与退出
 
-**Linux 回退边界（UB-GAP-28）**：安装阶段失败由 Dart 尝试恢复，旧进程退出后的 `exec` 失败由等待器处理。A62/B63 的等待器在 Bash 下可能跳过恢复；当前工作区已修复并通过 Bash、Dash 夹具。等待器来自**发起更新的版本**，旧版更新到修复版仍使用旧脚本，须再从修复版发起一次更新验证。见[失败记录与解释器对照](../build-failures/README.md#appimage-exec-recovery)。
+**Linux 回退边界（UB-GAP-28）**：安装阶段失败由 Dart 尝试恢复，旧进程退出后的 `exec` 失败由等待器处理。A62/B63 的等待器在 Bash 下可能跳过恢复；`8ed37007` 的 `execfail` 方案仍漏 Bash 5.1。当前等待器在失败返回时直接恢复，在 Dash 退出时走 EXIT，先撤销陷阱再尝试旧镜像。新版已启动再退出 126/127 不回滚。等待器来自**发起更新的版本**，旧版更新到修复版仍使用旧脚本，须再从修复版发起一次更新验证。见[解释器对照](../build-failures/README.md#appimage-exec-recovery)与[#244/#245 复验](../build-failures/README.md#release-244-245)。
 
 **切网与换源**：[更新弹窗](../../lib/xboard/widgets/xb_update_dialog.dart)在传输期间收到不再需要计费授权的网络报告时撤销本轮许可，再切回蜂窝需重新确认。清单重查不接下载取消令牌，返回时另查挂载与中断状态。[下载器](../../lib/xboard/services/xb_apk_downloader.dart)遇容器不符可继续下一源；非首源须仍在前台，本地文件系统异常不靠换镜像恢复。
 
@@ -761,7 +761,8 @@ v0.9.2 主库 schema 21 是历史输入；v0.9.3 主库 schema 23，当前 v0.9.
 | API、Bootstrap/fallback、客服标识 | A受限输入 | B受限输入 | flavor/Secrets按构建授权取得；本文不记录端点、密码或Token。[资源检查](../../tool/check_fallback_assets.py)对 APK 核验 fallback 和应用内 logo，Linux 核对构建目录及传入的发行包，Windows/macOS 核对构建目录中的 fallback。不能代替最终 EXE/DMG、接口或客服配置核验，也不能拿 A 输入替 B |
 | 原签名/升级/内部编号 | 本品牌旧包连续性 | 本品牌旧包连续性 | 最终APK签名和versionCode、Windows安装身份、macOS Bundle ID；对应[品牌正式契约](../../tool/check_android_release_contract.py)和F19。原证书验签缺口见UB-GAP-08；产品版本/底座版本/Actions序号不是同一个编号 |
 | Android内部码 | 同品牌产品构建号加策略偏移 | 同品牌产品构建号加策略偏移 | [android_version_policy.json](../../tool/android_version_policy.json)当前offset=1000000；旧main源码直接赋flutter.versionCode，但旧最终APK仍须读取实际ABI输出；不把产品build、原生码和Sentry release当一个值 |
-| 跨分支编号唯一性 | 目标为同品牌全发布历史唯一 | 目标为同品牌全发布历史唯一 | 当前仅源分支内安全回写，未实现全局预留；B 的 #132/#146 重复 build35 已核对；A #221 已部分上传 build63，`ff075e76` 后 A63/B64 分支计数不是全局可用号。UB-GAP-07登记代码待办，本轮不改分配器；合并取max只防回退，不保证并发唯一 |
+| 跨分支编号唯一性 | 目标为同品牌全发布历史唯一 | 目标为同品牌全发布历史唯一 | 新版上传前按[品牌账本](../../tool/release_number_reservation.py)预留，绑定 run、SHA 和来源 ref；失败不回收，整批[回读](../../tool/confirm_release_inventory.py)成功才推进源分支下限。UB-GAP-07 另核旧分支、本地与外部 CI。B #132/#146 重复 build35、#244/#245 部分出包说明分支计数不等于可用号 |
+| 原生构建和分发 | A 的前缀及证书 | B 的前缀及证书 | 保留[预演与 AppVersion 映射](../../tool/release_plan.py)、setup/rust_api 开关拒绝、[原生输入输出关联](../../tool/release_proof.py)、[批次验收](../../tool/release_review.py)和手动「客户端质量检查」原生测试。升级时重核 gomobile AAR、Core/Helper 复制位置、macOS 签名与 UUID、Gradle 变体、插件的实际路由和不支持组合。仅对使用 Go 底座的版本采用本轮原生测试规则 |
 | Sentry release与符号 | A发布身份 | B发布身份 | [项目检查](../../tool/test/sentry_projects_test.py)、每目标构建证据；只读核对当前结果见STATUS，不复制数量到本表 |
 | 数据迁移及清理 | 仅A可证明归属的记录/目录 | 仅B可证明归属的记录/目录 | F05/F19/F20；A/B/原版三者并存、退出、卸载交叉负控，不能按进程显示名推断所有权 |
 
@@ -949,10 +950,10 @@ F 项列出的“必测分支”是升级验收目标，不表示所列文件已
 | `test/xboard/widgets/xb_update_browser_sources_test.dart`、`test/xboard/widgets/xb_update_selection_test.dart` | D11 重查强更双向变化、忙态、失败与明确撤回，选源与浏览器分支 | 受控弹窗及交接替身；另验 Android 返回手势与系统安装 |
 | `test/xboard/services/xb_update_https_routing_test.dart` | 回环HTTPS/CONNECT及生产Dio策略 | 真实本地连接与证书夹具；不连接生产API，不代表所有用户运营商/系统路由 |
 | `tool/test/android_brand_identity_gradle_test.py` | 实际Gradle/AGP的身份DSL和插件兼容 | 不是版本码专项；在准备好JDK/Gradle的授权主机运行，不能因.py而称轻量本地检查 |
-| `tool/test/android_version_gradle_test.py` | 真实 Flutter Gradle 插件、AGP 单/双 ABI 版本码及旧策略负控 | 正式 workflow 单列调用。`check_android_release_contract.py` 核对最终 APK 的包名、版本、ABI、清单及安装链，不比对原品牌签名证书；验签与证书匹配另按 UB-GAP-08 留证 |
+| `tool/test/android_version_gradle_test.py` | 真实 Flutter Gradle 插件、AGP 单/双 ABI 版本码及旧策略负控 | 正式 workflow 单列调用。`check_android_release_contract.py` 核对最终 APK 的包名、版本、ABI、清单及安装链。CI 与本地均要求密钥库和 APK 签名证书匹配独立的 A62/B63 历史指纹，升级保留双品牌密钥库连同 APK 一起被替换的负控；覆盖安装另按 UB-GAP-08 留证 |
 | `tool/test/crisp_appimage_browser_test.dart` | 直接执行生产格式识别/环境净化及真实无害子进程 | 独立main脚本，不是testWidgets；[distributor_preflight.py](../../tool/distributor_preflight.py)使用打包工具包图；实际命令见WORKFLOWS的回归入口选择 |
 | `tool/test/windows_upstream_installation_test.py` | 安装器顺序及归属负控；非 Windows 主机有 rustc 时也执行 Rust 代理部分失败与停止重试夹具 | 原生端口策略负控仅 Windows；非 Windows 的结构检查不证明 ISCC 安装、取消或卸载 |
-| `tool/test/appimage_restart_test.py` | 旧 PID、超时、取消、宿主工具；另以备份测试截断、缺文件、目录阻挡和执行后返回 126/127 | `/bin/sh` 必测，另跑本机存在的 Bash、Dash；记录实际覆盖的解释器 |
+| `tool/test/appimage_restart_test.py` | 旧 PID、超时、取消、宿主工具；另以备份测试截断、缺文件、目录阻挡、缺解释器、新旧均无效和执行后返回 126/127 | `/bin/sh` 必测，另跑本机存在的 Bash、Dash；`XFLCLASH_TEST_BASH` 可额外指定 Bash 5.1 或 5.2 可执行文件，六参测试还模拟丢失 EXIT |
 | `tool/test/update_handoff_test.dart` | 模拟 `/proc`、临时镜像及真实子进程；分验归属不明、交接期间换文件、`exec` 失败与新进程启动后退出 | 客户端包图先有 UB-GAP-28 回退对照 28/28，再有 UB-GAP-20 扩展夹具 38/38，不能相加。正式 distributor、受限 `/proc`、双品牌双架构成品从修复版再更新另验 |
 | `test/views/resources_view_test.dart`、`test/providers/geo_resource_action_test.dart` | 上游 GEO 资源页开关、间隔与手动动作回执；品牌七天调度和等待器已移除 | 另验 `core/geo.go` 自动更新、旧配置显式关闭及设备文件下载；历史品牌事件夹具不再是入口 |
 | 成品脚本/原生设备 | APK资源签名/版本、PE、Mach-O、ELF、系统服务、WebView及真实业务 | 按各P项分别取得品牌/架构证据；这里只提供入口，不声明本轮执行或自动关闭G项 |

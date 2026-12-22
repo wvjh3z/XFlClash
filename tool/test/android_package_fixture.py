@@ -14,6 +14,8 @@ except ImportError:
 
 def prepare_android_package_fixture(root, flavor):
     root = Path(root)
+    if not (root/'pubspec.yaml').exists():
+        shutil.copyfile(ROOT/'pubspec.yaml', root/'pubspec.yaml')
     tool = root / 'tool'
     (tool / 'identity').mkdir(parents=True, exist_ok=True)
     for name in ('release_pipeline.py', 'verify_brand_identity.py', 'identity/brands.json'):

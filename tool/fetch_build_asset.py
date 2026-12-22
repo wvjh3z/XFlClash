@@ -59,6 +59,21 @@ def retry_delay(error, attempt):
     return max([1, *delays]) if delays else (60 * 2 ** (attempt - 1) if limited else 2 ** attempt)
 
 
+def _expected_size(headers, size_limit: int) -> int | None:
+    lengths = headers.get_all("Content-Length", [])
+    if not lengths:
+        return None
+    value = lengths[0].strip(" \t")
+    if (len(lengths) != 1 or "Transfer-Encoding" in headers
+            or not value.isascii() or not value.isdecimal()):
+        raise RuntimeError("Invalid build asset Content-Length")
+    # Bound conversion even for an arbitrarily long decimal header.
+    digits = value.lstrip("0") or "0"
+    if len(digits) > len(str(size_limit)) or int(digits) > size_limit:
+        raise RuntimeError("Build asset exceeds pinned size")
+    return int(digits)
+
+
 def download_asset(destination: Path, source_url: str, size_limit: int, *, token: str = "") -> None:
     url = urlsplit(source_url)
     if (url.scheme != "https" or (url.netloc not in ("api.github.com", "github.com")
@@ -80,15 +95,21 @@ def download_asset(destination: Path, source_url: str, size_limit: int, *, token
             request = urllib.request.Request(source_url, headers=headers)
             # Fresh file on every attempt; never append a partial response.
             with opener.open(request, timeout=60) as response, destination.open("wb") as output:
+                expected = _expected_size(response.headers, size_limit)
                 started = time.monotonic()
                 received = 0
                 while True:
                     data = response.read(min(65536, size_limit + 1 - received))
                     if not data:
+                        # HTTPResponse.read(n) can return EOF without raising on a short body.
+                        if expected is not None and received < expected:
+                            raise http.client.IncompleteRead(b"", expected - received)
                         break
                     received += len(data)
                     if received > size_limit:
                         raise RuntimeError("Build asset exceeds pinned size")
+                    if expected is not None and received > expected:
+                        raise RuntimeError("Build asset exceeds declared Content-Length")
                     output.write(data)
                     if time.monotonic() - started > 120:
                         raise TimeoutError("Asset transfer time limit")

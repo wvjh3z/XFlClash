@@ -7,14 +7,25 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-from pub_get_retry import clean_environment, execute
+import time
+from pub_get_retry import clean_environment, execute_cancellable
 from prepare_linux_packager import PINNED_REVISION
 
 URL = 'https://github.com/chen08209/flutter_distributor.git'
 RELATIVE = Path('.local-build/tool-sources/flutter_distributor') / PINNED_REVISION
+# Leave the 12-minute step a minute for cancellation, cleanup and reporting.
+CHECKOUT_TIMEOUT = 660
 
 
 def ensure_checkout(root: Path, *, url=URL, revision=PINNED_REVISION):
+    deadline = time.monotonic() + CHECKOUT_TIMEOUT
+
+    def remaining(limit):
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError('Distributor checkout budget exhausted')
+        return min(limit, seconds)
+
     if not re.fullmatch('[a-f0-9]{40}', revision):
         raise RuntimeError('Invalid immutable distributor revision')
     target = root / RELATIVE
@@ -23,7 +34,7 @@ def ensure_checkout(root: Path, *, url=URL, revision=PINNED_REVISION):
     environment = clean_environment(dict(os.environ))
     def git(at, *args):
         return subprocess.check_output(['git', '-c', 'credential.helper=', '-C', str(at), *args],
-                                       env=environment, stderr=subprocess.PIPE, timeout=60).decode('utf-8').strip()
+                                       env=environment, stderr=subprocess.PIPE, timeout=remaining(60)).decode('utf-8').strip()
     def verify(at):
         if git(at, 'rev-parse', 'HEAD') != revision:
             raise RuntimeError('Pinned distributor checkout revision differs')
@@ -40,8 +51,9 @@ def ensure_checkout(root: Path, *, url=URL, revision=PINNED_REVISION):
         git(staged, 'config', 'core.longpaths', 'true')
         git(staged, 'config', 'core.autocrlf', 'false')
         git(staged, 'remote', 'add', 'origin', url)
-        code, _ = execute(['git', '-c', 'credential.helper=', 'fetch', '--depth=1', 'origin', revision],
-                          staged, environment, attempt_timeout=180, total_timeout=600)
+        code, _ = execute_cancellable(
+            ['git', '-c', 'credential.helper=', 'fetch', '--depth=1', 'origin', revision],
+            staged, environment, attempt_timeout=180, total_timeout=remaining(600))
         if code:
             raise RuntimeError('Pinned distributor fetch failed')
         git(staged, 'checkout', '--quiet', '--detach', revision)

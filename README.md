@@ -12,7 +12,7 @@ XFlclash is a fork of [FlClash](https://github.com/chen08209/FlClash), with a br
 
 Start at the [maintenance guide](docs/README.md): current state, access, setup, task procedures and acceptance. The SDK and shared Docs are private sibling repositories; obtain authorized access using that guide.
 
-For authorized XFlclash builds, follow the [Release Package workflow](docs/maintainers/WORKFLOWS.md#github正式构建需单独授权).
+For authorized XFlclash builds, follow the [多平台正式构建 (release packaging) workflow](docs/maintainers/WORKFLOWS.md#github正式构建需单独授权).
 
 [Contributor rules](AGENTS.md) · [Product changelog](CHANGELOG_XBOARD.md) · [Security decisions](SECURITY.md)
 

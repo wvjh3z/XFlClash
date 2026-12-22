@@ -15,8 +15,10 @@ import verify_linux_packages as checker
 import release_pipeline
 try:
     from .release_pipeline_test import context
+    from .linux_release_packages_test import desktop_entry as installed_desktop, postinst
 except ImportError:
     from release_pipeline_test import context
+    from linux_release_packages_test import desktop_entry as installed_desktop, postinst
 ROOT=Path(__file__).resolve().parents[2]
 
 
@@ -31,7 +33,8 @@ def runtime_header(machine=62):
 
 
 def desktop_entry(app):
-    return f'[Desktop Entry]\nType=Application\nName=Fixture\nExec=AppRun %u\nIcon={app}\n'.encode()
+    display = 'OmoFly' if app == 'omofly' else '袋鼠加速'
+    return f'[Desktop Entry]\nType=Application\nName={display}\nExec=AppRun %u\nIcon={app}\n'.encode()
 
 
 def core_manifest(core):
@@ -147,6 +150,10 @@ class LauncherReadbackTests(unittest.TestCase):
                                     checker.PackageError, 'invalid_appimage_launcher'):
                                 checker.verify_appimage(package, expected, arch, app)
                         for entry in (desktop_entry('other'), desktop_entry(app).replace(b'AppRun', app.encode()),
+                                      desktop_entry(app).replace(b'%u', b'%U'),
+                                      desktop_entry(app) + b'DBusActivatable=true\n',
+                                      desktop_entry(app) + b' Exec=FlClash\n',
+                                      desktop_entry(app) + b'MimeType=x-scheme-handler/clash;\n',
                                       desktop_entry(app) + b'Exec=FlClash\n',
                                       desktop_entry(app) + b'[Desktop Action open]\nExec=FlClash %u\n'):
                             with mock.patch.dict(files, {desktop: entry}), self.assertRaisesRegex(
@@ -278,8 +285,15 @@ class RealSquashFSReadbackTests(unittest.TestCase):
         c['targets']=['deb','appimage']
         debroot=root/'deb-root';control=debroot/'DEBIAN';control.mkdir(parents=True)
         control.chmod(0o755)
-        (control/'control').write_text('Package: fixture\nVersion: 1:0.0.1+30\nArchitecture: amd64\n'
+        app=c['package_app_name']
+        (control/'control').write_text(f'Package: {app}\nVersion: 1:0.0.1+30\nArchitecture: amd64\n'
             'Maintainer: Fixture <fixture@example.invalid>\nDescription: public readback fixture\n',encoding='utf-8')
+        (control/'postinst').write_bytes(postinst(app))
+        (control/'postinst').chmod(0o755)
+        desktop=debroot/'usr/share/applications'/(app+'.desktop')
+        desktop.parent.mkdir(parents=True)
+        desktop.write_bytes(installed_desktop(app))
+        desktop.chmod(0o644)
         install = shutil.copytree(bundle,debroot/'usr/share'/c['package_app_name'])
         install.chmod(0o755)
         subprocess.run(['dpkg-deb','--build','--root-owner-group',str(debroot),str(root/'dist/fixture.deb')],

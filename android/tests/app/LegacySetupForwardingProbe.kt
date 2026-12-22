@@ -30,7 +30,8 @@ private class ForwardingHost(
     override fun isLocalNetworkPermissionGranted() = true
     override fun tile(): TileGateway? = null
     override fun app(): AppGateway? = null
-    override fun notifyStopped() {}
+    override fun updateMitm(enabled: Boolean) {}
+    override fun notifyStopped(failure: StartFailure?) {}
     override suspend fun quickSetup(initParams: String, setupParams: String): Result<String> {
         setupCalls++
         forwarded = setupParams

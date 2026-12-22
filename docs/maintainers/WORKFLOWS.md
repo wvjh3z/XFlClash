@@ -102,20 +102,31 @@ git var GIT_AUTHOR_IDENT
 
 ## GitHub正式构建（需单独授权）
 
-使用仓库 Actions 中的 **Release Package**。用户授权构建后，在 Run workflow 选择本次授权分支并核对远端 SHA。除非本次另有指定，网页 target 选择「全部平台」，不要沿用网页默认的「Android（ARM32 / ARM64）」。
+**先预演**：从客户端根执行下例，版本换成当批公开产品版本。`release_plan.py` 的 `--upload` 只模拟正式编号规则，不发起 Actions、不读取私密 flavor、不写账本。省略 `--version` 会标记示例版本；离线候选号只是下限。已获只读权限且环境已有 `GH_TOKEN` 时，可追加 `--remote --ref refs/heads/main` 查询账本、分支及发行历史，仍不占号。
+
+```bash
+python3 -B tool/release_plan.py --flavor brand_a --version 0.0.1 --upload --plugin ../../Xboard/plugins/AppVersion/Controllers/AppVersionController.php
+python3 -B tool/release_plan.py --flavor brand_b --version 0.0.1 --upload --plugin ../../Xboard/plugins/AppVersion/Controllers/AppVersionController.php
+```
+
+预演应有 7 个目标、11 个文件。单目标可另加 `--target linux-arm64` 等内部名。`--plugin` 在本工作区对照实际控制器映射与拼接模板；CI 无 Xboard 检出时，按已审阅的映射独立检查品牌成品。版本、依赖、密钥名称和执行计划供核对，远端可用性与实际安装另验。
+
+使用仓库 Actions 中的 **多平台正式构建**。用户授权构建后，在 Run workflow 选择本次授权分支并核对远端 SHA。除非本次另有指定，网页 target 选择「全部平台」，不要沿用网页默认的「Android（ARM32 / ARM64）」。
 
 | 字段 | 含义 / 判断 |
 | --- | --- |
 | flavor | brand_a或brand_b；缺少品牌且不能从当前授权确定时先确认 |
 | target | 网页「全部平台」对应 `release_request.py` 的 `all`，含 Android 和六个桌面目标（含 Windows ARM64），不含 iOS |
-| build_number | 留空使用该分支现有编号规则；指定值必须是用户给定/授权值，不能用Actions序号 |
-| upload | true 创建本轮独立草稿并按数字 ID 上传；分支运行的全部目标成功后还会回写源分支的下一构建号。标签不回写。false 不创建草稿、不回写编号，但仍执行已配置的符号处理 |
+| build_number | 上传时留空按品牌账本、分支计数及已用号预留；指定值必须是用户给定/授权且可用的编号，不能用 Actions 序号 |
+| upload | true 先预留再建稿，按数字 ID 上传，整批远端回读通过后回写源分支；标签不回写。false 不占正式号、不创建草稿、不回写，但仍执行已配置的符号处理，产物不能混作正式版 |
 
 派发或重跑前按[材料归档](MATERIALS.md#升级证据归档)核对两品牌恢复材料，`upload=false` 的完成事件也可能触发旧草稿清理，确认授权覆盖本轮上传及适用的源分支回写。公开表单与派发 API 使用当时工作流的 `choice` 显示值；归一后的内部 ID 不代表 GitHub 接受该表单输入。
 
 没有网页/gh的工具环境，可在已授权认证下用标准GitHub `workflow_dispatch` API；请求参数以当前workflow为准。派发前列已有运行，成功返回后按新run ID、分支、SHA确认一次；超时结果不明先查是否已创建，不盲重发。后续是否监控听从用户安排。
 
 验收顺序：逐job完成 → 真实目标资产/版本/签名/架构/fallback与资源 → Sentry逐项处理 → 草稿身份与是否混入旧包 → 设备安装和业务。任一层缺证据写待验，不把全绿等同用户能登录/连接/更新。
+
+正式上传后保全 `release-review-<草稿ID>-a<尝试号>`、各平台回执和实际证据，核对源分支计数回写。按[发布手册](https://github.com/wvjh3z/proxy-suite-docs/blob/main/runbooks/BUILD_RELEASE.md#多品牌构建和版本)使用 `tool/release_review.py` 对照独立下载目录和授权取得的 guest 响应。确认可回退、真机覆盖成功及用户批准后才可另行发布。
 
 ## 交接完成标准
 
@@ -138,7 +149,7 @@ git var GIT_AUTHOR_IDENT
 
 POST `https://api.github.com/repos/wvjh3z/XFlClash/actions/workflows/release-package.yml/dispatches`。
 
-下列JSON是**品牌 A 全平台草稿的请求示例，不代表当前任务授权**；ref须与实际目标及远端提交核对。品牌B只有在明确授权B时改flavor；构建号留空使用目标分支编号。
+下列JSON是**品牌 A 全平台草稿的请求示例，不代表当前任务授权**；ref须与实际目标及远端提交核对。品牌B只有在明确授权B时改flavor；构建号留空按[预留规则](https://github.com/wvjh3z/proxy-suite-docs/blob/main/runbooks/BUILD_RELEASE.md#多品牌构建和版本)分配。
 
 ```json
 {"ref":"main","inputs":{"flavor":"brand_a","target":"全部平台","build_number":"","upload":"true"}}
@@ -396,7 +407,7 @@ PREVIEW
 
 ## 发布编号跨分支核对
 
-这是REL-01自动化前的人工检查，需发布任务授权；只读核对本身不授权取号、写回、构建或改AppVersion。按品牌分别建立已使用编号集合，产品build与Android versionCode分别记录。
+「多平台正式构建」的 `reserve` 在整个 GitHub 仓库内按品牌预留，失败不回收；同一 run 复用记录。首次启用前确认历史水位、账本分支写权限和禁止删除/强推保护。旧分支工作流、外部 CI、本机构建及被删的历史批次仍须人工协调；以下核查本身不授权取号、写回、构建或改 AppVersion。产品 build 与 Android versionCode 分别记录。
 
 1. 在已授权访问的客户端仓库读取`git branch -r`和远端分支列表，确认是否过期；更新远端跟踪引用须保留本地差异。对各发布分支用`git show <远端引用>:scripts/build_number.brand_a.txt`或brand_b读取计数文件（占位符须替换）；先核对脚本语义，文件是下一编号候选，不是完整使用历史。
 2. 按ACCESS的Actions GET入口分页读取相关工作流历史，以真实run_id核对分支、品牌、产品build、源码和发布结果。包含升级分支与main；对取消/失败但已创建Release或Sentry release的批次也记录占用可能，未知则不直接重用。

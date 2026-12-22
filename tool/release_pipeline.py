@@ -18,6 +18,22 @@ class PipelineError(RuntimeError):
     pass
 
 
+def require_native_builds(root):
+    """Fail closed on any change to the pinned, two-hook pubspec layout."""
+    path = Path(root) / 'pubspec.yaml'
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('Missing regular pubspec.yaml')
+    lines = [line.split('#', 1)[0].rstrip() for line in path.read_text(encoding='utf-8-sig').splitlines()]
+    lines = [line for line in lines if line]
+    required = ['hooks:', '  user_defines:', '    setup:', '      build_assets: true',
+                '    rust_api:', '      build_assets: true']
+    keys = [i for i, line in enumerate(lines) if re.match(r"""^['"]?hooks['"]?\s*:""", line)]
+    if (len(keys) != 1 or lines[keys[0]:keys[0]+len(required)] != required
+            or any(line.startswith(('---', '<<:', '? ', '%YAML')) for line in lines)
+            or any(line.startswith(' ') for line in lines[keys[0]+len(required):keys[0]+len(required)+1])):
+        raise ValueError('Release requires exactly setup and rust_api with build_assets: true')
+
+
 def require_native_content_checks(root):
     """Opt the two brand hooks out of hooks_runner's same-size/mtime fast path.
 
@@ -258,6 +274,52 @@ def verified_files(c, dist, manifest):
     return files
 
 
+def _draft_metadata_matches(release, brand, build, run, sha):
+    author = release.get('author')
+    return (release.get('draft') is True and release.get('target_commitish') == sha
+            and isinstance(author, dict) and author.get('login') == 'github-actions[bot]'
+            and release.get('name') == f'{brand} (build {build}) · run {run}'
+            and release.get('body') == f'构建草稿，仅协作者可见。flavor={brand} build={build} source={sha}。以对应 Actions 运行结果为准。')
+
+
+def _draft_package_names(stem):
+    # Only the CI matrix; local ZIPs and optional formats cannot complete a draft.
+    return {f'{stem}-{suffix}' for suffix in (
+        'android-armeabi-v7a.apk', 'android-arm64-v8a.apk',
+        'windows-amd64-setup.exe', 'windows-arm64-setup.exe',
+        'macos-amd64.dmg', 'macos-arm64.dmg',
+        'linux-amd64.deb', 'linux-amd64.AppImage', 'linux-amd64.rpm',
+        'linux-arm64.deb', 'linux-arm64.AppImage',
+    )}
+
+
+def _draft_asset(asset):
+    if (not isinstance(asset, dict) or type(asset.get('id')) is not int or asset['id'] <= 0
+            or not isinstance(asset.get('name'), str) or not asset['name']
+            or not isinstance(asset.get('uploader'), dict)
+            or asset['uploader'].get('login') != 'github-actions[bot]'
+            or asset.get('state') != 'uploaded'
+            or type(asset.get('size')) is not int or asset['size'] <= 0
+            or not isinstance(asset.get('digest'), str)
+            or not re.fullmatch('sha256:[a-f0-9]{64}', asset['digest'])):
+        raise PipelineError('invalid_release_asset')
+    return asset['id'], asset['name'], asset['size'], asset['digest']
+
+
+def _upload_content(path):
+    if path.is_symlink() or not path.is_file():
+        raise PipelineError('final_artifact_changed')
+    digest = hashlib.sha256()
+    size = 0
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            size += len(block)
+            digest.update(block)
+    if not size:
+        raise PipelineError('final_artifact_changed')
+    return size, 'sha256:' + digest.hexdigest()
+
+
 def upload_draft(c, files):
     repo = os.environ.get('GITHUB_REPOSITORY', '')
     tag = os.environ.get('TAG', '')
@@ -270,38 +332,67 @@ def upload_draft(c, files):
         raise PipelineError('invalid_upload_identity')
     release_id = int(draft_id)
     endpoint = f'repos/{repo}/releases/{release_id}'
+    allowed = _draft_package_names(c['package_prefix'] + '-' + c['product_version'])
+    wanted = {name for _, name in expected_artifacts(c)}
+    paths = {Path(path).name: Path(path) for path in files}
+    if len(paths) != len(files) or paths.keys() != wanted or not wanted <= allowed:
+        raise PipelineError('invalid_upload_inventory')
+    content = {name: _upload_content(path) for name, path in paths.items()}
+    confirmed = {}
 
     def checked_draft():
         result = subprocess.run(['gh', 'api', endpoint], stdout=subprocess.PIPE, check=True)
         release = json.loads(result.stdout)
         if (not isinstance(release, dict) or type(release.get('id')) is not int or
                 release['id'] != release_id or release.get('tag_name') != tag or
-                release.get('target_commitish') != c['source_revision'] or
-                release.get('draft') is not True):
+                not _draft_metadata_matches(release, c['flavor'], c['build_number'],
+                                            run, c['source_revision'])):
             raise PipelineError('draft_release_changed')
-        return release
-
-    # GitHub has no atomic "only if still draft" precondition. Check after
-    # verification and immediately before each write; publication between GET
-    # and the write is still possible. Never resolve a write target by tag.
-    for path in files:
-        name = Path(path).name
-        assets = checked_draft().get('assets')
-        if not isinstance(assets, list) or not all(isinstance(a, dict) for a in assets):
+        assets = release.get('assets')
+        if not isinstance(assets, list):
             raise PipelineError('invalid_release_assets')
-        matches = [a.get('id') for a in assets if a.get('name') == name]
-        if matches:
-            if len(matches) != 1 or type(matches[0]) is not int or matches[0] <= 0:
-                raise PipelineError('invalid_release_asset_id')
-            # Preserve --clobber semantics only for this exact asset. A failed
-            # replacement may leave the old asset deleted; do not retry writes.
-            subprocess.run(['gh', 'api', f'repos/{repo}/releases/assets/{matches[0]}',
-                            '--method', 'DELETE', '--silent'], check=True)
-            checked_draft()
+        names, ids = set(), set()
+        for asset in assets:
+            if not isinstance(asset, dict):
+                raise PipelineError('invalid_release_assets')
+            name, aid = asset.get('name'), asset.get('id')
+            if (not isinstance(name, str) or name not in allowed or name in names
+                    or type(aid) is not int or aid <= 0 or aid in ids):
+                raise PipelineError('invalid_release_assets')
+            names.add(name)
+            ids.add(aid)
+            # A sibling matrix job may still be streaming a different package.
+            if (name not in wanted and name not in confirmed and asset.get('state') == 'starter'
+                    and isinstance(asset.get('uploader'), dict)
+                    and asset['uploader'].get('login') == 'github-actions[bot]'):
+                continue
+            record = _draft_asset(asset)
+            if ((name in wanted and record[2:] != content[name])
+                    or confirmed.get(name, record) != record):
+                raise PipelineError('draft_asset_conflict_preserved_use_new_draft')
+            confirmed[name] = record
+        if not confirmed.keys() <= names:
+            raise PipelineError('draft_asset_disappeared')
+        return ids
+
+    # A conflict requires a fresh draft. GitHub has no conditional replace or
+    # draft-only POST: never delete, rename, retry a write, or resolve by tag.
+    ids = checked_draft()
+    if wanted <= confirmed.keys():
+        checked_draft()
+        return
+    for name, path in paths.items():
+        if name in confirmed:
+            continue
         url = f'https://uploads.github.com/{endpoint}/assets?name={quote(name)}'
-        subprocess.run(['gh', 'api', url, '--method', 'POST', '--input', path,
-                        '-H', 'Content-Type: application/octet-stream', '--silent'], check=True)
-    checked_draft()
+        result = subprocess.run(['gh', 'api', url, '--method', 'POST', '--input', str(path),
+                                 '-H', 'Content-Type: application/octet-stream'],
+                                stdout=subprocess.PIPE, check=True)
+        record = _draft_asset(json.loads(result.stdout))
+        if record[0] in ids or record[1:] != (name, *content[name]):
+            raise PipelineError('uploaded_asset_mismatch')
+        confirmed[name] = record
+        ids = checked_draft()
 
 
 def main(argv=None):
@@ -350,6 +441,7 @@ def main(argv=None):
             if dist.is_symlink() or (dist.exists() and any(p.name.endswith(('.apk','.exe','.zip','.dmg','.deb','.AppImage','.rpm')) for p in dist.iterdir())):
                 raise PipelineError('dist_contains_existing_packages_use_clean_output_workspace')
             from verify_brand_identity import verify as verify_identity
+            require_native_builds(Path.cwd())
             verify_identity(Path.cwd(), c['flavor'], c['platform'])
             native = Path(os.environ.get('FLUTTER_ROOT',''))/'bin/cache/dart-sdk/bin/dart.exe'
             dart = str(native) if os.name == 'nt' and native.is_file() else shutil.which('dart')

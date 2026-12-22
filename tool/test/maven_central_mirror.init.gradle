@@ -1,33 +1,47 @@
-// Gradle fixture recovery, retained only in a recovered release job's private home.
-// Preserve repository order, filters, Google Maven, plugin portal and verification.
-def centralMirror = URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
-def useCentralMirror = { repositories ->
-    repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).all { repo ->
-        if (repo.url?.toString()?.replaceAll('/+$', '') == 'https://repo.maven.apache.org/maven2') {
-            repo.url = centralMirror
+// Generated for one job. A command-line retry includes all previously
+// retained coordinates and runs before the persisted init.d copy.
+def throttled = []
+if (!throttled || gradle.ext.has('xfCentralRecoveryInstalled')) return
+gradle.ext.xfCentralRecoveryInstalled = true
+
+def addMirror = { repositories ->
+    if (repositories.findByName('XfThrottledCentral') == null) {
+        repositories.maven {
+            name = 'XfThrottledCentral'
+            url = URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+            content {
+                throttled.each { c -> includeVersion(c[0], c[1], c[2]) }
+            }
         }
     }
 }
-// Flutter's included build uses the implicit Plugin Portal, which redirects
-// Kotlin and its annotations dependency back to rate-limited Maven Central.
-gradle.settingsEvaluated { settings ->
-    def plugins = settings.pluginManagement.repositories
-    if (plugins.isEmpty()) {
-        plugins.maven {
-            url = centralMirror
-            content {
-                includeGroup('org.jetbrains.kotlin')
-                includeModule('org.jetbrains', 'annotations')
-            }
+def excludeThrottled = { repo ->
+    repo.content {
+        throttled.each { c -> excludeVersion(c[0], c[1], c[2]) }
+    }
+}
+def configureCentral = { repositories ->
+    repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).all { repo ->
+        if (repo.url?.toString()?.replaceAll('/+$', '') == 'https://repo.maven.apache.org/maven2') {
+            excludeThrottled(repo)
+            addMirror(repositories)
         }
-        plugins.gradlePluginPortal()
     }
 }
 gradle.beforeSettings { settings ->
-    useCentralMirror(settings.pluginManagement.repositories)
-    useCentralMirror(settings.dependencyResolutionManagement.repositories)
+    configureCentral(settings.pluginManagement.repositories)
+    configureCentral(settings.dependencyResolutionManagement.repositories)
+}
+gradle.settingsEvaluated { settings ->
+    def plugins = settings.pluginManagement.repositories
+    // Included builds with no declared plugin repositories use the Portal,
+    // whose redirects to Central can also be throttled.
+    if (plugins.isEmpty()) {
+        addMirror(plugins)
+        plugins.gradlePluginPortal()
+    }
 }
 gradle.beforeProject { project ->
-    useCentralMirror(project.buildscript.repositories)
-    useCentralMirror(project.repositories)
+    configureCentral(project.buildscript.repositories)
+    configureCentral(project.repositories)
 }

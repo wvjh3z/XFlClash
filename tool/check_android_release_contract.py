@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Read actual APK metadata and enforce cross-entry Android release contracts."""
+from dataclasses import dataclass
+from functools import cached_property
+import hashlib
 import json
 import itertools
 import os
@@ -14,6 +17,23 @@ from apk_archive import ApkArchive
 
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = json.loads((ROOT / 'tool/android_version_policy.json').read_text(encoding='utf-8'))
+BRANDS = json.loads((ROOT / 'tool/identity/brands.json').read_text(encoding='utf-8'))
+OFFICIAL_MIN_SDK = 24  # android/gradle/libs.versions.toml and the supported device floor.
+# SHA-256 of the DER signer, verified independently against both APKs from
+# A62 (#243) and B63 (#238). Never derive these pins from the active keystore.
+SIGNER_SHA256 = {
+    'brand_a': '7e46139d6239bfda3d5ccd413d87db56512772a0e6845836d287e51f41c4a33b',
+    'brand_b': '1d5a4a106ea909421db90465be63e264eb0c53b937455e1f5d47aa0d425a544d',
+}
+
+
+def historical_signer(flavor, certificate):
+    digest = hashlib.sha256(certificate).hexdigest()
+    if not certificate or SIGNER_SHA256.get(flavor) != digest:
+        raise ValueError('Keystore does not match historical Android brand certificate')
+    return digest
+
+
 def validate_crisp_contract(contract):
     if contract.get('schema_version') != 2 or not isinstance(contract.get('resources'), dict) or not contract['resources']:
         raise ValueError('Invalid Crisp resource mapping schema')
@@ -701,19 +721,66 @@ def verify_update_provider(apk, aapt, package, entries):
     return authority
 
 
-def _verify(apk, build, package, aapt, *, badging=None, resources_dump=None):
-    if badging is None:
-        result = subprocess.run([str(aapt), 'dump', 'badging', str(apk)],
-                                capture_output=True, check=True, timeout=60)
-        badging = result.stdout.decode('utf-8')
-    text = badging
-    line = next((line for line in text.splitlines() if line.startswith('package: ')), '')
-    fields = dict(re.findall(r"([A-Za-z]+)='([^']*)'", line))
-    if fields.get('name') != package or fields.get('versionCode') != str(version_code(build)):
-        raise ValueError('APK metadata mismatch: ' + json.dumps({
-            'file': Path(apk).name, 'expected': {'package': package, 'versionCode': version_code(build)},
-            'actual': {key: fields.get(key, '<missing>')[:128] for key in ('name', 'versionCode', 'versionName')},
-        }, ensure_ascii=True))
+@dataclass(frozen=True)
+class OfficialRelease:
+    package: str
+    version: str
+    label: str
+    flavor: str
+
+    @classmethod
+    def from_inputs(cls, context, defines):
+        flavor = context.get('flavor')
+        version = context.get('base_version')
+        label = defines.get('XB_APP_NAME')
+        if (context.get('platform') != 'android' or not isinstance(version, str)
+                or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version)):
+            raise ValueError('Invalid Android release context or base_version')
+        if (flavor not in ('brand_a', 'brand_b') or flavor != defines.get('XB_FLAVOR_ID')
+                or defines.get('XB_NATIVE_ID') != BRANDS[flavor]['id']
+                or not isinstance(label, str) or not label.strip()):
+            raise ValueError('Android release brand identity mismatch')
+        return cls(BRANDS[flavor]['id'], version, label, flavor)
+
+    @cached_property
+    def certificate(self):
+        # prepare_flavor --android-signing installs the selected original store.
+        # Both APKs must match this one reference, never a signer from either APK.
+        try:
+            lines = (ROOT / 'android/local.properties').read_text(encoding='utf-8').splitlines()
+            properties = dict(line.split('=', 1) for line in lines if line.startswith(('keyAlias=', 'storePassword=')))
+            if not properties.get('keyAlias') or not properties.get('storePassword'):
+                raise ValueError
+            certificate = subprocess.run(
+                ['keytool', '-exportcert', '-keystore', str(ROOT / 'android/app/keystore.jks'),
+                 '-alias', properties['keyAlias'], '-storepass:env', 'XB_VERIFY_STORE_PASS'],
+                env={**os.environ, 'XB_VERIFY_STORE_PASS': properties['storePassword']},
+                capture_output=True, check=True, timeout=120).stdout
+            if not certificate:
+                raise ValueError
+        except (OSError, ValueError, subprocess.SubprocessError):
+            # Even the command in CalledProcessError would expose the alias.
+            raise ValueError('Original Android brand certificate unavailable') from None
+        return historical_signer(self.flavor, certificate)
+
+
+def verify_signature(apk, aapt, expected):
+    from build_android_local import ReleaseError, apk_certificate_sha256
+
+    tools = Path(aapt).parent
+    signer = (['java', '-jar', str(tools / 'lib/apksigner.jar')] if os.name == 'nt'
+              else [str(tools / 'apksigner')])
+    try:
+        output = subprocess.run(signer + ['verify', '--print-certs', '--print-certs-pem', str(apk)],
+                                capture_output=True, check=True, timeout=120).stdout
+        actual = apk_certificate_sha256(output.decode('utf-8'))
+    except (OSError, subprocess.SubprocessError, UnicodeError, ReleaseError):
+        raise ValueError('APK signature verification failed') from None
+    if actual != expected:
+        raise ValueError('APK signer does not match the original brand certificate')
+
+
+def _verify(apk, build, package, aapt, *, min_sdk, resources_dump):
     with ApkArchive(apk) as archive:
         entries = archive.namelist()
         dex_paths = [n for n in entries if re.fullmatch(r'classes\d*\.dex', n)]
@@ -748,8 +815,7 @@ def _verify(apk, build, package, aapt, *, badging=None, resources_dump=None):
     if resources_dump is None:
         result = subprocess.run([str(aapt), 'dump', 'resources', str(apk)], capture_output=True, check=True, timeout=60)
         resources_dump = result.stdout.decode('utf-8')
-    minimum = re.search(r"^sdkVersion:'([0-9]+)'", badging, re.M)
-    resource_count = verify_crisp_resources(resources_dump, package, min_sdk=int(minimum[1]) if minimum else 24)
+    resource_count = verify_crisp_resources(resources_dump, package, min_sdk=min_sdk)
     verify_installer_dex(apk, aapt, package)
     authority = verify_update_provider(apk, aapt, package, entries)
     return {'file': Path(apk).name, 'versionCode': version_code(build), 'package': package, 'abi': abi,
@@ -760,23 +826,50 @@ def _verify(apk, build, package, aapt, *, badging=None, resources_dump=None):
 
 
 def verify(apk, build, package, aapt, *, badging=None, resources_dump=None, diagnostic_path=None,
-           allowed_abis=None):
+           allowed_abis=None, release=None):
     """Persist only safe metadata, including failure evidence for either entrypoint."""
     report = {'schema_version': 1, 'scope': 'android-contract', 'file': Path(apk).name, 'passed': False,
               'expected': {'package': package, 'productBuild': build}, 'actual': None}
     try:
         report['expected']['versionCode'] = version_code(build)
+        if release is not None:
+            report['expected'].update(versionName=release.version, minSdk=OFFICIAL_MIN_SDK)
         if badging is None:
             result = subprocess.run([str(aapt), 'dump', 'badging', str(apk)],
                                     capture_output=True, check=True, timeout=60)
             badging = result.stdout.decode('utf-8')
-        line = next((line for line in badging.splitlines() if line.startswith('package: ')), '')
-        fields = dict(re.findall(r"([A-Za-z]+)='([^']*)'", line))
+        lines = badging.splitlines()
+        packages = [line for line in lines if line.startswith('package: ')]
+        fields = {}
+        if len(packages) == 1:
+            for key, value in re.findall(r"\s(name|versionCode|versionName)='([^']*)'(?=\s|$)", packages[0]):
+                if key in fields:
+                    raise ValueError('APK metadata is ambiguous')
+                fields[key] = value
+        minimums = [line for line in lines if line.startswith('sdkVersion:')]
+        minimum = re.fullmatch(r"sdkVersion:'([0-9]+)'", minimums[0]) if len(minimums) == 1 else None
         report['actual'] = {key: fields.get(key, '<missing>')[:128]
                             for key in ('name', 'versionCode', 'versionName')}
+        report['actual']['minSdk'] = int(minimum[1]) if minimum else None
         if allowed_abis is not None and named_abi(apk) not in allowed_abis:
             raise ValueError('APK requires a unique official ARM32 or ARM64 filename suffix')
-        result = _verify(apk, build, package, aapt, badging=badging, resources_dump=resources_dump)
+        if (fields.get('name') != package or fields.get('versionCode') != str(report['expected']['versionCode'])
+                or (release is not None and (fields.get('versionName') != release.version
+                                             or report['actual']['minSdk'] != OFFICIAL_MIN_SDK))):
+            raise ValueError('APK metadata mismatch: ' + json.dumps({
+                'file': report['file'], 'expected': report['expected'], 'actual': report['actual'],
+            }, ensure_ascii=True))
+        if release is not None:
+            labels = [line for line in lines if line.startswith('application-label:')]
+            if (package != release.package or labels != [f"application-label:'{release.label}'"]
+                    or 'application-debuggable' in lines):
+                raise ValueError('APK brand label or release identity mismatch')
+            verify_signature(apk, aapt, release.certificate)
+        result = _verify(apk, build, package, aapt, resources_dump=resources_dump,
+                         min_sdk=int(minimum[1]) if minimum else OFFICIAL_MIN_SDK)
+        if release is not None:
+            result.update(versionName=fields['versionName'], minSdk=report['actual']['minSdk'],
+                          signatureVerified=True, originalBrandCertificateMatched=True)
         report.update(passed=True, result=result)
         return result
     except Exception as error:
@@ -811,9 +904,8 @@ def find_aapt():
 
 def main():
     context = json.loads((ROOT / 'build/release-context.json').read_text(encoding='utf-8'))
-    assert context['platform'] == 'android'
     defines = json.loads((ROOT / 'flavor_defines.json').read_text(encoding='utf-8'))
-    package = defines['XB_NATIVE_ID']
+    release = OfficialRelease.from_inputs(context, defines)
     apks = list((ROOT / 'dist').glob('*.apk'))
     if len(apks) != 2:
         raise ValueError('Expected both official ARM32 and ARM64 APKs')
@@ -824,7 +916,8 @@ def main():
     reports, failures = [], []
     for p in sorted(apks):
         try:
-            reports.append(verify(p, context['build_number'], package, find_aapt(), allowed_abis=allowed_abis,
+            reports.append(verify(p, context['build_number'], release.package, find_aapt(),
+                                  allowed_abis=allowed_abis, release=release,
                                   diagnostic_path=ROOT / 'build/android-release-contract' / (p.name + '.json')))
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             failures.append(error)

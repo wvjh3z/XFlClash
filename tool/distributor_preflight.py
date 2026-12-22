@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -11,17 +12,25 @@ import shutil
 import signal
 import sys
 import tempfile
+from time import monotonic
 
-from pub_get_retry import execute, clean_environment
+from pub_get_retry import execute, clean_environment, write_report
 from distributor_graph import resolved_packages
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = Path('build/packaging-tools/flutter_distributor/packages/flutter_distributor')
 PLATFORMS = ('android', 'windows', 'linux', 'macos')
+# Reserve two minutes of the workflow's 40/25 minute steps for cleanup and evidence.
+COLD_TIMEOUT_SECONDS = 38 * 60
+ACTIVATE_TIMEOUT_SECONDS = 23 * 60
+PREPARE_TIMEOUT_SECONDS = 700  # Includes the pinned checkout's 660 second budget.
+ISCC_REPORT = 'windows-iscc-preflight.json'
 
 
 class PreflightError(RuntimeError):
-    pass
+    def __init__(self, category, exit_code=1):
+        super().__init__(category)
+        self.exit_code = exit_code
 
 
 def native_dart(environment):
@@ -63,35 +72,78 @@ def isolated_environment(base, environment):
 
 class Runner:
     def __init__(self, report, cancelled=lambda: 0):
-        self.path = Path(report).resolve()
+        self.path = Path(report).absolute()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.cancelled = cancelled
+        self.deadline = None
         self.data = {'schema_version': 1, 'passed': False, 'client_build': False, 'steps': []}
         self.save()
 
     def save(self):
-        self.path.write_text(json.dumps(self.data, indent=2)+'\n', encoding='utf-8')
+        write_report(self.path, self.data)
+
+    def start_budget(self, action):
+        if self.deadline is None:  # Activation inside a cold check shares the cold deadline.
+            seconds = COLD_TIMEOUT_SECONDS if action == 'cold' else ACTIVATE_TIMEOUT_SECONDS
+            self.deadline = monotonic() + seconds
+            self.data.update(action=action, total_timeout_seconds=seconds)
+
+    def checkpoint(self):
+        signum = self.cancelled()
+        if signum:
+            raise PreflightError('cancelled', 128 + signum)
+        if self.deadline is not None:
+            remaining = self.deadline - monotonic()
+            if remaining <= 0:
+                raise PreflightError(self.data['action'] + '_timeout', 124)
+            return remaining
+        return float('inf')
 
     def run(self, label, command, root, environment, timeout=120):
         lines = []
+        remaining = self.checkpoint()
+        limit = min(timeout, remaining)
         # Shared owned-process runner bounds output and kills descendants on all
         # supported hosts. One attempt: no automatic build/test retries.
         code, evidence = execute([str(x) for x in command], root, environment,
-                                 attempts=1, attempt_timeout=timeout, total_timeout=timeout,
+                                 attempts=1, attempt_timeout=limit, total_timeout=limit,
                                  cancelled=self.cancelled, emit=lines.append)
         self.data['steps'].append({'name': label, 'exit_code': code, **evidence})
-        self.save()
-        (self.path.parent / (self.path.stem+'-'+label+'.log')).write_text('\n'.join(lines)+'\n', encoding='utf-8')
-        print(f'[distributor-preflight] {label}: {"passed" if code == 0 else "failed"}', flush=True)
+        failure = None
         if code:
-            raise PreflightError('stage_failed:'+label)
+            attempt = (evidence.get('attempts') or [{}])[-1]
+            reason = attempt.get('reason')
+            # A late cancellation or cleanup failure must not hide an observed child failure.
+            if reason == 'exit' and attempt.get('exit_code') not in (None, 0, 130, 143, -2, -15):
+                failure = PreflightError('stage_failed:'+label)
+            elif reason == 'attempt_timeout' or code == 124:
+                failure = PreflightError(self.data['action'] + '_timeout' if remaining <= timeout
+                                         else 'stage_timeout:'+label, 124)
+            elif reason == 'cancelled' or evidence.get('outcome') == 'cancelled':
+                failure = PreflightError('cancelled', 128 + self.cancelled() if self.cancelled() else code)
+            else:
+                failure = PreflightError('stage_failed:'+label)
+            self.data['error'] = str(failure)
+        try:
+            self.save()
+            (self.path.parent / (self.path.stem+'-'+label+'.log')).write_text('\n'.join(lines)+'\n', encoding='utf-8')
+            print(f'[distributor-preflight] {label}: {"passed" if code == 0 else "failed"}', flush=True)
+        except OSError as error:
+            if not failure:
+                raise
+            self.data['diagnostic_error'] = type(error).__name__
+        if failure:
+            raise failure
+        self.checkpoint()
         prefix = '[pub-get output] '
         return '\n'.join(line[len(prefix):] for line in lines if line.startswith(prefix))
 
 
 def activate(root, environment, runner):
+    runner.start_budget('activate')
     dart = native_dart(environment)
-    runner.run('prepare', [sys.executable, 'tool/prepare_linux_packager.py'], root, environment)
+    runner.run('prepare', [sys.executable, 'tool/prepare_linux_packager.py'], root, environment,
+               PREPARE_TIMEOUT_SECONDS)
     runner.run('activate', [dart, 'pub', 'global', 'activate', '-s', 'path', TOOL.as_posix()],
                root, environment, 480)
     prepared = root / TOOL.parent
@@ -133,15 +185,65 @@ def platform_commands(target, *, dart, wine=None, iscc=None):
     return commands
 
 
+@contextmanager
+def cold_workspace(runner):
+    # Record both failures if removing the checkout also fails. Let cleanup
+    # finish before propagating the original exception.
+    primary = None
+    try:
+        with tempfile.TemporaryDirectory(prefix='distributor-cold-') as temporary:
+            try:
+                yield Path(temporary).resolve()
+                runner.checkpoint()
+            except (OSError, ValueError, RuntimeError) as error:
+                primary = error
+        runner.data['temporary_workspace_removed'] = True
+    except (OSError, ValueError, RuntimeError) as error:
+        if primary is None:
+            raise
+        runner.data['cleanup_error'] = type(error).__name__
+    if primary is not None:
+        raise primary
+
+
+def run_iscc(runner, command, checkout, env, timeout):
+    failed = True
+    try:
+        runner.run('windows-iscc', command, checkout, env, timeout)
+        failed = False
+    finally:
+        try:
+            source = checkout/'build'/ISCC_REPORT
+            if source.is_symlink() or source.stat().st_size > 1024 * 1024:
+                raise PreflightError('invalid_iscc_report')
+            report = json.loads(source.read_text(encoding='utf-8'))
+            if not isinstance(report, dict) or type(report.get('passed')) is not bool:
+                raise PreflightError('invalid_iscc_report')
+            if failed:
+                report['passed'] = False
+            write_report(runner.path.parent/ISCC_REPORT, report)
+            if not failed and not report['passed']:
+                raise PreflightError('iscc_report_failed')
+        except (OSError, ValueError, RuntimeError) as error:
+            if not failed:
+                raise
+            runner.data['iscc_report_error'] = type(error).__name__
+
+
 def cold_start(root, environment, runner, target, *, revision='HEAD', wine=None, iscc=None):
+    runner.start_budget('cold')
+    if target == 'windows':
+        destination = runner.path.parent/ISCC_REPORT
+        if destination == runner.path:
+            raise PreflightError('conflicting_iscc_report_path')
+        write_report(destination, {'schema_version': 1, 'passed': False, 'phase': 'not_completed'})
     validate_host(target, wine)
     native_dart(environment)  # Fail before cloning/downloading if unavailable.
     source = runner.run('source-revision', ['git', 'rev-parse', '--verify', revision+'^{commit}'], root, environment).strip()
     if not re.fullmatch('[0-9a-f]{40}', source):
         raise PreflightError('invalid_source_revision')
     runner.data.update(source_revision=source, platform=target, cold_cache=True, windows_compatibility_runner=bool(wine))
-    with tempfile.TemporaryDirectory(prefix='distributor-cold-') as temporary:
-        base = Path(temporary).resolve()
+    with cold_workspace(runner) as base:
         env = isolated_environment(base, environment)
         checkout = base / 'checkout'
         runner.run('clone', ['git', 'clone', '--quiet', '--shared', '--no-checkout', '--template=', '--config', 'core.longpaths=true', str(root), str(checkout)], base, env)
@@ -160,10 +262,10 @@ def cold_start(root, environment, runner, target, *, revision='HEAD', wine=None,
         env['APPIMAGETOOL_DIRECTORY'] = str(Path(environment.get('APPIMAGETOOL_DIRECTORY',
             str(root/'.local-build/packaging-tools/appimagetool'))).resolve())
         for label, command, timeout in platform_commands(target, dart=native_dart(env), wine=wine, iscc=iscc):
-            runner.run(label, command, checkout, env, timeout)
-        if target == 'windows':
-            shutil.copyfile(checkout/'build/windows-iscc-preflight.json', runner.path.parent/'windows-iscc-preflight.json')
-    runner.data['temporary_workspace_removed'] = True
+            if label == 'windows-iscc':
+                run_iscc(runner, command, checkout, env, timeout)
+            else:
+                runner.run(label, command, checkout, env, timeout)
 
 
 def main(argv=None):
@@ -176,23 +278,39 @@ def main(argv=None):
     p.add_argument('--iscc', type=Path)
     args = p.parse_args(argv)
     if args.action == 'cold' and not args.platform: p.error('cold requires --platform')
-    cancelled = [0]
-    handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
-    for sig in handlers: signal.signal(sig, lambda value, frame: cancelled.__setitem__(0, value))
-    runner = Runner(args.report or ROOT/f'build/distributor-preflight/{args.action}.json', lambda: cancelled[0])
+    cancelled = 0
+    def cancel(signum, _frame):
+        nonlocal cancelled
+        cancelled = cancelled or signum
+
+    handlers = {}
+    runner = None
     try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            handlers[sig] = signal.signal(sig, cancel)
+        runner = Runner(args.report or ROOT/f'build/distributor-preflight/{args.action}.json', lambda: cancelled)
+        runner.start_budget(args.action)
+        runner.checkpoint()
         if args.action == 'activate': activate(ROOT, os.environ, runner)
         else: cold_start(ROOT, os.environ, runner, args.platform, revision=args.revision, wine=args.wine, iscc=args.iscc)
+        runner.checkpoint()
         runner.data['passed'] = True
+        runner.save()
+        runner.checkpoint()
         return 0
     except (OSError, ValueError, RuntimeError) as error:
         # Only fixed failure categories are emitted. Detailed child output has
         # already passed the owned runner's credential/query/workflow sanitizer.
-        runner.data['error'] = str(error) if isinstance(error, PreflightError) else type(error).__name__
-        print('[distributor-preflight] failed: '+runner.data['error'], file=sys.stderr)
-        return 1
+        category = str(error) if isinstance(error, PreflightError) else type(error).__name__
+        print('[distributor-preflight] failed: '+category, file=sys.stderr)
+        if runner is not None:
+            runner.data.update(passed=False, error=category)
+            try:
+                runner.save()
+            except OSError as save_error:
+                print('[distributor-preflight] report failed: '+type(save_error).__name__, file=sys.stderr)
+        return getattr(error, 'exit_code', 1)
     finally:
-        runner.save()
         for sig, handler in handlers.items(): signal.signal(sig, handler)
 
 

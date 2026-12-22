@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -212,6 +213,55 @@ class ColdStartTests(unittest.TestCase):
         runner=self.run_cold()
         self.assertTrue(runner.data['temporary_workspace_removed'])
 
+    def test_iscc_failure_survives_cleanup_and_stale_or_missing_report(self):
+        destination = self.report.parent/'windows-iscc-preflight.json'
+        destination.parent.mkdir()
+        fixture = {'schema_version': 1, 'passed': False, 'cases': [
+            {'brand': 'brand_a', 'case': 'positive', 'passed': False, 'exit_code': 34}]}
+        for produce in (True, False):
+            destination.write_text('{"passed":true}', encoding='utf-8')
+            script = 'import pathlib,sys; p=pathlib.Path("build/windows-iscc-preflight.json"); p.parent.mkdir(); '
+            if produce:
+                script += f'p.write_text({json.dumps(fixture)!r}); '
+            commands = [('windows-iscc', [sys.executable, '-c', script+'sys.exit(37)'], 30)]
+            with self.subTest(produce=produce), mock.patch.object(entry, 'ROOT', self.root), \
+                 mock.patch.object(entry, 'native_dart', return_value=sys.executable), \
+                 mock.patch.object(entry, 'platform_commands', return_value=commands), \
+                 mock.patch.object(entry, 'validate_host'), mock.patch.object(entry, 'activate'):
+                code = entry.main(['cold', '--platform', 'windows', '--report', str(self.report)])
+                data = json.loads(self.report.read_text(encoding='utf-8'))
+                self.assertEqual(code, 1)
+                self.assertEqual(data['error'], 'stage_failed:windows-iscc')
+                self.assertEqual(data['steps'][-1]['exit_code'], 37)
+                self.assertTrue(data['temporary_workspace_removed'])
+                saved = json.loads(destination.read_text(encoding='utf-8'))
+                self.assertFalse(saved['passed'])
+                if produce:
+                    self.assertEqual(saved, fixture)
+
+    def test_stage_error_survives_workspace_cleanup_failure(self):
+        factory = tempfile.TemporaryDirectory
+
+        @contextmanager
+        def faulty_cleanup(*args, **kwargs):
+            try:
+                with factory(*args, **kwargs) as directory:
+                    yield directory
+            finally:
+                if kwargs.get('prefix') == 'distributor-cold-':
+                    raise PermissionError('private cleanup details')
+
+        with mock.patch.object(entry, 'ROOT', self.root), \
+             mock.patch.object(entry, 'native_dart', return_value=sys.executable), \
+             mock.patch.object(entry, 'activate', side_effect=entry.PreflightError('stage_failed:activate')), \
+             mock.patch.object(entry.tempfile, 'TemporaryDirectory', side_effect=faulty_cleanup):
+            code = entry.main(['cold', '--platform', self.target, '--report', str(self.report)])
+        data = json.loads(self.report.read_text(encoding='utf-8'))
+        self.assertEqual(code, 1)
+        self.assertEqual(data['error'], 'stage_failed:activate')
+        self.assertEqual(data['cleanup_error'], 'PermissionError')
+        self.assertNotIn('private', json.dumps(data))
+
     def test_dirty_source_refused_before_pub_activation(self):
         # Direct formal entry also fails closed; cold cloning cannot conceal a
         # modified submodule used by the actual production activation.
@@ -226,6 +276,79 @@ class ColdStartTests(unittest.TestCase):
 
 
 class EntryContractTests(unittest.TestCase):
+    def test_cold_budget_clips_remaining_time_and_stops_before_next_process(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(entry, 'monotonic', return_value=100) as now, \
+             mock.patch.object(entry, 'execute', return_value=(0, {})) as execute:
+            root = Path(temporary)
+            runner = entry.Runner(root/'report.json')
+            self.assertEqual(entry.COLD_TIMEOUT_SECONDS, 38 * 60)
+            self.assertEqual(entry.ACTIVATE_TIMEOUT_SECONDS, 23 * 60)
+            runner.start_budget('cold')
+            runner.start_budget('activate')
+            now.return_value += entry.COLD_TIMEOUT_SECONDS - 2
+            runner.run('first', ['fake'], root, {}, 480)
+            self.assertEqual(execute.call_args.kwargs['attempt_timeout'], 2)
+            self.assertEqual(execute.call_args.kwargs['total_timeout'], 2)
+            now.return_value += 2
+            with self.assertRaisesRegex(entry.PreflightError, 'cold_timeout'):
+                runner.run('second', ['fake'], root, {}, 480)
+            execute.assert_called_once()
+
+    def test_prepare_covers_nested_checkout_and_activation_has_its_own_budget(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(entry, 'native_dart', return_value='fixture'), \
+             mock.patch.object(entry, 'execute', return_value=(17, {})) as execute:
+            root = Path(temporary)
+            runner = entry.Runner(root/'report.json')
+            with self.assertRaisesRegex(entry.PreflightError, 'stage_failed:prepare'):
+                entry.activate(root, {}, runner)
+            self.assertEqual(execute.call_args.kwargs['attempt_timeout'], 700)
+            self.assertEqual(runner.data['total_timeout_seconds'], 23 * 60)
+
+    def test_child_failure_timeout_or_cancellation_precedes_secondary_failure(self):
+        for reason, child_code, expected, exit_code in (
+                ('exit', 37, 'stage_failed:prepare', 1),
+                ('attempt_timeout', -15, 'activate_timeout', 124),
+                ('cancelled', -15, 'cancelled', 143)):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as temporary, \
+                 mock.patch.object(entry, 'native_dart', return_value='fixture'), \
+                 mock.patch.object(entry, 'ACTIVATE_TIMEOUT_SECONDS', 5):
+                path = Path(temporary)/'report.json'
+
+                def execute(*args, **kwargs):
+                    signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+                    return 125, {'outcome': 'cleanup_failed', 'attempts': [
+                        {'reason': reason, 'exit_code': child_code, 'cleanup_succeeded': False}]}
+
+                with mock.patch.object(entry, 'execute', side_effect=execute):
+                    code = entry.main(['activate', '--report', str(path)])
+                self.assertEqual(code, exit_code)
+                data = json.loads(path.read_text(encoding='utf-8'))
+                self.assertFalse(data['passed'])
+                self.assertEqual(data['error'], expected)
+                self.assertEqual(data['steps'][0]['outcome'], 'cleanup_failed')
+                self.assertEqual(data['steps'][0]['attempts'][0]['exit_code'], child_code)
+
+    def test_cancel_or_timeout_after_last_step_cannot_pass(self):
+        for cancel in (True, False):
+            with self.subTest(cancel=cancel), tempfile.TemporaryDirectory() as temporary, \
+                 mock.patch.object(entry, 'monotonic', return_value=1) as now:
+                path = Path(temporary)/'report.json'
+                def finish(*args, **kwargs):
+                    if cancel:
+                        signal.raise_signal(signal.SIGINT)
+                    else:
+                        now.return_value += entry.COLD_TIMEOUT_SECONDS
+                old = signal.getsignal(signal.SIGINT)
+                with mock.patch.object(entry, 'cold_start', side_effect=finish):
+                    code = entry.main(['cold', '--platform', 'linux', '--report', str(path)])
+                self.assertIs(signal.getsignal(signal.SIGINT), old)
+                self.assertEqual(code, 130 if cancel else 124)
+                report = json.loads(path.read_text(encoding='utf-8'))
+                self.assertFalse(report['passed'])
+                self.assertEqual(report['error'], 'cancelled' if cancel else 'cold_timeout')
+
     def test_platform_plans_include_real_preflights_and_never_client_builds(self):
         expected={'android':['brand-identity','context','flutter-defines','android-arguments','android-artifacts'],
                   'linux':['brand-identity','context','flutter-defines','appimage-contract','update-handoff','crisp-appimage-browser','linux-maker'],

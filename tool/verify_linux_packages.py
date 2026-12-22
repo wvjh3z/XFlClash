@@ -19,6 +19,7 @@ HELPER = 'FlClashHelperService'
 RUNNERS = {'FlClash', 'FlClashCore', HELPER}
 MANIFEST = 'manifest.json'
 ASSETS = 'data/flutter_assets/'
+APPLICATIONS = 'usr/share/applications/'
 
 
 class PackageError(RuntimeError):
@@ -67,6 +68,9 @@ def cpio_members(stream, *, manifest=None, fallback=None):
             raise PackageError('invalid_packaged_manifest')
         if name == fallback and values[4] != 1:
             raise PackageError('invalid_packaged_fallback')
+        if (manifest is not None and name.startswith(APPLICATIONS)
+                and name.endswith('.desktop') and values[4] != 1):
+            raise PackageError('invalid_packaged_desktop')
         yield name, values[1], data
 
 
@@ -168,11 +172,13 @@ def checked_fallback_members(members, prefix, fallback):
         raise PackageError('invalid_packaged_fallback')
 
 
-def verify_members(members, prefix, expected, launcher=None, *, rpm_modes=None, fallback=None):
+def verify_members(members, prefix, expected, launcher=None, *, rpm_modes=None, fallback=None,
+                   desktop=None, display_name=None):
     if fallback is not None:
         members = checked_fallback_members(members, prefix, fallback)
     seen = set()
     launcher_seen = False
+    desktop_seen = False
     directory_seen = False
     manifest_digest = None
     for name, mode, data in members:
@@ -185,8 +191,19 @@ def verify_members(members, prefix, expected, launcher=None, *, rpm_modes=None, 
                 raise PackageError('unsafe_helper_directory')
             directory_seen = True
             continue
+        if desktop is not None:
+            app, wm_class = desktop
+            if name.startswith(APPLICATIONS) and name.endswith('.desktop'):
+                if (desktop_seen or name != APPLICATIONS + app + '.desktop'
+                        or not stat.S_ISREG(mode) or not mode & 0o400 or mode & 0o002):
+                    raise PackageError('invalid_packaged_desktop')
+                verify_desktop(data, app, wm_class=wm_class, display_name=display_name)
+                desktop_seen = True
+            # The DEB creates this link in postinst, never in the data tar.
+            if launcher is None and name == 'usr/bin/' + app:
+                raise PackageError('invalid_packaged_launcher')
         if launcher is not None and name == launcher[0]:
-            if launcher_seen or not stat.S_ISLNK(mode) or data.decode('utf-8') != launcher[1]:
+            if launcher_seen or not stat.S_ISLNK(mode) or data != launcher[1].encode():
                 raise PackageError('invalid_packaged_launcher')
             launcher_seen = True
         if not name.startswith(prefix):
@@ -215,6 +232,8 @@ def verify_members(members, prefix, expected, launcher=None, *, rpm_modes=None, 
         raise PackageError('unsafe_helper_directory')
     if launcher is not None and not launcher_seen:
         raise PackageError('missing_packaged_launcher')
+    if desktop is not None and not desktop_seen:
+        raise PackageError('invalid_packaged_desktop')
     if seen != expected.keys() - {MANIFEST}:
         raise PackageError('missing_packaged_native_module')
     if manifest_digest is None or manifest_digest != expected.get(MANIFEST):
@@ -265,22 +284,67 @@ exec "$XBOARD_APPIMAGE_EXECUTABLE" "$@"
 """
 
 
-def verify_appimage_desktop(data, app_name):
+def verify_desktop(data, app_name, *, wm_class=None, appimage=False, display_name=None):
+    code = 'invalid_appimage_desktop' if appimage else 'invalid_packaged_desktop'
     desktop = configparser.ConfigParser(interpolation=None, delimiters=('=',))
     desktop.optionxform = str
     try:
-        desktop.read_string(data.decode('utf-8'))
+        text = data.decode('utf-8')
+        # Desktop entries have no INI continuation lines. An indented second
+        # Exec must not disappear into an unrelated value in ConfigParser.
+        if '\x00' in text or any(line[:1].isspace() for line in text.splitlines()):
+            raise PackageError(code)
+        desktop.read_string(text)
     except (UnicodeError, configparser.Error) as error:
-        raise PackageError('invalid_appimage_desktop') from error
-    if (desktop.defaults() or desktop.sections()[:1] != ['Desktop Entry']
-            or desktop['Desktop Entry'].get('Type') != 'Application'
-            or desktop['Desktop Entry'].get('Icon') != app_name
-            or desktop['Desktop Entry'].get('Exec') != 'AppRun %u'):
-        raise PackageError('invalid_appimage_desktop')
+        raise PackageError(code) from error
+    if desktop.defaults() or desktop.sections()[:1] != ['Desktop Entry']:
+        raise PackageError(code)
+    entry = desktop['Desktop Entry']
+    if (entry.get('Type') != 'Application' or not entry.get('Name')
+            or (display_name is not None and entry.get('Name') != display_name)
+            or entry.get('Icon') != app_name
+            or entry.get('Exec') != ('AppRun %u' if appimage else app_name + ' %U')
+            or 'x-scheme-handler/' in entry.get('MimeType', '').lower()
+            or any(key in entry for key in ('DBusActivatable', 'TryExec', 'Hidden', 'NoDisplay'))):
+        raise PackageError(code)
+    if not appimage:
+        # The pinned DEB/RPM makers emit the desktop spec version here.
+        # Product versions belong to package headers, never to this field.
+        if (entry.get('Version') != '1.0' or entry.get('StartupWMClass') != wm_class
+                or 'Actions' in entry or len(desktop.sections()) != 1):
+            raise PackageError(code)
+        return
     for section in desktop.sections()[1:]:
-        if section.startswith('Desktop Action ') and not re.fullmatch(
+        if not section.startswith('Desktop Action ') or not re.fullmatch(
                 r'AppRun .* %u', desktop[section].get('Exec', '')):
-            raise PackageError('invalid_appimage_desktop')
+            raise PackageError(code)
+
+
+def verify_appimage_desktop(data, app_name):
+    # This maker emits neither StartupWMClass nor a desktop Version.
+    verify_desktop(data, app_name, appimage=True)
+
+
+def verify_deb_launcher(package, app):
+    # Match the entire pinned postinst without sourcing any package code.
+    expected = (f'#!/usr/bin/env sh\nln -sfn /usr/share/{app}/FlClash /usr/bin/{app}\n'
+                f'chmod +x /usr/bin/{app}\nexit 0').encode()
+    found = False
+    with tempfile.TemporaryFile() as control:
+        run(['dpkg-deb', '--ctrl-tarfile', package], stdout=control)
+        control.seek(0)
+        with tarfile.open(fileobj=control, mode='r|') as archive:
+            for member in archive:
+                if safe_name(member.name) != 'postinst':
+                    continue
+                if (found or not member.isfile() or member.uid != 0
+                        or not member.mode & 0o100 or member.mode & 0o022
+                        or member.size > len(expected) + 1
+                        or archive.extractfile(member).read().removesuffix(b'\n') != expected):
+                    raise PackageError('invalid_packaged_launcher')
+                found = True
+    if not found:
+        raise PackageError('missing_packaged_launcher')
 
 
 def verify_appimage_fallback(package, offset, fallback):
@@ -305,7 +369,7 @@ def verify_appimage_fallback(package, offset, fallback):
         raise PackageError('invalid_packaged_fallback')
 
 
-def verify_appimage(package, expected, architecture, app_name, *, fallback=None):
+def verify_appimage(package, expected, architecture, app_name, *, fallback=None, display_name=None):
     offset = appimage_payload_offset(package, architecture)
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', app_name) or not RUNNERS <= expected.keys():
         raise PackageError('invalid_appimage_launcher')
@@ -344,7 +408,7 @@ def verify_appimage(package, expected, architecture, app_name, *, fallback=None)
 
     if read('AppRun') != APPIMAGE_APPRUN:
         raise PackageError('invalid_appimage_launcher')
-    verify_appimage_desktop(read(desktop), app_name)
+    verify_desktop(read(desktop), app_name, appimage=True, display_name=display_name)
     for name, digest in expected.items():
         data = read(name)
         if hashlib.sha256(data).hexdigest() != digest:
@@ -431,6 +495,7 @@ def verify(context, dist=Path('dist'), build=Path('build'), *, report_path=None)
             'invalid_appimage_container', 'appimage_architecture_mismatch',
             'invalid_appimage_boundary', 'invalid_appimage_squashfs',
             'invalid_appimage_launcher', 'invalid_appimage_desktop',
+            'invalid_packaged_desktop', 'linux_package_identity_mismatch',
         }
         code, _, detail = str(error).partition(':') if isinstance(error, PackageError) else ('', '', '')
         audit['error'] = {'code': code if code in codes else 'package_verification_failed',
@@ -457,11 +522,29 @@ def _verify(context, dist, build, audit):
     bundle = build/'linux'/arch/'release/bundle'
     expected = expected_modules(bundle)
     fallback = bundle_fallback(bundle, context)
+    app = context['package_app_name']
+    identities = json.loads((Path(__file__).parent/'identity/brands.json').read_text(encoding='utf-8'))
+    # Native-only probes may omit flavor. Releases must bind the app to the
+    # selected brand, even if all package metadata agrees on a different one.
+    identity = next((item for flavor, item in identities.items()
+                     if item['slug'] == app and context.get('flavor', flavor) == flavor), None)
+    if identity is None:
+        raise PackageError('linux_package_identity_mismatch')
     product = context['product_version'].split('+')[0].replace('-', '~', 1)
     number = str(context['build_number'])
     records = audit['packages']
     for kind in context['targets']:
         audit.update(format=kind, stage='package_selection')
+        # Production packaging uses the injected display name, which may be
+        # localized and is not the ASCII install slug. Native-only test
+        # bundles do not include the distributor configuration.
+        display_name = None
+        if build == Path('build') or (build.parent/'linux/packaging').exists():
+            config = build.parent/'linux/packaging'/kind/'make_config.yaml'
+            labels = re.findall(r'^display_name:[ \t]*(.+)$', config.read_text(encoding='utf-8'), re.M)
+            if len(labels) != 1 or not labels[0].strip():
+                raise PackageError('linux_package_identity_mismatch')
+            display_name = labels[0].strip()
         suffix = {'deb':'.deb', 'rpm':'.rpm', 'appimage':'.AppImage'}[kind]
         files = list(dist.glob('*' + suffix))
         if len(files) != 1 or files[0].is_symlink():
@@ -469,7 +552,7 @@ def _verify(context, dist, build, audit):
         package = files[0]
         audit['stage'] = 'metadata'
         if kind in ('deb', 'rpm'):
-            prefix = 'usr/share/' + context['package_app_name'] + '/'
+            prefix = 'usr/share/' + app + '/'
             if kind == 'rpm':
                 meta = run(['rpm','-qp','--qf','%{EPOCH}:%{VERSION}-%{RELEASE}',package], stdout=subprocess.PIPE).stdout.decode()
                 if not re.fullmatch(re.escape('1:' + product + '-' + number) + r'(?:\.[A-Za-z0-9._]+)?', meta):
@@ -479,14 +562,21 @@ def _verify(context, dist, build, audit):
                 if meta != '1:' + product + '+' + number:
                     raise PackageError('deb_version_mismatch')
             verify_archive_architecture(package, kind, context['arch'])
+            query = (['rpm', '-qp', '--qf', '%{NAME}', package] if kind == 'rpm'
+                     else ['dpkg-deb', '-f', package, 'Package'])
+            if run(query, stdout=subprocess.PIPE).stdout.strip() != app.encode():
+                raise PackageError('linux_package_identity_mismatch')
+            if kind == 'deb':
+                verify_deb_launcher(package, app)
             rpm_modes = rpm_helper_modes(package, prefix) if kind == 'rpm' else None
-            launcher = ('usr/bin/'+context['package_app_name'], '/'+prefix+'FlClash') if kind == 'rpm' else None
+            launcher = ('usr/bin/'+app, '/'+prefix+'FlClash') if kind == 'rpm' else None
             audit['stage'] = 'payload'
             members = archive_members(package, kind, prefix, fallback, native=True)
-            verify_members(members, prefix, expected, launcher, rpm_modes=rpm_modes, fallback=fallback)
+            verify_members(members, prefix, expected, launcher, rpm_modes=rpm_modes, fallback=fallback,
+                           desktop=(app, identity['id']), display_name=display_name)
         else:
             audit['stage'] = 'appimage_readback'
-            verify_appimage(package, expected, context['arch'], context['package_app_name'], fallback=fallback)
+            verify_appimage(package, expected, context['arch'], app, fallback=fallback, display_name=display_name)
         records.append({'format':kind, 'modules':len(expected.keys() - {MANIFEST})})
     return records
 

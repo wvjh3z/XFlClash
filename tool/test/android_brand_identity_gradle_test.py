@@ -24,7 +24,7 @@ from pub_get_retry import execute
 from prepare_test_gradle import prepare, VERSION
 sys.path.insert(0, str(Path(__file__).parent))
 from windows_title_encoding_test import dart_executable
-from agp_fixture_runner import MIRROR_INIT, run_agp_fixture
+from agp_fixture_runner import recovery_script, run_agp_fixture
 
 
 def run_agp(command, project, timeout):
@@ -71,6 +71,49 @@ def check_gradle_identity(project, root):
 
 
 class AndroidIdentityGradleTests(unittest.TestCase):
+    def test_explicit_central_routes_only_throttled_versions(self):
+        with tempfile.TemporaryDirectory(prefix='android-central-') as tmp:
+            root = Path(tmp)
+            gradle = prepare(root / 'verified-gradle')
+            (root / 'settings.gradle').write_text("rootProject.name = 'central-probe'\n")
+            for repo, version in [('central', '1'), ('mirror', '2')]:
+                folder = root / repo / 'fixture/leaf' / version
+                folder.mkdir(parents=True)
+                (folder / f'leaf-{version}.pom').write_text(
+                    '<project><modelVersion>4.0.0</modelVersion><groupId>fixture</groupId>'
+                    f'<artifactId>leaf</artifactId><version>{version}</version></project>')
+                (folder / f'leaf-{version}.jar').write_bytes(repo.encode())
+            (root / 'build.gradle').write_text('''
+repositories { mavenCentral() }
+assert repositories.size() == 2
+assert repositories[0].url.host == 'repo.maven.apache.org'
+assert repositories[1].url.host == 'maven-central.storage-download.googleapis.com'
+repositories[0].url = file('central').toURI()
+repositories[1].url = file('mirror').toURI()
+['1': 'central', '2': 'mirror'].each { version, expected ->
+    def c = configurations.detachedConfiguration(dependencies.create("fixture:leaf:${version}"))
+    assert c.singleFile.text == expected
+}
+println('CHECKED_VERSION_FILTER')
+''', encoding='utf-8')
+            mirror = recovery_script("Could not GET 'https://repo.maven.apache.org/maven2/"
+                                     "fixture/leaf/2/leaf-2.jar'. Received status code 429", root)
+            def probe():
+                return run([gradle, '--offline', '--no-daemon', '--console=plain', '-I', mirror, 'help'],
+                           root, environment={**os.environ, 'GRADLE_USER_HOME': str(root / 'home')})
+            # Missing artifacts force resolution to use each repository.
+            self.assertIn('CHECKED_VERSION_FILTER', probe())
+            # With both versions present on both sides, a missing exclusion
+            # would silently select the throttled version from Central.
+            shutil.copytree(root / 'mirror/fixture/leaf/2', root / 'central/fixture/leaf/2')
+            (root / 'central/fixture/leaf/2/leaf-2.jar').write_bytes(b'wrong')
+            self.assertIn('CHECKED_VERSION_FILTER', probe())
+            # A different version of the same module exists only on the
+            # mirror. It must remain unavailable even when Central misses.
+            (root / 'central/fixture/leaf/1').rename(root / 'mirror/fixture/leaf/1')
+            with self.assertRaisesRegex(AssertionError, r'Could not find fixture:leaf:1'):
+                probe()
+
     def test_central_recovery_covers_included_build_with_implicit_plugin_portal(self):
         with tempfile.TemporaryDirectory(prefix='android-portal-') as temporary:
             root = Path(temporary)
@@ -83,6 +126,19 @@ class AndroidIdentityGradleTests(unittest.TestCase):
 }
 rootProject.name = 'probe'
 ''', encoding='utf-8')
+            (root / 'build.gradle').write_text('''buildscript {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+}
+repositories { google(); mavenCentral(); gradlePluginPortal() }
+def expected = ['https://dl.google.com/dl/android/maven2',
+                'https://repo.maven.apache.org/maven2',
+                'https://maven-central.storage-download.googleapis.com/maven2',
+                'https://plugins.gradle.org/m2']
+[buildscript.repositories, repositories].each { repos ->
+    assert repos.collect { it.url.toString().replaceAll('/+$', '') } == expected
+}
+println('CHECKED_EXPLICIT_REPOS')
+''', encoding='utf-8')
             (included / 'settings.gradle').write_text('''dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
@@ -91,29 +147,54 @@ rootProject.name = 'flutter-gradle'
             # Serve each coordinate from only its intended repository. Checking
             # URL order alone misses content filters that send it to the portal.
             for repo, group, artifact, version in (
-                ('mirror', 'org.jetbrains', 'annotations', '13.0'),
-                ('mirror', 'org.jetbrains.kotlin', 'kotlin-bom', '2.2.20'),
+                ('portal', 'org.jetbrains', 'annotations', '13.0'),
+                ('portal', 'org.jetbrains.kotlin', 'kotlin-bom', '2.2.20'),
+                ('mirror', 'com.google.code.gson', 'gson', '2.11.0'),
+                ('portal', 'com.google.code.gson', 'gson-parent', '2.11.0'),
+                ('portal', 'com.google.errorprone', 'error_prone_annotations', '2.27.0'),
+                ('portal', 'com.google.errorprone', 'error_prone_parent', '2.27.0'),
+                ('mirror', 'fixture.transitive', 'leaf', '2'),
+                ('portal', 'fixture.transitive', 'portal-only', '1'),
                 ('portal', 'org.jetbrains', 'portal-only', '1'),
+                ('portal', 'com.google.code.gson', 'portal-only', '1'),
+                ('portal', 'com.google.errorprone', 'portal-only', '1'),
             ):
                 folder = root / repo / group.replace('.', '/') / artifact / version
                 folder.mkdir(parents=True)
+                parent = {'gson': 'gson-parent', 'error_prone_annotations': 'error_prone_parent'}.get(artifact)
+                ancestry = (f'<parent><groupId>{group}</groupId><artifactId>{parent}</artifactId>'
+                            f'<version>{version}</version></parent>') if parent else ''
+                dependencies = (
+                    '<dependencies><dependency><groupId>com.google.errorprone</groupId>'
+                    '<artifactId>error_prone_annotations</artifactId><version>2.27.0</version>'
+                    '</dependency></dependencies>') if artifact == 'gson' else ''
+                if artifact == 'kotlin-bom':
+                    dependencies = ('<dependencies><dependency><groupId>fixture.transitive</groupId>'
+                                    '<artifactId>leaf</artifactId><version>2</version>'
+                                    '</dependency></dependencies>')
                 (folder / f'{artifact}-{version}.pom').write_text(
-                    f'<project><modelVersion>4.0.0</modelVersion><groupId>{group}</groupId>'
+                    f'<project><modelVersion>4.0.0</modelVersion>{ancestry}<groupId>{group}</groupId>'
                     f'<artifactId>{artifact}</artifactId><version>{version}</version>'
-                    '<packaging>pom</packaging></project>', encoding='utf-8')
-            # A broad org.jetbrains rule would resolve an unavailable dependency.
-            trap = root / 'mirror/org/jetbrains/portal-only/1/portal-only-1.pom'
-            trap.parent.mkdir(parents=True)
-            portal = root / 'portal/org/jetbrains/portal-only/1/portal-only-1.pom'
-            trap.write_text(portal.read_text(encoding='utf-8').replace(
-                '</project>', '<dependencies><dependency><groupId>fixture</groupId>'
-                '<artifactId>wrong-repository</artifactId><version>1</version>'
-                '</dependency></dependencies></project>'), encoding='utf-8')
+                    f'<packaging>pom</packaging>{dependencies}</project>', encoding='utf-8')
+            # A group-wide exception would pick the broken POM from the mirror.
+            for group in ('org/jetbrains', 'com/google/code/gson', 'com/google/errorprone',
+                          'fixture/transitive'):
+                relative = Path(group) / 'portal-only/1/portal-only-1.pom'
+                trap = root / 'mirror' / relative
+                trap.parent.mkdir(parents=True)
+                trap.write_text((root / 'portal' / relative).read_text(encoding='utf-8').replace(
+                    '</project>', '<dependencies><dependency><groupId>fixture</groupId>'
+                    '<artifactId>wrong-repository</artifactId><version>1</version>'
+                    '</dependency></dependencies></project>'), encoding='utf-8')
             (included / 'build.gradle').write_text('''buildscript {
     dependencies {
         classpath 'org.jetbrains:annotations:13.0'
         classpath 'org.jetbrains.kotlin:kotlin-bom:2.2.20'
+        classpath 'com.google.code.gson:gson:2.11.0'
+        classpath 'com.google.code.gson:portal-only:1'
+        classpath 'com.google.errorprone:portal-only:1'
         classpath 'org.jetbrains:portal-only:1'
+        classpath 'fixture.transitive:portal-only:1'
     }
 }
 plugins { id 'base' }
@@ -122,9 +203,12 @@ plugins { id 'base' }
             observer.write_text('''gradle.projectsLoaded { build ->
     def urls = build.settings.pluginManagement.repositories.collect { it.url.toString().replaceAll('/+$', '') }
     def expected = ['https://maven-central.storage-download.googleapis.com/maven2', 'https://plugins.gradle.org/m2']
-    if (build.rootProject.name == 'probe') expected.add(0, 'https://dl.google.com/dl/android/maven2')
+    if (build.rootProject.name == 'probe') expected.addAll(0, ['https://dl.google.com/dl/android/maven2', 'https://repo.maven.apache.org/maven2'])
     assert urls == expected
     if (build.rootProject.name == 'flutter-gradle') {
+        assert build.settings.dependencyResolutionManagement.repositories.collect {
+            it.url.toString().replaceAll('/+$', '')
+        } == ['https://dl.google.com/dl/android/maven2', 'https://repo.maven.apache.org/maven2', expected[0]]
         def repos = build.settings.pluginManagement.repositories
         def root = build.settings.settingsDir.parentFile
         repos[0].url = new File(root, 'mirror').toURI()
@@ -133,9 +217,15 @@ plugins { id 'base' }
     println("CHECKED_PORTAL: ${build.rootProject.name}")
 }
 ''', encoding='utf-8')
-            log = run([gradle, '--offline', '--no-daemon', '--console=plain', '-I', MIRROR_INIT,
-                       '-I', observer, ':flutter-gradle:help'], root,
-                      environment={**os.environ, 'GRADLE_USER_HOME': str(root / 'home')})
+            mirror = recovery_script(
+                "Could not HEAD 'https://repo.maven.apache.org/maven2/fixture/transitive/leaf/2/"
+                "leaf-2.pom'. Received status code 429 from server: Too Many Requests\n"
+                "Could not GET 'https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.11.0/"
+                "gson-2.11.0.pom'. Received status code 429 from server: Too Many Requests", root)
+            log = run([gradle, '--offline', '--no-daemon', '--console=plain', '-I', mirror,
+                       '-I', observer, ':help', ':flutter-gradle:help'], root,
+                       environment={**os.environ, 'GRADLE_USER_HOME': str(root / 'home')})
+            self.assertIn('CHECKED_EXPLICIT_REPOS', log)
             for name in ('probe', 'flutter-gradle'):
                 self.assertIn('CHECKED_PORTAL: ' + name, log)
 

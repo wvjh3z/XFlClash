@@ -30,7 +30,7 @@
 #   flutter_distributor 的 rpm maker 依赖此行为。ubuntu-24.04+ 的 rpm 4.20 改了 %install 工作目录
 #   会导致 rpm 打包失败（本地 Debian13/rpm4.20 已复现）。**勿把 amd64 升到 ubuntu-latest/24.04**。
 
-name: Release Package (multi-platform, flutter_distributor)
+name: 多平台正式构建
 run-name: "${{ inputs.flavor }} · ${{ inputs.target }}${{ inputs.build_number && format(' · build {0}', inputs.build_number) || '' }}"
 
 on:
@@ -57,7 +57,7 @@ on:
           - '全部平台'
         default: 'Android（ARM32 / ARM64）'
       build_number:
-        description: '构建号（可选）：留空自动使用仓库下一编号；也可手动指定更大编号'
+        description: '构建号（可选）：上传时按品牌自动预留；手动编号必须未使用且不低于仓库下限'
         type: string
         required: false
         default: ''
@@ -70,7 +70,7 @@ defaults:
   run:
     shell: bash
 
-# 默认只读；仅草稿创建、上传和编号回写各自 job 提权。
+# 默认只读；仅编号预留、草稿、上传和编号回写各自 job 提权。
 permissions:
   contents: read
 
@@ -83,14 +83,14 @@ jobs:
   # 解析 target 输入 → 动态 matrix。（job 级 if 不能用 matrix 上下文 → 之前 startup_failure，
   # 故改为 setup job 按 target 产出 matrix JSON，package job 用 fromJson 消费。）
   setup:
-    name: Resolve targets and build number
-    timeout-minutes: 15
-    runs-on: ubuntu-latest
+    name: Resolve targets and check release inputs
+    timeout-minutes: 32
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
       include: ${{ steps.r.outputs.include }}
-      build_number: ${{ steps.number.outputs.build_number }}
+      requested_number: ${{ steps.request.outputs.requested_number }}
       flavor: ${{ steps.request.outputs.flavor }}
       upload: ${{ steps.request.outputs.upload }}
       source_sha: ${{ steps.request.outputs.source_sha }}
@@ -118,7 +118,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      # Fast, secret-free gate: do not start six runners for one broken contract.
+      # Secret-free gate before starting the platform matrix.
       - name: Static workflow and shell checks
         timeout-minutes: 5
         run: python3 tool/check_workflow_lints.py --prepare
@@ -126,7 +126,7 @@ jobs:
         timeout-minutes: 5
         run: python3 tool/test/distributor_checkout_test.py
       - name: Prepare pinned distributor for shared checks
-        timeout-minutes: 5
+        timeout-minutes: 12
         run: python3 tool/checkout_distributor.py
       - name: Check default packager preparation entrypoint
         run: python3 tool/prepare_linux_packager.py
@@ -160,18 +160,46 @@ jobs:
           esac
           echo "include=$INC" >> "$GITHUB_OUTPUT"
           echo "选定 matrix: $INC"
-      - name: Resolve build number
+      - name: Preview package routes and check native switches before reservation
+        env:
+          PLAN_MATRIX: ${{ steps.r.outputs.include }}
+          PLAN_UPLOAD: ${{ steps.request.outputs.upload }}
+          PLAN_FLAVOR: ${{ steps.request.outputs.flavor }}
+          PLAN_NUMBER: ${{ steps.request.outputs.requested_number }}
+        run: |
+          args=(--flavor "$PLAN_FLAVOR" --matrix "$PLAN_MATRIX" --build-number "$PLAN_NUMBER" --ref "$GITHUB_REF")
+          if [[ "$PLAN_UPLOAD" == true ]]; then args+=(--upload); fi
+          python3 tool/release_plan.py "${args[@]}"
+  # Reserve once per workflow run, not once per matrix job. A rerun reuses
+  # its original reservation even if newer builds already advanced the floor.
+  reserve:
+    needs: setup
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      build_number: ${{ steps.number.outputs.build_number }}
+      number_mode: ${{ steps.number.outputs.number_mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.setup.outputs.source_sha }}
+          persist-credentials: false
+      - name: Reserve build number
         id: number
         env:
-          FLAVOR: ${{ steps.request.outputs.flavor }}
-          REQUESTED_BUILD_NUMBER: ${{ steps.request.outputs.requested_number }}
-          BUILD_SOURCE_SHA: ${{ steps.request.outputs.source_sha }}
-          BUILD_SOURCE_REF: ${{ steps.request.outputs.source_ref }}
-        run: python3 tool/release_build_number.py resolve --flavor "$FLAVOR"
+          GH_TOKEN: ${{ needs.setup.outputs.upload == 'true' && github.token || '' }}
+          FLAVOR: ${{ needs.setup.outputs.flavor }}
+          UPLOAD: ${{ needs.setup.outputs.upload }}
+          REQUESTED_BUILD_NUMBER: ${{ needs.setup.outputs.requested_number }}
+          BUILD_SOURCE_SHA: ${{ needs.setup.outputs.source_sha }}
+          BUILD_SOURCE_REF: ${{ needs.setup.outputs.source_ref }}
+        run: python3 tool/release_build_number.py reserve --flavor "$FLAVOR"
 
   # 只创建一次。不要在每个平台按版本号搜索草稿：同标签可以有多个草稿。
   draft:
-    needs: setup
+    needs: [setup, reserve]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -186,7 +214,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FLAVOR: ${{ needs.setup.outputs.flavor }}
-          BUILD_NUMBER: ${{ needs.setup.outputs.build_number }}
+          BUILD_NUMBER: ${{ needs.reserve.outputs.build_number }}
           BUILD_SOURCE_SHA: ${{ needs.setup.outputs.source_sha }}
         run: |
           set -euo pipefail
@@ -201,14 +229,15 @@ jobs:
           printf 'release_id=%s\ntag=%s\n' "$id" "$tag" >> "$GITHUB_OUTPUT"
 
   package:
-    needs: [setup, draft]
-    timeout-minutes: 150
-    name: ${{ matrix.platform }}${{ matrix.arch && format('-{0}', matrix.arch) }} (${{ needs.setup.outputs.flavor }}, build ${{ needs.setup.outputs.build_number }})
+    needs: [setup, reserve, draft]
+    timeout-minutes: 210
+    name: ${{ matrix.platform }}${{ matrix.arch && format('-{0}', matrix.arch) }} (${{ needs.setup.outputs.flavor }}, build ${{ needs.reserve.outputs.build_number }})
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write # 既有草稿 Release 上传。
     env:
-      BUILD_NUMBER: ${{ needs.setup.outputs.build_number }}
+      BUILD_NUMBER: ${{ needs.reserve.outputs.build_number }}
+      NUMBER_MODE: ${{ needs.reserve.outputs.number_mode }}
       # Retry registry fetches, not npm lifecycle scripts or packaging jobs.
       npm_config_fetch_retries: '3'
       npm_config_fetch_retry_mintimeout: '3000'
@@ -242,8 +271,25 @@ jobs:
               raise SystemExit("Packaging requires Python 3.12")
           PY
 
+      - name: Select supported Xcode
+        if: matrix.platform == 'macos'
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_26.3.app || sudo xcode-select -s /Applications/Xcode_26.2.app
+          xcodebuild -version
+
+      - name: Verify release host before restoring private inputs
+        timeout-minutes: 3
+        run: python tool/release_host.py early --platform "${{ matrix.platform }}" --arch "${{ matrix.arch }}"
+
+      - name: Check AppImage recovery on the actual Linux runner
+        if: matrix.platform == 'linux'
+        timeout-minutes: 2
+        run: python -m unittest tool.test.appimage_restart_test
+
       - name: Prepare pinned distributor source
-        timeout-minutes: 10
+        timeout-minutes: 12
         run: python tool/checkout_distributor.py
 
       - name: Check release workflow structure
@@ -261,6 +307,44 @@ jobs:
       - name: Check Windows WebView shutdown ownership with MSVC
         if: matrix.platform == 'windows'
         run: python tool/test/windows_webview_shutdown_test.py
+
+      # Use the same signed UCRT64 reader on both hosts (x64 emulation on
+      # Windows 11 ARM64). It is never bundled and it never runs the installer.
+      - name: Prepare isolated Windows installer reader
+        if: matrix.platform == 'windows'
+        id: msys
+        timeout-minutes: 12
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e
+        with:
+          msystem: UCRT64
+          release: true
+          cache: false
+          install: curl
+
+      - name: Install pinned signed Inno reader in the isolated MSYS2 home
+        if: matrix.platform == 'windows'
+        timeout-minutes: 8
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          pkg=mingw-w64-ucrt-x86_64-innoextract-1.9.r82.6e9e34e-5-any.pkg.tar.zst
+          url="https://repo.msys2.org/mingw/ucrt64/$pkg"
+          work=$(mktemp -d)
+          cd "$work"
+          for file in "$pkg" "$pkg.sig"; do
+            curl --fail --location --proto '=https' --proto-redir '=https' --max-time 60 \
+              --retry 2 --retry-max-time 120 --output "$file" "${url%/*}/$file"
+          done
+          printf '%s  %s\n' 8f24a56eec40c92f6867c62aead4ca143b307034af873af7ef95f149170595f0 "$pkg" | sha256sum --check -
+          pacman-key --verify "$pkg.sig" "$pkg"
+          pacman --noconfirm -U "$pkg"
+
+      - name: Verify Windows reader before restoring private inputs
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: python tool/verify_windows_installer.py --msys2-root "$env:MSYS_ROOT" --check-tool
 
       - name: Check Windows runtime prerequisite rules
         if: matrix.platform == 'windows'
@@ -343,29 +427,15 @@ jobs:
           set -euo pipefail
           python tool/checkout_sibling_sdk.py --destination "${GITHUB_WORKSPACE}/../Xboard_sdk" --ref "$SDK_REF"
 
-      - name: Restore flavor secrets
-        env:
-          A_YAML: ${{ secrets.BRAND_A_FLAVOR_YAML_B64 }}
-          A_BIN:  ${{ secrets.BRAND_A_FALLBACK_BIN_B64 }}
-          B_YAML: ${{ secrets.BRAND_B_FLAVOR_YAML_B64 }}
-          B_BIN:  ${{ secrets.BRAND_B_FALLBACK_BIN_B64 }}
-        run: |
-          set -euo pipefail
-          mkdir -p "flavors/${FLAVOR}/assets"
-          if [ "$FLAVOR" = "brand_b" ]; then YAML="$B_YAML"; BIN="$B_BIN"; else YAML="$A_YAML"; BIN="$A_BIN"; fi
-          echo "secret 原始长度: YAML=${#YAML} BIN=${#BIN}"
-          # 可移植解码：tr 去空白 + base64 -d（GNU/macOS BSD/Git-Bash 均支持 -d；secret 由 API 写入已干净）。
-          printf '%s' "$YAML" | tr -d '[:space:]' | base64 -d > "flavors/${FLAVOR}/flavor.yaml" || { echo "✗ flavor.yaml base64 解码失败"; exit 1; }
-          printf '%s' "$BIN"  | tr -d '[:space:]' | base64 -d > "flavors/${FLAVOR}/assets/fallback.bin" || { echo "✗ fallback.bin base64 解码失败"; exit 1; }
-          echo "解码后大小: flavor.yaml=$(wc -c < "flavors/${FLAVOR}/flavor.yaml") fallback.bin=$(wc -c < "flavors/${FLAVOR}/assets/fallback.bin")"
-          grep -q 'appName' "flavors/${FLAVOR}/flavor.yaml" || { echo "✗ flavor.yaml 还原失败（缺 appName；请核对BRAND_*_FLAVOR_YAML_B64）"; exit 1; }
-          echo "✓ flavor.yaml / fallback.bin 已还原（flavor=${FLAVOR}）"
-
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: core/go.sum
+          cache-dependency-path: |
+            core/go.sum
+            core/Clash.Meta/go.sum
+            tool/native_toolchain.json
+            build_config.yaml
 
       - name: Setup Java (Android)
         if: matrix.platform == 'android'
@@ -383,6 +453,11 @@ jobs:
           add-to-path: true
           link-to-sdk: true
 
+      - name: Check Android SDK platforms for locked plugins
+        if: matrix.platform == 'android'
+        timeout-minutes: 10
+        run: python3 tool/check_native_tests.py platforms
+
       - name: Setup native ARM64 Rust (Windows)
         if: matrix.platform == 'windows' && matrix.arch == 'arm64'
         shell: pwsh
@@ -395,13 +470,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Content $env:GITHUB_PATH "$env:USERPROFILE/.cargo/bin"
 
-      - name: Setup target JVM for JNI (Windows ARM64)
-        if: matrix.platform == 'windows' && matrix.arch == 'arm64'
+      - name: Setup target JVM for JNI (Windows)
+        if: matrix.platform == 'windows'
         uses: actions/setup-java@v4
         with:
           distribution: microsoft
           java-version: '21'
-          architecture: aarch64
+          architecture: ${{ matrix.arch == 'arm64' && 'aarch64' || 'x64' }}
 
       - name: Bind pinned NDK environment (Android)
         if: matrix.platform == 'android'
@@ -457,13 +532,8 @@ jobs:
           channel: ${{ (matrix.platform == 'linux' || matrix.platform == 'windows') && matrix.arch == 'arm64' && 'master' || 'stable' }}
           architecture: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
           cache: true
-
-      - name: Select supported Xcode
-        if: matrix.platform == 'macos'
-        run: |
-          set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_26.3.app || sudo xcode-select -s /Applications/Xcode_26.2.app
-          xcodebuild -version
+          cache-key: xf-sdk-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tool/native_toolchain.json') }}
+          pub-cache-key: xf-pub-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.setup.outputs.sdk_ref }}-${{ hashFiles('pubspec.lock', 'plugins/**/pubspec.lock', 'tool/native_toolchain.json') }}
 
       - name: Verify native Windows target toolchain
         if: matrix.platform == 'windows'
@@ -544,14 +614,38 @@ jobs:
 
       - name: Check Android brand identity and task title
         if: matrix.platform == 'android'
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           python tool/flutter_check.py --no-pub tool/test/android_brand_identity_test.dart test/xboard/config/application_title_test.dart
           python tool/test/android_brand_identity_gradle_test.py
+
+      - name: Check Android version and native channels
+        if: matrix.platform == 'android'
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
           python tool/test/android_version_gradle_test.py
           python tool/flutter_check.py --no-pub --dart-define=XB_NATIVE_ID=com.cloud.app.omofly --dart-define=XB_URL_SCHEME=com.cloud.app.omofly test/common/android_channel_identity_test.dart
           python tool/flutter_check.py --no-pub --dart-define=XB_NATIVE_ID=com.cloud.app.daishu --dart-define=XB_URL_SCHEME=com.cloud.app.daishu test/common/android_channel_identity_test.dart
+
+      - name: Resolve Android release dependencies without signing inputs
+        if: matrix.platform == 'android'
+        timeout-minutes: 12
+        run: python tool/android_release_dependencies.py --flavor "$FLAVOR"
+
+      - name: Restore flavor secrets
+        env:
+          BRAND_YAML: ${{ secrets[format('{0}_FLAVOR_YAML_B64', needs.setup.outputs.flavor)] }}
+          BRAND_BIN: ${{ secrets[format('{0}_FALLBACK_BIN_B64', needs.setup.outputs.flavor)] }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "flavors/${FLAVOR}/assets"
+          printf '%s' "$BRAND_YAML" | tr -d '[:space:]' | base64 -d > "flavors/${FLAVOR}/flavor.yaml"
+          printf '%s' "$BRAND_BIN" | tr -d '[:space:]' | base64 -d > "flavors/${FLAVOR}/assets/fallback.bin"
+          test -s "flavors/${FLAVOR}/assets/fallback.bin"
+          grep -q 'appName' "flavors/${FLAVOR}/flavor.yaml"
 
       - name: Check fallback selection before brand injection
         run: python tool/dart_package.py test tool/test/fallback_assets_test.dart
@@ -572,7 +666,7 @@ jobs:
           fi
           dart --packages=.dart_tool/package_config.json tool/prepare_flavor.dart "${FLAVOR_ARGS[@]}"
           if [ "${{ matrix.platform }}" = "android" ]; then
-            sed -i '/^XB_TARGET_ABI=/d' android/local.properties || true
+            python3 -c 'from pathlib import Path; p = Path("android/local.properties"); rows = p.read_bytes().splitlines(keepends=True); p.write_bytes(b"".join(row for row in rows if not row.startswith(b"XB_TARGET_ABI=")))'
             echo "✓ 已移除 XB_TARGET_ABI（split-per-abi 出全部 ABI）"
           fi
 
@@ -646,12 +740,16 @@ jobs:
           echo "$APPIMAGETOOL_BIN" >> "$GITHUB_PATH"
 
       # Formal activation and isolated cold checks share one command implementation.
+      - name: Verify prepared release toolchain
+        timeout-minutes: 4
+        run: python tool/release_host.py ready --platform "${{ matrix.platform }}" --arch "${{ matrix.arch }}"
+
       - name: Activate flutter_distributor
-        timeout-minutes: 12
+        timeout-minutes: 25
         run: python tool/distributor_preflight.py activate
 
       - name: Check distributor cold-start entrypoint
-        timeout-minutes: 25
+        timeout-minutes: 40
         run: python tool/distributor_preflight.py cold --platform "${{ matrix.platform }}"
 
       # 打包：按平台选 targets，喂我们的 env.json + split-debug-info（Sentry 符号）。
@@ -659,6 +757,10 @@ jobs:
       - name: Record build tool versions
         timeout-minutes: 5
         run: python tool/record_build_environment.py --platform "${{ matrix.platform }}"
+
+      - name: Validate actual AppVersion routes and freeze native inputs
+        timeout-minutes: 5
+        run: python tool/release_proof.py start
 
       - name: Package (flutter_distributor)
         id: package_build
@@ -680,6 +782,19 @@ jobs:
           ARCH="${{ matrix.arch }}"
           [ "$ARCH" != amd64 ] || ARCH=x64
           python tool/windows_architecture.py --architecture "$ARCH" --bundle "build/windows/$ARCH/runner/Release"
+
+      - name: Verify extracted Windows installer
+        if: matrix.platform == 'windows'
+        timeout-minutes: 15
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: python tool/verify_windows_installer.py --msys2-root "$env:MSYS_ROOT"
+
+      - name: Verify mounted macOS disk image
+        if: matrix.platform == 'macos'
+        timeout-minutes: 10
+        run: python tool/verify_macos_dmg.py
 
       - name: Verify Android installer version and native channels
         if: matrix.platform == 'android'
@@ -735,8 +850,24 @@ jobs:
           SENTRY_MAINTENANCE_TOKEN: ${{ secrets.SENTRY_MAINTENANCE_TOKEN }}
         run: python tool/sentry_desktop_symbolication_probe.py verify --report build/sentry-symbolication-probe.json
 
+      - name: Verify final distribution manifest
+        timeout-minutes: 10
+        run: python tool/release_pipeline.py verify
+
+      - name: Bind verified packages to this build
+        timeout-minutes: 5
+        run: python tool/release_proof.py finish
+
+      - name: Summarize failed cold preflight
+        if: failure() || cancelled()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: python tool/release_host.py failure --platform "${{ matrix.platform }}"
+
       - name: Capture native hook input change diagnostics
         if: always()
+        timeout-minutes: 2
+        continue-on-error: true
         run: |
           if [ -f "$RUNNER_TEMP/linux-package-deps.json" ]; then
             mkdir -p build/dependency-retries
@@ -752,8 +883,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: sentry-symbol-evidence-${{ env.FLAVOR }}-${{ matrix.platform }}-${{ matrix.arch || 'default' }}
+          name: sentry-symbol-evidence-${{ env.FLAVOR }}-${{ matrix.platform }}-${{ matrix.arch || 'default' }}-a${{ github.run_attempt }}
           path: |
+            build/release-diagnostics/
             build/sentry-symbols-evidence.json
             build/sentry-native-preparation.json
             build/sentry-symbolication-probe.json
@@ -763,6 +895,8 @@ jobs:
             build/windows-iscc-preflight.json
             build/windows-title-preflight.json
             build/windows-architecture.json
+            build/windows-package-audit.json
+            build/macos-dmg-evidence.json
             build/distributor-preflight/
             build/release-context.json
             build/release-artifacts.json
@@ -784,8 +918,9 @@ jobs:
         if: ${{ always() && !cancelled() && steps.symbol_evidence.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
         with:
-          name: sentry-symbol-evidence-${{ env.FLAVOR }}-${{ matrix.platform }}-${{ matrix.arch || 'default' }}
+          name: sentry-symbol-evidence-${{ env.FLAVOR }}-${{ matrix.platform }}-${{ matrix.arch || 'default' }}-a${{ github.run_attempt }}
           path: |
+            build/release-diagnostics/
             build/sentry-symbols-evidence.json
             build/sentry-native-preparation.json
             build/sentry-symbolication-probe.json
@@ -795,6 +930,8 @@ jobs:
             build/windows-iscc-preflight.json
             build/windows-title-preflight.json
             build/windows-architecture.json
+            build/windows-package-audit.json
+            build/macos-dmg-evidence.json
             build/distributor-preflight/
             build/release-context.json
             build/release-artifacts.json
@@ -812,11 +949,6 @@ jobs:
           overwrite: true
           if-no-files-found: ignore
           retention-days: 30
-
-      # 列出产物清单（始终执行，便于核对构建/打包/命名是否正常，但不上传）。
-      - name: Verify final distribution manifest
-        timeout-minutes: 10
-        run: python tool/release_pipeline.py verify
 
       - name: List built artifacts (no upload)
         run: |
@@ -836,18 +968,28 @@ jobs:
           python tool/release_pipeline.py upload
           echo "✓ 已发布到草稿 Release：${TAG}（仅协作者可见，直链下载真安装包）"
 
-  # 发布成功后，下次编号至少为本批次编号+1；不降低已被其他发布推进的计数。
-  # 仅 upload=true（真发布）才自增——纯构建验证（upload=false）不消耗版本号。
-  # needs: package → 仅当所有平台 job 成功才跑（任一失败不自增，避免号空耗）。
+      - name: Save verified upload receipt
+        if: needs.setup.outputs.upload == 'true'
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-receipt-${{ needs.draft.outputs.release_id }}-${{ matrix.platform }}-${{ matrix.arch || 'default' }}-a${{ github.run_attempt }}
+          path: build/release-artifacts.json
+          if-no-files-found: error
+          retention-days: 30
+
+  # upload=true 先占号，失败不回收；成功后再推进源分支计数下限。
+  # upload=false 仅验证，不写预留账本或源分支。
   # a/b 各自独立计数；只回写本次源分支，标签构建不回写。
   bump:
-    needs: [setup, package]
-    if: needs.setup.outputs.upload == 'true' && startsWith(needs.setup.outputs.source_ref, 'refs/heads/')
+    needs: [setup, reserve, draft, package]
+    if: needs.setup.outputs.upload == 'true'
     name: Bump versionCode (next release)
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - name: Checkout numbering tool from this run
         uses: actions/checkout@v4
@@ -855,10 +997,30 @@ jobs:
           ref: ${{ needs.setup.outputs.source_sha }}
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0 # 验证构建提交仍是源分支的祖先，不依赖浅克隆边界。
+      - name: Confirm uploaded package inventory
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLAVOR: ${{ needs.setup.outputs.flavor }}
+          BUILD_SOURCE_SHA: ${{ needs.setup.outputs.source_sha }}
+          BUILD_NUMBER: ${{ needs.reserve.outputs.build_number }}
+          TARGETS: ${{ needs.setup.outputs.include }}
+          SDK_REF: ${{ needs.setup.outputs.sdk_ref }}
+          DRAFT_ID: ${{ needs.draft.outputs.release_id }}
+          TAG: ${{ needs.draft.outputs.tag }}
+        run: python3 tool/confirm_release_inventory.py
+      - name: Preserve local release review before counter write
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-review-${{ needs.draft.outputs.release_id }}-a${{ github.run_attempt }}
+          path: build/release-review.json
+          retention-days: 30
+          if-no-files-found: error
       - name: Increment build_number for flavor
+        if: needs.setup.outputs.upload == 'true' && startsWith(needs.setup.outputs.source_ref, 'refs/heads/')
         env:
           FLAVOR: ${{ needs.setup.outputs.flavor }}
-          RESOLVED_BUILD_NUMBER: ${{ needs.setup.outputs.build_number }}
+          RESOLVED_BUILD_NUMBER: ${{ needs.reserve.outputs.build_number }}
           BUILD_SOURCE_REF: ${{ needs.setup.outputs.source_ref }}
           BUILD_SOURCE_SHA: ${{ needs.setup.outputs.source_sha }}
         run: |

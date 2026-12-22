@@ -268,8 +268,13 @@ class ReleaseWorkflowStructureTests(unittest.TestCase):
         text = WORKFLOW.read_text(encoding="utf-8")
         setup = text.split("  setup:\n", 1)[1].split("  package:\n", 1)[0]
         package = text.split("  package:\n", 1)[1].split("    steps:\n", 1)[0]
-        self.assertIn("needs: [setup, draft]", package)
-        self.assertIn("  draft:\n    needs: setup", setup)
+        self.assertIn("needs: [setup, reserve, draft]", package)
+        self.assertIn("  reserve:\n    needs: setup", setup)
+        self.assertIn("  draft:\n    needs: [setup, reserve]", setup)
+        self.assertIn("needs.reserve.outputs.build_number", package)
+        self.assertNotIn("needs.setup.outputs.build_number", text)
+        self.assertEqual(step_script("Reserve build number").strip(),
+                         'python3 tool/release_build_number.py reserve --flavor "$FLAVOR"')
         self.assertNotIn("always()", package)
         self.assertNotIn("continue-on-error:", setup)
         self.assertNotRegex(setup.split("    steps:", 1)[0], r"(?m)^    if:")
@@ -314,6 +319,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
+        (self.root/'pubspec.yaml').write_text(
+            'hooks:\n  user_defines:\n    setup:\n      build_assets: true\n    rust_api:\n      build_assets: true\n')
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.env = {"PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
@@ -464,12 +471,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_prepare_flavor_passes_android_identity_only_to_android(self):
         self.stub("dart")
         (self.root / "android").mkdir()
-        (self.root / "android/local.properties").write_text("XB_TARGET_ABI=arm64-v8a\n")
+        props = self.root / "android/local.properties"
+        keep = b"flutter.sdk=fixture\r\nOTHER_XB_TARGET_ABI=value\n"
         for brand in ("brand_a", "brand_b"):
             self.env["FLAVOR"] = brand
             for platform in ("android", "windows", "linux", "macos"):
+                original = keep + b"XB_TARGET_ABI=arm64-v8a\r\n"
+                props.write_bytes(original)
                 result = self.execute("Prepare flavor", platform)
                 self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(props.read_bytes(), keep if platform == "android" else original)
                 arguments = json.loads((self.root / "arguments.json").read_text())
                 self.assertEqual("--android-identity" in arguments, platform == "android")
                 self.assertEqual("--android-signing" in arguments, platform == "android")
@@ -704,10 +715,10 @@ if args[0] == 'api':
         if not state['exists'] or state['id'] != 123:
             code = 1
         else:
-            output = {k:state[k] for k in ('id', 'draft', 'tag_name', 'target_commitish', 'assets')}
-    elif method == 'DELETE' and args[1] == repo + '/assets/41':
+            output = {k:state[k] for k in ('id', 'draft', 'tag_name', 'target_commitish', 'assets', 'name', 'author', 'body')}
+    elif method == 'DELETE':
         event = 'delete'
-        state['assets'] = [a for a in state['assets'] if a['id'] != 41]
+        code = 8
     elif method == 'POST':
         package = pathlib.Path(args[args.index('--input')+1])
         assert args[1] == 'https://uploads.github.com/' + endpoint + '/assets?name=' + quote(package.name)
@@ -718,6 +729,11 @@ if args[0] == 'api':
             code = 7
         else:
             state['uploaded'].append(package.as_posix())
+            output = dict(id=50+len(state['uploaded']), name=package.name,
+                          size=package.stat().st_size, state='uploaded',
+                          uploader={'login':'github-actions[bot]'},
+                          digest='sha256:'+__import__('hashlib').sha256(package.read_bytes()).hexdigest())
+            state['assets'].append(output)
     else:
         raise AssertionError(args)
 else:
@@ -730,27 +746,32 @@ if output is not None:
 sys.exit(code)
 ''')
         gh.chmod(0o755)
-        unrelated = {"id": 40, "name": "other-platform.exe"}
-        old = {"id": 41, "name": Path(package_paths[0]).name}
+        asset = dict(state='uploaded', size=7, uploader={'login':'github-actions[bot]'},
+                     digest='sha256:'+report['artifacts'][0]['sha256'])
+        unrelated = dict(asset, id=40, name="omo-0.0.1-windows-amd64-setup.exe")
+        old = dict(asset, id=41, name=Path(package_paths[0]).name)
+        source = self.env['BUILD_SOURCE_SHA']
         published = {"draft": False}
         for case, overrides, writes in (
                 ("empty draft", {"assets": []}, ["upload1", "upload2"]),
                 ("missing draft", {"exists": False}, []),
-                ("rerun", {}, ["delete", "upload1", "upload2"]),
+                ("rerun", {}, ["upload1"]),
+                ("conflict", {"assets": [dict(old, digest='sha256:'+'f'*64)]}, []),
                 ("other source", {"target_commitish": "c" * 40}, []),
                 ("public", published, []),
                 ("published during verification", {"changes": {"verify": published}}, []),
                 ("recreated under same tag", {"changes": {"verify": {"id": 456}}}, []),
                 ("retagged", {"changes": {"verify": {"tag_name": "other"}}}, []),
                 ("unknown draft state", {"changes": {"verify": {"draft": "true"}}}, []),
-                ("published after delete", {"changes": {"delete": published}}, ["delete"]),
-                ("published between uploads", {"changes": {"upload1": published}}, ["delete", "upload1"]),
-                ("replaced after upload", {"changes": {"upload2": {"id": 456}}}, ["delete", "upload1", "upload2"]),
-                ("published after upload", {"changes": {"upload2": published}}, ["delete", "upload1", "upload2"]),
-                ("upload failed", {"uploadFailure": True}, ["delete", "upload1"])):
+                ("published between uploads", {"assets": [], "changes": {"upload1": published}}, ["upload1"]),
+                ("replaced after upload", {"changes": {"upload1": {"id": 456}}}, ["upload1"]),
+                ("published after upload", {"changes": {"upload1": published}}, ["upload1"]),
+                ("upload failed", {"uploadFailure": True}, ["upload1"])):
             with self.subTest(case=case):
                 state.write_text(json.dumps({"exists": True, "draft": True, "id": 123, "tag_name": self.env["TAG"],
-                    "assets": [unrelated, old], "target_commitish": self.env['BUILD_SOURCE_SHA'],
+                    "assets": [unrelated, old], "target_commitish": source,
+                    "author":{"login":"github-actions[bot]"}, "name":"brand_a (build 101) · run 456",
+                    "body":f"构建草稿，仅协作者可见。flavor=brand_a build=101 source={source}。以对应 Actions 运行结果为准。",
                     "changes": {}, "uploadFailure": False, "uploaded": [], "events": [], **overrides}))
                 result = self.execute("Publish to draft Release", "linux", "arm64")
                 actual = json.loads(state.read_text())
@@ -761,8 +782,11 @@ sys.exit(code)
                     self.assertEqual(events[-2:], ["verify", "check"])
                 if case in ("empty draft", "rerun"):
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(actual["uploaded"], package_paths)
-                    self.assertEqual(actual["assets"], [] if "assets" in overrides else [unrelated])
+                    self.assertEqual(actual["uploaded"], package_paths if case == "empty draft" else package_paths[1:])
+                    self.assertTrue({Path(p).name for p in package_paths} <= {a["name"] for a in actual["assets"]})
+                    if case == "rerun":
+                        self.assertIn(old, actual["assets"])
+                        self.assertIn(unrelated, actual["assets"])
                 else:
                     self.assertEqual(result.returncode, 7 if actual["uploadFailure"] else 1, result.stderr)
 

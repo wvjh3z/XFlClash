@@ -2,7 +2,7 @@
 # 正式多平台出包统一使用 release-package.yml。
 # 私有依赖：SIBLING_SDK_TOKEN；Docs 使用 DOCS_READ_TOKEN，缺省回退到前者。
 # 本工作流不读取品牌配置、签名或 Sentry 上传凭据。
-name: Xboard CI
+name: 客户端质量检查
 
 on:
   workflow_dispatch:
@@ -21,12 +21,105 @@ on:
         description: 'Current documentation commit'
         type: string
         required: true
-        default: 'b4eaa1a252e52306e19aeb4729963a18f05d02a1'
+        default: 'd62169e7545eb0a6980997aa305dcb32b99a729f'
 
 permissions:
   contents: read
 
 jobs:
+  go-core:
+    if: ${{ !inputs.sdk_diagnostic_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: |
+            core/go.sum
+            core/Clash.Meta/go.sum
+            tool/native_toolchain.json
+            build_config.yaml
+      - name: Prepare pinned CA and Go dependencies
+        run: python3 tool/prepare_native_build.py --platform linux --prepare-go
+      - name: Provide the external linker required by Android ARM32
+        uses: nttld/setup-ndk@v1
+        id: vet_ndk
+        with:
+          ndk-version: r28c
+      - name: Check wrapper tests, desktop and both mobile ABIs
+        working-directory: core
+        env:
+          ANDROID_NDK_HOME: ${{ steps.vet_ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          compgen -G '*_test.go' >/dev/null
+          files=$(gofmt -l ./*.go ./cmd ./mobile ./platform ./timezone ./tun)
+          if [[ -n "$files" ]]; then echo "$files"; exit 1; fi
+          go test -mod=readonly -count=1 -json . > "$RUNNER_TEMP/go-core.json" || { tail -40 "$RUNNER_TEMP/go-core.json"; exit 1; }
+          python3 ../tool/check_native_tests.py go "$RUNNER_TEMP/go-core.json"
+          go vet -mod=readonly . ./cmd/... ./platform
+          tags=$(sed -n 's/^tags: *//p' ../build_config.yaml)
+          test -n "$tags"
+          GOOS=android GOARCH=arm64 go vet -mod=readonly "-tags=$tags" . ./mobile ./tun ./platform
+          sdk=$(sed -n 's/^minSdk = "\([0-9]*\)"/\1/p' ../android/gradle/libs.versions.toml)
+          [[ "$sdk" =~ ^[0-9]+$ ]]
+          export CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi${sdk}-clang"
+          export CXX="${CC}++"
+          test -x "$CC"
+          test -x "$CXX"
+          CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 go vet -mod=readonly "-tags=$tags" . ./mobile ./tun ./platform
+
+  helper:
+    if: ${{ !inputs.sdk_diagnostic_only }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run native Helper tests including Windows service
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.0 --profile minimal
+          args=(--locked --manifest-path services/helper/Cargo.toml)
+          if [[ "$RUNNER_OS" == Windows ]]; then args+=(--features windows-service); fi
+          cargo +1.99.0 test "${args[@]}" | tee helper-tests.log
+          python tool/check_native_tests.py rust helper-tests.log
+
+  appimage-shell:
+    if: ${{ !inputs.sdk_diagnostic_only }}
+    name: AppImage restart (${{ matrix.image }})
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check system shell and Bash recovery
+        run: |
+          set -euo pipefail
+          /bin/bash --version
+          readlink -f /bin/sh
+          test -x /bin/dash
+          python3 -m unittest tool.test.appimage_restart_test
+
   windows-data-owner:
     name: Verify Windows cross-install activation
     if: ${{ !inputs.sdk_diagnostic_only }}
@@ -90,7 +183,7 @@ jobs:
     name: Analyze + Test (Xboard module)
     if: ${{ !inputs.sdk_diagnostic_only }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
         with:
@@ -107,7 +200,7 @@ jobs:
         timeout-minutes: 5
         run: python3 tool/check_workflow_lints.py --prepare
       - name: Prepare pinned distributor for checks
-        timeout-minutes: 10
+        timeout-minutes: 12
         run: python3 tool/checkout_distributor.py
       - name: Check shared release contracts
         run: python3 tool/check_release_workflow.py
@@ -137,6 +230,9 @@ jobs:
         with:
           channel: stable
           flutter-version: 3.50.1 # 与 golden/environment.json 固定环境一致
+          cache: true
+          cache-key: xf-check-sdk-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tool/native_toolchain.json') }}
+          pub-cache-key: xf-check-pub-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.sdk_ref }}-${{ hashFiles('pubspec.lock', 'plugins/**/pubspec.lock', 'tool/native_toolchain.json') }}
 
       # Golden-only font in the runner's temporary directory; exact source and
       # digest are shared with the Dart harness in golden/environment.json.
@@ -237,6 +333,8 @@ jobs:
           rustup toolchain install "$version" --profile minimal
           target=x86_64-unknown-linux-gnu
           out="$RUNNER_TEMP/xboard-editor-cargo"
+          cargo +"$version" test --locked --target "$target" --target-dir "$out" | tee "$RUNNER_TEMP/rust-api-tests.log"
+          python3 "$GITHUB_WORKSPACE/tool/check_native_tests.py" rust "$RUNNER_TEMP/rust-api-tests.log"
           cargo +"$version" build --locked --lib --target "$target" --target-dir "$out"
           test -s "$out/$target/debug/librust_api.so"
           echo "dir=$out/$target/debug" >> "$GITHUB_OUTPUT"
@@ -246,18 +344,56 @@ jobs:
         env:
           FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR: ${{ steps.editor_native.outputs.dir }}
         run: >-
-          python tool/flutter_check.py --no-pub test/xboard/ test/sdk_contract_test.dart test/_fixtures/
+          python tool/flutter_check.py --no-pub --coverage test/xboard/ test/sdk_contract_test.dart test/_fixtures/
           test/common/lock_test.dart test/widgets/scaffold_search_test.dart
           test/providers/database_test.dart test/providers/profiles_action_test.dart
           test/providers/proxies_action_test.dart test/providers/setup_action_test.dart
           test/plugins/code_forge/caret_scroll_test.dart
           plugins/rust_api/test/xboard_symbols_test.dart
 
+      - name: Check brand coverage against reviewed floors
+        run: python3 tool/brand_coverage.py coverage/lcov.info
+
+      - name: Preserve aggregate coverage without source or paths
+        if: ${{ !cancelled() && hashFiles('build/brand-coverage.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: brand-coverage-a${{ github.run_attempt }}
+          path: build/brand-coverage.json
+          retention-days: 30
+
       - name: Test desktop installer branding and version injection
         run: python tool/flutter_check.py --no-pub tool/test/windows_installer_metadata_test.dart tool/test/inject_desktop_brand_test.dart tool/test/inject_system_icons_cli_test.dart tool/test/prepare_release_context_test.dart
 
       - name: Test fallback asset selection
         run: python tool/dart_package.py test tool/test/fallback_assets_test.dart
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: |
+            core/go.sum
+            core/Clash.Meta/go.sum
+            tool/native_toolchain.json
+            build_config.yaml
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: nttld/setup-ndk@v1
+        id: unit_ndk
+        with:
+          ndk-version: r28c
+          link-to-sdk: true
+      - name: Run Android JVM tests with one gomobile ABI and no APK
+        timeout-minutes: 40
+        env:
+          ANDROID_NDK_HOME: ${{ steps.unit_ndk.outputs.ndk-path }}
+          GRADLE_USER_HOME: ${{ runner.temp }}/xflclash-android-gradle
+        run: |
+          python3 tool/check_native_tests.py platforms
+          python3 tool/prepare_native_build.py --platform android --prepare-go
+          python3 tool/check_native_tests.py android
 
       - name: Preserve dependency retry diagnostics
         if: always()

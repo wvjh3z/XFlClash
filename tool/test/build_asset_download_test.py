@@ -126,6 +126,32 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(len(requests), 2)
         sleep.assert_called_once_with(2)
 
+    def test_explicit_length_short_eof_restarts_and_is_bounded(self):
+        short = (200, {'content-length': '10'}, b'partial')
+        requests, sleep = self.download([short, (200, {'Content-Length': '02'}, b'ok')])
+        self.assertEqual(self.path.read_bytes(), b'ok')
+        self.assertEqual(len(requests), 2)
+        sleep.assert_called_once_with(2)
+        with self.assertRaisesRegex(RuntimeError, 'IncompleteRead, attempt 3/3'):
+            self.download([short] * 3)
+        self.assertFalse(self.path.exists())
+
+    def test_invalid_or_excessive_lengths_fail_before_read_without_retry(self):
+        cases = [{'Content-Length': value} for value in
+                 ('', '-1', '+2', '1.0', '٢', '2, 2', '21', '9' * 5000)]
+        cases.extend([{'Content-Length': '2', 'content-length': '1'},
+                      {'Content-Length': '2', 'Transfer-Encoding': 'chunked'}])
+        for headers in cases:
+            with self.subTest(headers=headers):
+                body = io.BytesIO(b'ok')
+                with mock.patch.object(body, 'read', side_effect=AssertionError('unexpected read')):
+                    with self.assertRaisesRegex(RuntimeError, 'Content-Length|size'):
+                        self.download([(200, headers, body)])
+                self.assertFalse(self.path.exists())
+        with self.assertRaisesRegex(RuntimeError, 'Content-Length'):
+            self.download([(200, {'Content-Length': '1'}, b'ok')])
+        self.assertFalse(self.path.exists())
+
     def test_http_date_and_longer_reset_both_respected(self):
         with mock.patch.object(fetch.time, 'time', return_value=1000):
             _, sleep = self.download([(429, {'Retry-After': 'Thu, 01 Jan 1970 00:16:50 GMT',

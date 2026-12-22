@@ -1,8 +1,8 @@
-name: Retain successful package drafts
+name: 构建草稿自动维护
 
 on:
   workflow_run:
-    workflows: ["Release Package (multi-platform, flutter_distributor)"]
+    workflows: ["多平台正式构建"]
     types: [completed]
   workflow_dispatch:
 

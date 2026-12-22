@@ -24,6 +24,17 @@ def write_manifest(bundle):
     (bundle/'manifest.json').write_text('{"coreSha256":"' + digest + '"}\n', encoding='utf-8')
 
 
+def desktop_entry(app):
+    display = 'OmoFly' if app == 'omofly' else '袋鼠加速'
+    return (f'[Desktop Entry]\nType=Application\nVersion=1.0\nName={display}\n'
+            f'Icon={app}\nExec={app} %U\nStartupWMClass=com.cloud.app.{app}').encode()
+
+
+def postinst(app):
+    return (f'#!/usr/bin/env sh\nln -sfn /usr/share/{app}/FlClash /usr/bin/{app}\n'
+            f'chmod +x /usr/bin/{app}\nexit 0').encode()
+
+
 class ArchiveSafetyTests(unittest.TestCase):
     def bundle(self, root, arch='amd64'):
         bundle = root/'build/linux'/('x64' if arch == 'amd64' else arch)/'release/bundle'
@@ -150,25 +161,44 @@ class ArchiveSafetyTests(unittest.TestCase):
         with self.assertRaisesRegex(PackageError, 'invalid_rpm_helper_metadata'):
             verify_members([(prefix+'FlClashHelperService', 0o100755, b'')], prefix, {}, rpm_modes=modes)
 
-    def test_deb_and_rpm_install_ownership_comes_from_package_metadata(self):
+    def test_deb_and_rpm_metadata_and_launcher_failures_reach_audit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             bundle = self.bundle(root)
-            prefix = 'usr/share/app'
+            prefix = 'usr/share/omofly'
             helper = prefix+'/FlClashHelperService'
             files = [(prefix, 0o40755, b'')]
             files.extend((prefix+'/'+p.name, 0o100755, p.read_bytes()) for p in bundle.iterdir())
-            context = dict(arch='amd64', package_app_name='app', product_version='0.0.1', build_number=30)
+            context = dict(arch='amd64', package_app_name='omofly', flavor='brand_a',
+                           product_version='1.2.3-rc.2+ignored', build_number=30)
             for kind in ('deb', 'rpm'):
                 package = root/('app.'+kind)
                 package.touch()
-                for nonroot in (None, prefix, helper):
+                cases = {'valid': None, prefix: 'invalid_helper_owner', helper: 'invalid_helper_owner',
+                         'package': 'linux_package_identity_mismatch',
+                         'version': kind+'_version_mismatch', 'exec': 'invalid_packaged_desktop',
+                         'target': 'invalid_packaged_launcher'}
+                for mutation, code in cases.items():
+                    app = 'daishu' if mutation == 'package' else 'omofly'
+                    number = '31' if mutation == 'version' else '30'
+                    desktop = desktop_entry('omofly')
+                    if mutation == 'exec':
+                        desktop = desktop.replace(b'omofly %U', b'FlClash %U')
+                    entries = files+[('usr/share/applications/omofly.desktop', 0o100644, desktop)]
+                    script = postinst('omofly')
+                    target = b'/usr/share/omofly/FlClash'
+                    if mutation == 'target':
+                        script = script.replace(target, b'/usr/share/daishu/FlClash')
+                        target = b'/usr/share/daishu/FlClash'
+
                     def read(args, stdout):
-                        if args[0] == 'dpkg-deb' and args[1] == '--fsys-tarfile':
+                        if args[0] == 'dpkg-deb' and args[1] in ('--fsys-tarfile', '--ctrl-tarfile'):
+                            members = (entries if args[1] == '--fsys-tarfile' else
+                                       [('postinst', 0o100755, script)])
                             with tarfile.open(fileobj=stdout, mode='w') as archive:
-                                for name, mode, data in files:
+                                for name, mode, data in members:
                                     entry = tarfile.TarInfo('./'+name)
-                                    entry.uid = 1002 if name == nonroot else 0
+                                    entry.uid = 1002 if name == mutation else 0
                                     entry.type = tarfile.DIRTYPE if name == prefix else tarfile.REGTYPE
                                     entry.mode = mode & 0o777
                                     entry.size = len(data)
@@ -178,24 +208,87 @@ class ArchiveSafetyTests(unittest.TestCase):
                             return
                         field = args[-1] if kind == 'deb' else args[3]
                         if 'FILENAMES' in field:
-                            data = ''.join(f'/{name}\t{mode}\t{"builder" if name == nonroot else "root"}\n'
-                                           for name, mode, _ in files).encode()
+                            data = ''.join(f'/{name}\t{mode}\t{"builder" if name == mutation else "root"}\n'
+                                           for name, mode, _ in entries).encode()
                         else:
-                            data = {'Version': b'1:0.0.1+30', 'Architecture': b'amd64',
-                                    '%{EPOCH}:%{VERSION}-%{RELEASE}': b'1:0.0.1-30', '%{ARCH}': b'x86_64'}[field]
+                            data = {'Version': f'1:1.2.3~rc.2+{number}', 'Architecture': 'amd64',
+                                    'Package': app, '%{NAME}': app, '%{ARCH}': 'x86_64',
+                                    '%{EPOCH}:%{VERSION}-%{RELEASE}': f'1:1.2.3~rc.2-{number}.fc42'}[field].encode()
                         return subprocess.CompletedProcess(args, 0, stdout=data)
 
-                    payload = files+[('usr/bin/app', 0o120777, b'/usr/share/app/FlClash')]
-                    with self.subTest(kind=kind, nonroot=nonroot), \
+                    payload = entries+[('usr/bin/omofly', 0o120777, target)]
+                    with self.subTest(kind=kind, mutation=mutation), \
                             mock.patch('verify_linux_packages.run', side_effect=read), \
                             mock.patch('verify_linux_packages.cpio_members', return_value=payload):
-                        if nonroot is None:
+                        if code is None:
                             verify(dict(context, targets=[kind]), root, root/'build')
                         else:
-                            with self.assertRaisesRegex(PackageError, 'invalid_helper_owner'):
+                            with self.assertRaisesRegex(PackageError, code):
                                 verify(dict(context, targets=[kind]), root, root/'build')
                             audit = json.loads((root/'build/linux-package-audit.json').read_text())
-                            self.assertEqual(audit['error']['code'], 'invalid_helper_owner')
+                            self.assertFalse(audit['passed'])
+                            self.assertEqual((audit['format'], audit['error']['code']), (kind, code))
+
+    def test_archive_desktop_must_be_unique_and_launch_the_selected_brand(self):
+        for app, other in [('omofly', 'daishu'), ('daishu', 'omofly')]:
+            with self.subTest(app=app), tempfile.TemporaryDirectory() as tmp:
+                bundle = self.bundle(Path(tmp))
+                prefix = f'usr/share/{app}/'
+                files = [(prefix[:-1], 0o40755, b'')]
+                files.extend((prefix+p.name, 0o100755, p.read_bytes()) for p in bundle.iterdir())
+                path = f'usr/share/applications/{app}.desktop'
+                text = desktop_entry(app)
+                item = (path, 0o100644, text)
+                expected = expected_modules(bundle)
+
+                def check(entries):
+                    verify_members(files+entries, prefix, expected,
+                                   desktop=(app, 'com.cloud.app.'+app),
+                                   display_name='OmoFly' if app == 'omofly' else '袋鼠加速')
+
+                check([item])
+                for entries in ([], [item, item], [item, (path.replace(app+'.', other+'.'), *item[1:])],
+                                [(path, 0o120777, text)], [(path, 0o100666, text)]):
+                    with self.assertRaisesRegex(PackageError, 'invalid_packaged_desktop'):
+                        check(entries)
+                for bad in (text.replace(b'Name=', b'Name=WrongBrand'),
+                            text.replace(b'%U', b'%u'), text.replace(b'%U', b'--extra %U'),
+                            text.replace(b'1.0', b'1.2.3'), text.replace(b'Icon='+app.encode(), b'Icon=FlClash'),
+                            text.replace(b'com.cloud.app.'+app.encode(), b'com.cloud.app.'+other.encode()),
+                            text+b'\nExec=FlClash %U', text+b'\n Exec=FlClash %U',
+                            text+b'\n[Desktop Action open]\nExec=FlClash %U',
+                            text+b'\nMimeType=x-scheme-handler/clash;', text+b'\nDBusActivatable=true',
+                            text+b'\x00', text+b'\xff'):
+                    with self.subTest(bad=bad), self.assertRaisesRegex(PackageError, 'invalid_packaged_desktop'):
+                        check([(path, 0o100644, bad)])
+                with self.assertRaisesRegex(PackageError, 'invalid_packaged_launcher'):
+                    check([item, ('usr/bin/'+app, 0o120777, b'/other')])
+
+    def test_deb_link_requires_complete_executable_postinst_without_early_exit(self):
+        from verify_linux_packages import verify_deb_launcher
+        valid = postinst('daishu')
+        for scripts, mode in [([], 0o755), ([valid, valid], 0o755), ([valid], 0o644),
+                              ([valid.replace(b'ln -sfn', b'exit 0\nln -sfn')], 0o755),
+                              ([valid.replace(b'/usr/bin/daishu', b'/usr/bin/omofly')], 0o755)]:
+            def read(args, stdout):
+                with tarfile.open(fileobj=stdout, mode='w') as archive:
+                    for data in scripts:
+                        member = tarfile.TarInfo('./postinst')
+                        member.mode = mode
+                        member.size = len(data)
+                        archive.addfile(member, io.BytesIO(data))
+
+            with self.subTest(mode=mode, scripts=scripts), mock.patch('verify_linux_packages.run', side_effect=read), \
+                    self.assertRaisesRegex(PackageError, '(invalid|missing)_packaged_launcher'):
+                verify_deb_launcher('unused.deb', 'daishu')
+
+    def test_context_cannot_select_another_brands_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.bundle(root)
+            with self.assertRaisesRegex(PackageError, 'linux_package_identity_mismatch'):
+                verify(dict(arch='amd64', flavor='brand_b', package_app_name='omofly',
+                            product_version='1.2.3', build_number=30, targets=['appimage']), root, root/'build')
 
     def test_header_architecture_failure_precedes_payload_and_identifies_format(self):
         for kind, arch, wrong in [('deb', 'amd64', b'arm64\n'), ('deb', 'arm64', b'amd64\n'),
@@ -205,7 +298,7 @@ class ArchiveSafetyTests(unittest.TestCase):
                 self.bundle(root, arch)
                 package = root/('app.'+kind)
                 package.touch()
-                context = {'arch':arch, 'package_app_name':'app', 'product_version':'0.0.1',
+                context = {'arch':arch, 'package_app_name':'omofly', 'product_version':'0.0.1',
                            'build_number':30, 'targets':[kind]}
                 metadata = {('dpkg-deb', '-f', package, 'Version'): b'1:0.0.1+30\n',
                             ('dpkg-deb', '-f', package, 'Architecture'): wrong,
@@ -317,10 +410,13 @@ Future<void> main(List<String> args) async {
                     old_versions[brand]=version
                     with tarfile.open(fileobj=io.BytesIO(subprocess.check_output(['dpkg-deb','--ctrl-tarfile',str(deb)]))) as archive:
                         script=archive.extractfile('./postrm').read().decode()
+                        self.assertEqual(archive.extractfile('./postinst').read().removesuffix(b'\n'),postinst(app))
                     self.check_cleanup(case,script,'/usr/share/'+app+'/FlClashHelperService','remove','upgrade')
                     with tarfile.open(fileobj=io.BytesIO(subprocess.check_output(['dpkg-deb','--fsys-tarfile',str(deb)]))) as archive:
-                        entry=next(m for m in archive if m.name.endswith('.desktop'))
+                        entry=archive.getmember('./usr/share/applications/'+app+'.desktop')
                         text=archive.extractfile(entry).read().decode()
+                    self.assertIn('Exec='+app+' %U',text.splitlines())
+                    self.assertIn('Version=1.0',text.splitlines())
                     self.assertIn('StartupWMClass=com.cloud.app.'+app,text)
                     self.assertNotIn('x-scheme-handler/',text)
                     if self.has_rpm:
@@ -329,6 +425,10 @@ Future<void> main(List<String> args) async {
                         self.assertEqual(meta,f'1:0.0.1-{number}')
                         payload=subprocess.check_output(['rpm2cpio',str(rpm)])
                         entries={n:(m,d) for n,m,d in cpio_members(io.BytesIO(payload))}
+                        desktop=entries['usr/share/applications/'+app+'.desktop'][1].decode().splitlines()
+                        self.assertIn('Exec='+app+' %U',desktop)
+                        self.assertIn('Version=1.0',desktop)
+                        self.assertIn('StartupWMClass=com.cloud.app.'+app,desktop)
                         self.assertEqual(entries['usr/bin/'+app][1].decode(),'/usr/share/'+app+'/FlClash')
                         self.assertIn('usr/share/'+app+'/FlClash',entries)
                         post=subprocess.check_output(['rpm','-qp','--qf','%{POSTUN}',str(rpm)]).decode()

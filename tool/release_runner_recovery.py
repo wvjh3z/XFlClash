@@ -54,12 +54,33 @@ def request(method, path):
         conn.close()
 
 
-def rerun_target(run, get):
+def unassigned(job, get):
+    if (not PACKAGE.fullmatch(job['name']) or job['conclusion'] not in ('failure', 'cancelled')
+            or job['runner_id'] not in (0, None) or job['steps'] != []):
+        return False
+    check = int(job['check_run_url'].rsplit('/', 1)[1])
+    notes = get(f'check-runs/{check}/annotations?per_page=100')
+    messages = [note['message'].strip().lower().rstrip('.') for note in notes]
+    return (len(notes) < 100 and NOT_ACQUIRED in messages and
+            all(m == NOT_ACQUIRED or m.startswith('due to capacity constraints,') for m in messages))
+
+
+def rerun_target(run, get, selected=None):
     """Use one request per run, never race two architecture-specific POSTs."""
     path = f"actions/runs/{run['id']}"
     page = get(f'{path}/jobs?filter=latest&per_page=100')
     jobs = page['jobs']
     if page['total_count'] != len(jobs):
+        return None
+    if selected is not None:
+        # A mixed run may contain real failures. An operator can select ONE
+        # unassigned package job, never replay a failed build or a whole matrix.
+        if any(j['status'] != 'completed' for j in jobs):
+            return None
+        chosen = [j for j in jobs if j['id'] == selected]
+        if (len(chosen) == 1 and chosen[0]['run_attempt'] == run['run_attempt']
+                and unassigned(chosen[0], get)):
+            return f'actions/jobs/{selected}/rerun'
         return None
     missed = []
     for job in jobs:
@@ -71,17 +92,7 @@ def rerun_target(run, get):
             if job['steps'] or job['runner_id']:
                 return None
             continue
-        if (not PACKAGE.fullmatch(job['name']) or job['run_attempt'] != run['run_attempt']
-                or job['conclusion'] not in ('failure', 'cancelled') or job['runner_id'] not in (0, None)
-                or job['steps'] != []):
-            return None
-        # A check run ID is not necessarily the Actions job ID.
-        check = int(job['check_run_url'].rsplit('/', 1)[1])
-        notes = get(f'check-runs/{check}/annotations?per_page=100')
-        messages = [note['message'].strip().lower().rstrip('.') for note in notes]
-        if (len(notes) >= 100 or NOT_ACQUIRED not in messages
-                or any(m != NOT_ACQUIRED and not m.startswith('due to capacity constraints,')
-                       for m in messages)):
+        if job['run_attempt'] != run['run_attempt'] or not unassigned(job, get):
             return None
         missed.append(job['id'])
     if len(missed) == 1:
@@ -89,6 +100,40 @@ def rerun_target(run, get):
     if missed:
         return f'{path}/rerun-failed-jobs'
     return None
+
+
+def manual(event, api=request):
+    # Bind approval to the old source and attempt. Never use a fresh dispatch
+    # as a substitute for a job rerun or guess what to repeat after a timeout.
+    inputs = event['inputs']
+    repo = event['repository']
+    if event['ref'] != 'refs/heads/' + repo['default_branch']:
+        raise ValueError('Manual recovery requires the default branch')
+    for key in ('run_id', 'attempt', 'job_id'):
+        if not re.fullmatch(r'[1-9]\d{0,18}', inputs[key]):
+            raise ValueError('Expected positive run, attempt and job IDs')
+    if not re.fullmatch('[a-f0-9]{40}', inputs['source_sha']):
+        raise ValueError('Expected the original full source SHA')
+    path = 'actions/runs/' + inputs['run_id']
+    def get(endpoint):
+        return api('GET', endpoint)
+    def checked_run():
+        run = get(path)
+        if (not recoverable_run(run) or run['id'] != int(inputs['run_id'])
+                or run['run_attempt'] != int(inputs['attempt'])
+                or run['head_branch'] != repo['default_branch']
+                or run['head_repository']['full_name'] != repo['full_name']
+                or run['head_sha'] != inputs['source_sha']):
+            raise ValueError('Run changed or is not eligible for recovery')
+        return run
+    target = rerun_target(checked_run(), get, int(inputs['job_id']))
+    if not target:
+        raise ValueError('Job not confirmed unassigned in this run')
+    if inputs.get('apply') != 'true':
+        return 'Preview only: ' + target
+    checked_run()
+    api('POST', target)
+    return 'GitHub accepted selected job rerun'
 
 
 def recover(event, api=request, clock=time.monotonic, sleep=time.sleep):
@@ -141,4 +186,5 @@ def recover(event, api=request, clock=time.monotonic, sleep=time.sleep):
 
 
 if __name__ == '__main__':
-    print(recover(json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())))
+    event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
+    print(manual(event) if os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' else recover(event))

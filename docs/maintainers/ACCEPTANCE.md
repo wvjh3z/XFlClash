@@ -63,11 +63,11 @@
 
 Android原证书比对是当前明确要求；Windows/macOS签名、公证及Linux包签名分别按该批次已确认发布政策核对。没有采用签名的平台须记录实际状态及用户接受范围，不从Android要求推导“所有平台已有原签名”，也不因任务成功宣称已签名/公证。
 
-- Android必须对**最终APK**验签并比对本品牌原证书；GitHub正式链当前未自动做这项独立比对（REL-02），不能把签名配置或打包成功当验签。独立操作见[最终APK原证书验收](https://github.com/wvjh3z/proxy-suite-docs/blob/main/runbooks/DEVICE_ACCEPTANCE.md#最终apk原证书独立验收)，自动化另行实施。
+- Android必须对**最终APK**验签并比对本品牌原证书；新版正式入口按双 ABI 分别记录匹配结果（REL-02），还需确认所用密钥库确属原品牌。历史包或缺自动化证据时按[最终APK原证书验收](https://github.com/wvjh3z/proxy-suite-docs/blob/main/runbooks/DEVICE_ACCEPTANCE.md#最终apk原证书独立验收)复查。
 - Actions证据以实际到期时间为准，按MATERIALS转存；过期后缺失就保持缺口，不能用workflow声明的保留天数代替证据。
 - 派发或重跑前按[材料归档](MATERIALS.md#升级证据归档)保全两品牌恢复材料，`upload=false` 也要考虑完成后独立的草稿清理；每个包、符号、清单必须属于同一批次。
-- 目标是同品牌跨发布分支编号唯一且不回退；当前分支内回写不提供全局预留（REL-01）。自动化完成前只能在授权发布时按[编号核对步骤](WORKFLOWS.md#发布编号跨分支核对)核对所有已知分支/发布记录并串行分配，未知历史则标阻塞；不能宣称此人工检查解决了任意并发客户端的竞态。
+- 正式上传须提供同品牌预留记录（REL-01）、本批全部目标回执、远端资产回读结果及适用的回写结果。对未接入账本的入口按[编号核对步骤](WORKFLOWS.md#发布编号跨分支核对)人工串行协调，未知历史则标阻塞。
 
-REL-01/REL-02仍为未实现的自动化，不把文档门槛当实现。
+REL-01/REL-02 的实际上线验证范围见 [STATUS](https://github.com/wvjh3z/proxy-suite-docs/blob/main/STATUS.md#基线局部缺口与发布待办)。离线夹具和真实发布分开判断。
 
 **已明确授权的同号替换例外**：仅限用户明确指定的批次，不能推广为默认允许重用编号。品牌B VDS build36替换GitHub #148的范围与证据见[批次记录](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/brand-b-build36-vds-icon-replacement/README.md)。两个包的release均为brand_b@0.0.1+36，无法仅按release区分来源；应保留各自来源/批次、原签名验收和匹配符号，事件是否可由debug ID等进一步定位须实际核对，不直接断言符号混乱。同号不会触发更高版本提示，覆盖安装、缓存和设备行为需验收或记录用户接受范围；未增加全局编号或CI验签。

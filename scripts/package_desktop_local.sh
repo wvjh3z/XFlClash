@@ -268,6 +268,8 @@ if [ "${PLATFORM}" = "windows" ]; then
   WINDOWS_ARCH="${ARCH}"
   [ "${WINDOWS_ARCH}" != amd64 ] || WINDOWS_ARCH=x64
   python3 tool/windows_architecture.py --architecture "${WINDOWS_ARCH}" --bundle "build/windows/${WINDOWS_ARCH}/runner/Release"
+elif [ "${PLATFORM}" = "macos" ]; then
+  python3 tool/verify_macos_dmg.py
 fi
 python3 tool/check_fallback_assets.py
 
