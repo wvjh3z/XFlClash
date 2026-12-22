@@ -3,7 +3,10 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../storage/file_lookup.dart';
+import '../storage/profile_storage_failure.dart' show XbProfilePreparationFailure;
 import 'profile_recovery_owner.dart';
+
+export '../storage/profile_storage_failure.dart' show XbProfilePreparationFailure;
 
 /// A same-directory staged write. Never delete the destination to make room.
 /// Caller serializes writes and checks session ownership before publication.
@@ -402,14 +405,6 @@ class XbProfileFileWrite {
       return error;
     }
   }
-}
-
-class XbProfilePreparationFailure implements Exception {
-  const XbProfilePreparationFailure(this.cause, this.cleanupError);
-  final Object cause;
-  final Object cleanupError;
-  @override
-  String toString() => 'Profile staging failed; temporary cleanup also failed';
 }
 
 // A known permanent destination policy failure, not an OS sharing failure.

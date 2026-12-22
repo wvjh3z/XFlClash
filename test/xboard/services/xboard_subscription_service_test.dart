@@ -14,6 +14,7 @@ import 'package:fl_clash/xboard/models/bootstrap_payload.dart';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:drift/drift.dart' show CouldNotRollBackException;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' show RateLimitKind;
@@ -1134,6 +1135,32 @@ void main() {
         expect(port.profiles, isEmpty);
       },
     );
+
+    test('$brand full disk during commit survives a secondary rollback failure', () async {
+      var downloads = 0;
+      final enc = encWith(_StubAdapter((_) async {
+        downloads++;
+        return _plain(cipher);
+      }));
+      final results = <XbSyncOutcome>[];
+      final sync = sut(enc, flavorId: brand, retryDelays: [Duration.zero],
+          onOutcome: (result, _) => results.add(result));
+      port.writeError = CouldNotRollBackException(
+        SqliteException(extendedResultCode: 13, message: 'full', causingStatement: 'COMMIT'),
+        StackTrace.current,
+        SqliteException(extendedResultCode: 1, message: 'no active transaction'),
+      );
+      final outcome = await sync.sync();
+      await pumpEventQueue();
+      expect(outcome, XbSyncOutcome.storageFull);
+      expect(results, [outcome]);
+      expect(downloads, 1);
+      final id = (await db.allRows()).single.profileId;
+      port.writeError = null;
+      expect(await sync.sync(force: true), XbSyncOutcome.ok);
+      expect(port.profiles.keys, [id]);
+      expect((await db.allRows()).single.profileId, id);
+    });
 
     test('$brand failed write keeps reservation and retry reuses it', () async {
       final enc = encWith(_StubAdapter((_) async => _plain(cipher)));

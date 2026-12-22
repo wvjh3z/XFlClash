@@ -5,6 +5,7 @@
 library;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:fl_clash/xboard/widgets/xb_text_input.dart';
 
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 
@@ -346,7 +347,7 @@ class XbEmailAccountField extends StatelessWidget {
       // Keep the prefix in the same subtree even when typing @ hides the picker.
       return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
-          Expanded(child: TextField(controller: prefixController,
+          Expanded(child: xbTextInput(controller: prefixController,
             enabled: enabled,
             keyboardType: TextInputType.emailAddress,
             decoration: const InputDecoration(labelText: '邮箱账号'))),
@@ -394,7 +395,7 @@ class XbVerifyCodeField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final input = TextField(
+    final input = xbTextInput(
       controller: controller, keyboardType: TextInputType.number, maxLength: 6,
       decoration: const InputDecoration(labelText: '邮箱验证码', counterText: ''),
     );

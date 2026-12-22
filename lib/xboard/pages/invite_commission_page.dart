@@ -10,6 +10,7 @@ library;
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:fl_clash/xboard/widgets/xb_text_input.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/xb_invite.dart';
@@ -1136,7 +1137,7 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
                 Text('¥', style: TextStyle(fontSize: 14.5, color: t.onv)),
                 const SizedBox(width: 4),
                 Expanded(
-                  child: TextField(
+                  child: xbTextInput(
                     controller: _amount,
                     enabled: !_submitting,
                     keyboardType: const TextInputType.numberWithOptions(

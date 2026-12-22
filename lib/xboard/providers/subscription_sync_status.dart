@@ -4,7 +4,7 @@ import 'auth_state_provider.dart';
 
 typedef SubscriptionSyncStatus = ({int revision, XbSyncOutcome outcome});
 
-enum NodeReadPhase { idle, loading, failed, refreshQueued, waitingForCore, coreUnavailable }
+enum NodeReadPhase { idle, loading, failed, storageFull, refreshQueued, waitingForCore, coreUnavailable }
 final nodeReadPhaseProvider = NotifierProvider<NodeReadPhaseNotifier, NodeReadPhase>(NodeReadPhaseNotifier.new);
 class NodeReadPhaseNotifier extends Notifier<NodeReadPhase> {
   DateTime? _changedAt;
@@ -24,7 +24,8 @@ class NodeReadPhaseNotifier extends Notifier<NodeReadPhase> {
   void set(NodeReadPhase phase, {XbSyncOutcome? outcome}) {
     final now = DateTime.now();
     _changedAt = now;
-    if (phase == NodeReadPhase.failed || phase == NodeReadPhase.coreUnavailable) {
+    if (phase == NodeReadPhase.failed || phase == NodeReadPhase.storageFull ||
+        phase == NodeReadPhase.coreUnavailable) {
       _lastFailure = (phase: phase, at: now);
     }
     _outcome = outcome;
@@ -48,6 +49,10 @@ class SubscriptionSyncStatusNotifier extends Notifier<SubscriptionSyncStatus?> {
 
   void publish(XbSyncOutcome outcome, int revision) {
     if (ref.read(authStateProvider.notifier).sessionRevision != revision) return;
+    if (outcome == XbSyncOutcome.storageFull) {
+      ref.read(nodeReadPhaseProvider.notifier).set(NodeReadPhase.storageFull, outcome: outcome);
+      return;
+    }
     if (outcome == XbSyncOutcome.refreshQueued) {
       ref.read(nodeReadPhaseProvider.notifier).set(NodeReadPhase.refreshQueued);
       return;

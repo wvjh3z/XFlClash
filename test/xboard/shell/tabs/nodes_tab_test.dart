@@ -1,7 +1,9 @@
 /// W4.1·W4.2 — NodesTab 单测（游客 / 空态；populated 留 W6.4 集成冒烟）。
 library;
 
+import 'dart:async';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart' show StateProvider;
@@ -9,6 +11,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/providers/action.dart' show CoreAction, coreActionProvider;
 import 'package:fl_clash/providers/app.dart' show coreStatusProvider, groupsProvider, initProvider;
 import 'package:fl_clash/models/models.dart' show ProxiesTabState, Group, Proxy, PatchClashConfig;
 import 'package:fl_clash/providers/state.dart';
@@ -31,6 +34,19 @@ class _FakeAuth extends AuthStateNotifier {
   final AuthState _initial;
   @override
   AuthState build() => _initial;
+}
+
+class _RestartCore extends CoreAction {
+  int calls = 0;
+  final first = Completer<bool>();
+
+  @override
+  Future<bool> restartCore() async {
+    calls++;
+    if (calls == 1) return first.future;
+    ref.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+    return true;
+  }
 }
 
 ProxiesTabState _emptyTab() => const ProxiesTabState(
@@ -456,6 +472,49 @@ void main() {
     await tester.pump();
     expect(find.text('线路刷新已排队'), findsOneWidget);
     expect(find.text('正在获取线路'), findsNothing);
+  });
+
+  testWidgets('Windows 断核只手动重启一次，失败可重试，已连回时拒绝迟到点击', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final core = _RestartCore();
+    await pumpNodes(tester, auth: AuthState.authenticated, extraOverrides: [
+      coreActionProvider.overrideWith(() => core),
+      userProfileProvider.overrideWith((_) async => const XbDomainSubscription(
+        email: 'fixture@example.invalid', uuid: 'fixture', planId: 1, totalBytes: 100, usedBytes: 0,
+      )),
+    ]);
+    final c = ProviderScope.containerOf(tester.element(find.byType(NodesTab)));
+    c.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+    c.read(subscriptionSyncStatusProvider.notifier).publish(
+      XbSyncOutcome.waitingForCore, c.read(authStateProvider.notifier).sessionRevision,
+    );
+    await tester.pump();
+    final button = find.text('重启内核');
+    expect(button, findsNothing);
+    c.read(initProvider.notifier).value = true;
+    await tester.pump();
+    expect(button, findsOneWidget);
+    c.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+    await tester.tap(button);
+    expect(core.calls, 0);
+    c.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+    await tester.pump();
+    await tester.tap(button);
+    await tester.tap(button);
+    await tester.pump();
+    expect(core.calls, 1);
+    expect(find.text('重启中…'), findsOneWidget);
+    core.first.completeError(StateError('fixture'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await tester.pump();
+    expect(core.calls, 2);
+    expect(button, findsNothing);
+    expect(c.read(coreStatusProvider), CoreStatus.connected);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('空列表且资料读取失败不引导购买', (tester) async {

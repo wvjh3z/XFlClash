@@ -4,10 +4,11 @@ import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:drift/drift.dart'
-    show QueryExecutorUser, QueryExecutor, OpeningDetails, driftRuntimeOptions;
+    show CouldNotRollBackException, QueryExecutorUser, QueryExecutor, OpeningDetails, driftRuntimeOptions;
 import 'package:fl_clash/database/database.dart';
 import 'package:fl_clash/models/profile.dart';
 import 'package:fl_clash/xboard/services/profile_sync_port.dart';
+import 'package:fl_clash/xboard/services/xb_profile_file_write.dart' show XbProfilePreparationFailure;
 import 'package:fl_clash/xboard/storage/profile_database_access.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -51,7 +52,22 @@ void main() {
     );
   }
 
-  for (final code in [6, 517, 19, 8, 10, 11]) {
+  test('full storage uses the primary failure, never rollback text or a busy retry', () async {
+    final busy = SqliteException(extendedResultCode: 5, message: 'database or disk is full');
+    final full = SqliteException(extendedResultCode: 13, message: 'fixture');
+    final rollback = CouldNotRollBackException(busy, StackTrace.current, full);
+    expect(profileStorageFull(rollback), isFalse);
+    expect(profileStorageFull(XbProfilePreparationFailure(full, busy)), isTrue);
+    expect(profileStorageFull(XbProfilePreparationFailure(busy, full)), isFalse);
+    expect(profileStorageFull(CouldNotRollBackException(full, StackTrace.current, busy)), isTrue);
+    expect(profileStorageFull(FileSystemException('fixture', '', OSError('fixture', Platform.isWindows ? 112 : 28))), isTrue);
+    expect(profileStorageFull(const FileSystemException('full', '', OSError('fixture', 5))), isFalse);
+    await expectLater(retryProfileDatabaseWrite(() async => throw rollback,
+      ensureCurrent: () {}, wait: (_) async => fail('never replay a transaction')),
+      throwsA(same(rollback)));
+  });
+
+  for (final code in [6, 517, 19, 8, 10, 11, 13]) {
     test('code $code is not retried or swallowed', () async {
       var attempts = 0;
       final error = SqliteException(

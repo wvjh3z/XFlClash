@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:ui' show AppLifecycleState;
+import 'package:flutter/foundation.dart' show TargetPlatform, debugDefaultTargetPlatformOverride;
+import 'package:flutter/services.dart' show MethodChannel, PlatformException, StandardMethodCodec;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fl_clash/providers/state.dart';
@@ -28,6 +31,14 @@ class _NetworkStream extends FakeConnectivity {
 
   var events = StreamController<List<ConnectivityResult>>.broadcast();
   int subscriptions = 0;
+  int checks = 0;
+  Completer<List<ConnectivityResult>>? pendingCheck;
+
+  @override
+  Future<List<ConnectivityResult>> checkConnectivity() {
+    checks++;
+    return pendingCheck?.future ?? super.checkConnectivity();
+  }
 
   @override
   Stream<List<ConnectivityResult>> get onConnectivityChanged {
@@ -43,6 +54,110 @@ class _NetworkStream extends FakeConnectivity {
 }
 
 void main() {
+  testWidgets('Windows: failed EventChannel activation recovers without stream error or done', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const channel = MethodChannel('dev.fluttercommunity.plus/connectivity_status');
+    const query = MethodChannel('dev.fluttercommunity.plus/connectivity');
+    final calls = <String>[];
+    var network = 'none';
+    messenger.setMockMethodCallHandler(query, (call) async {
+      calls.add(call.method);
+      return [network];
+    });
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      if (calls.length == 2 && call.method == 'listen') {
+        throw PlatformException(code: '0', message: 'NetworkManager::StartListen');
+      }
+      return null;
+    });
+    final container = ProviderContainer();
+    try {
+      container.listen(xboardConnectivityProvider, (_, _) {});
+      await tester.pump();
+      expect((tester.takeException() as PlatformException).message, 'NetworkManager::StartListen');
+      expect(container.read(isOfflineProvider), isTrue);
+      network = 'wifi';
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(seconds: 1));
+      expect(calls, ['check', 'listen', 'cancel', 'check', 'listen']);
+      expect(container.read(isOfflineProvider), isFalse);
+      Future<void> emit(String value) async {
+        await messenger.handlePlatformMessage(channel.name,
+            const StandardMethodCodec().encodeSuccessEnvelope([value]), (_) {});
+        await tester.pump();
+      }
+      await emit('wifi');
+      await tester.pump(const Duration(minutes: 2));
+      expect(calls.length, 5, reason: 'a healthy quiet interface must stay subscribed');
+      await emit('none');
+      expect(container.read(isOfflineProvider), isTrue);
+    } finally {
+      container.dispose();
+      await tester.pump();
+    }
+    expect(calls.last, 'cancel');
+  });
+
+  testWidgets('Windows: silent activation retries are bounded and a late first event still works', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final hardware = _NetworkStream();
+    final container = ProviderContainer(overrides: [
+      xboardConnectivityClientProvider.overrideWithValue(hardware),
+    ]);
+    try {
+      container.listen(xboardConnectivityProvider, (_, _) {});
+      await tester.pump();
+      for (var i = 0; i < 65; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(hardware.subscriptions, 4);
+      expect(hardware.checks, 5);
+      expect(hardware.events.hasListener, isTrue);
+      hardware.goWifi();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(hardware.checks, 6);
+      expect(container.read(isOfflineProvider), isFalse);
+      final delayed = hardware.pendingCheck = Completer<List<ConnectivityResult>>();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      hardware.events.add(const [ConnectivityResult.none]);
+      await tester.pump();
+      delayed.complete(const [ConnectivityResult.wifi]);
+      await tester.pump();
+      expect(container.read(isOfflineProvider), isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump(const Duration(minutes: 1));
+      expect(hardware.checks, 7, reason: 'native event retires the resume fallback');
+      expect(hardware.subscriptions, 4);
+    } finally {
+      container.dispose();
+      await hardware.close();
+    }
+  });
+
+  testWidgets('Windows: disposing before the initial event cancels its deadline', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final hardware = _NetworkStream();
+    final container = ProviderContainer(overrides: [
+      xboardConnectivityClientProvider.overrideWithValue(hardware),
+    ]);
+    container.listen(xboardConnectivityProvider, (_, _) {});
+    await tester.pump();
+    container.dispose();
+    await tester.pump(const Duration(minutes: 1));
+    expect(hardware.subscriptions, 1);
+    expect(hardware.events.hasListener, isFalse);
+    await hardware.close();
+  });
+
   testWidgets('stream errors do not lose offline or the next Wi-Fi event', (tester) async {
     final hardware = _NetworkStream();
     final race = _Race();

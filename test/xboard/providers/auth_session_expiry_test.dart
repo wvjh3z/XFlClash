@@ -3,6 +3,10 @@ library;
 
 import 'dart:async';
 
+import 'package:fl_clash/core/desktop/model.dart';
+import 'package:fl_clash/enum/enum.dart' show CoreStatus;
+import 'package:fl_clash/providers/action.dart';
+import 'package:fl_clash/providers/app.dart' show coreStatusProvider, initProvider;
 import 'package:fl_clash/xboard/providers/auth_expiry_notice_provider.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
@@ -13,12 +17,43 @@ import 'package:fl_clash/xboard/shell/adapters/xb_nodes_adapter.dart';
 import 'package:fl_clash/xboard/shell/widgets/xb_login_progress.dart';
 import 'package:fl_clash/xboard/util/pii_mask.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
 import 'package:material_ui/material_ui.dart';
 import 'package:mocktail/mocktail.dart';
 
 class _Sdk extends Mock implements sdk.XBoardSDK {}
+
+class _Core extends CoreAction {
+  int launches = 0;
+  @override
+  Future<void> initCore() async {}
+
+  @override
+  Future<CoreLifecycleResult> restartLifecycle() async {
+    launches++;
+    return const CoreLifecycleResult(revision: 1, outcome: CoreLifecycleOutcome.applied);
+  }
+}
+
+class _Setup extends SetupAction {
+  int applies = 0;
+  final starts = <bool>[];
+
+  @override
+  Future<bool> applyProfile({bool silence = false, bool force = false,
+      Future<void> Function()? preloadInvoke}) async {
+    applies++;
+    return true;
+  }
+
+  @override
+  Future<bool> setRunning(bool running, {bool initialize = false}) async {
+    starts.add(running);
+    return false;
+  }
+}
 
 class _Subscriptions extends Mock implements XboardSubscriptionService {}
 
@@ -59,7 +94,7 @@ class _Fixture {
   final cleanedOwners = <String>[];
   bool subscriptionDisposed = false;
 
-  _Fixture() {
+  _Fixture({_Core? core, _Setup? setup}) {
     when(() => instance.authSession).thenAnswer((_) => snapshot);
     when(() => instance.authSessionChanges).thenAnswer((_) => changes.stream);
     when(() => instance.getToken()).thenAnswer((_) async => token);
@@ -71,6 +106,8 @@ class _Fixture {
     });
     container = ProviderContainer(
       overrides: [
+        if (core != null) coreActionProvider.overrideWith(() => core),
+        if (setup != null) setupActionProvider.overrideWith(() => setup),
         xboardServiceProvider.overrideWithValue(service),
         xbNodesAdapterProvider.overrideWithValue(_NoRoutes()),
         userProfileProvider.overrideWith((_) => Completer<Never>().future),
@@ -188,6 +225,30 @@ void main() {
     expect(progress, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final scenario in ['stale-sdk', 'stopped', 'resume-denied']) {
+    test('Windows 重启内核保留会话和原启动意图：$scenario', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final core = _Core();
+      final setup = _Setup();
+      final fixture = _Fixture(core: core, setup: setup);
+      addTearDown(fixture.close);
+      await fixture.signInA();
+      final revision = fixture.auth.sessionRevision;
+      final c = fixture.container;
+      c.read(initProvider.notifier).value = true;
+      c.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+      if (scenario == 'stale-sdk') fixture.saveB();
+      if (scenario == 'resume-denied') c.read(setupActionProvider.notifier).resumeOnRestart();
+      final result = await c.read(xbCoreRestartProvider.notifier).restart(revision);
+      expect(core.launches, scenario == 'stale-sdk' ? 0 : 1);
+      expect(setup.applies, scenario == 'stopped' ? 1 : 0);
+      expect(setup.starts, scenario == 'resume-denied' ? [true] : isEmpty);
+      expect(result, scenario == 'stale-sdk' ? null : scenario == 'stopped');
+      expect(c.read(xbCoreRestartProvider), isFalse);
+    });
+  }
 
   test('同一SDK快照重复完成认证不换业务世代或重复清理', () async {
     await f.signInA();

@@ -26,6 +26,9 @@ import unittest
 
 
 WINDOWS_CMAKE = Path(__file__).resolve().parents[2] / "windows" / "CMakeLists.txt"
+WEBVIEW_FIXTURE = Path(__file__).parent / "fixtures/inappwebview_windows_0_6_0"
+WEBVIEW_INPUTS = ("in_app_webview_manager.h", "in_app_webview_manager.cpp",
+                  "in_app_webview.h", "in_app_webview.cpp")
 OLD_LOADER = b"OLD_DLL\n"
 NEW_LOADER = b"NEW_DLL\n"
 MUTEX_COMPAT_DEFINITION = "_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR"
@@ -133,10 +136,9 @@ class WindowsLoaderInstallTest(unittest.TestCase):
         )
         # Supply the immutable ownership inputs consumed by the real overlay.
         # Target sources below stay small compiler/loader fixtures.
-        ownership_fixture = Path(__file__).parent / "fixtures/inappwebview_windows_0_6_0"
-        for name in ("in_app_webview_manager.h", "in_app_webview_manager.cpp"):
+        for name in WEBVIEW_INPUTS:
             write_file(source / "in_app_webview" / name,
-                       (ownership_fixture / name).read_bytes())
+                       (WEBVIEW_FIXTURE / name).read_bytes())
         write_file(
             source / "flutter" / "CMakeLists.txt",
             """set(FLUTTER_ICU_DATA_FILE "${CMAKE_CURRENT_LIST_DIR}/icudtl.dat" PARENT_SCOPE)

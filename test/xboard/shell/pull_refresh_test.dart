@@ -482,6 +482,22 @@ void main() {
     expect(find.text('可用测试节点', findRichText: true), findsNothing);
   });
 
+  testWidgets('节点：空间不足保留旧节点，释放后立即重试', (tester) async {
+    final f = _Fixture();
+    when(() => f.sync.sync(force: true)).thenAnswer((_) async =>
+        ++f.syncCalls == 1 ? XbSyncOutcome.storageFull : XbSyncOutcome.ok);
+    await _pump(tester, page: _Page.nodes, fixture: f);
+    await tester.tap(findActionLabel('刷新节点'));
+    await _finishAnimations(tester);
+    expect(find.text('可用测试节点', findRichText: true), findsOneWidget);
+    expect(find.text('存储空间不足，请释放空间后刷新节点'), findsOneWidget);
+    expect(_cooldown(true), findsNothing);
+    await tester.tap(findActionLabel('刷新节点'));
+    await _finishAnimations(tester);
+    expect(f.syncCalls, 2);
+    expect(_cooldown(true), findsOneWidget);
+  });
+
   testWidgets('节点：同步失败保留旧节点，仅按钮可立即重试', (tester) async {
     final f = _Fixture();
     when(() => f.sync.sync(force: true)).thenAnswer((_) async {

@@ -59,7 +59,7 @@ final class XboardConnectivityProvider
 }
 
 String _$xboardConnectivityHash() =>
-    r'b38d688831c413b9be6ccdbeed97bffd84165740';
+    r'65a8339eec92726e5df5d6d55e4737841dfa865f';
 
 /// 仅明确的单项 `none` 视为离线。
 ///

@@ -24,6 +24,7 @@ import 'package:fl_clash/xboard/shell/tabs/nodes/nodes_tab.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/xb_node_group.dart';
 import 'package:fl_clash/xboard/shell/xboard_app_shell.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
 import 'package:material_ui/material_ui.dart';
@@ -34,6 +35,18 @@ import '_net_detection_stub.dart';
 class _Service extends Mock implements XboardService {}
 
 class _Sync extends Mock implements XboardSubscriptionService {}
+
+class _Restart extends CoreAction {
+  int calls = 0;
+  final done = Completer<bool>();
+
+  @override
+  Future<bool> restartCore() {
+    calls++;
+    ref.read(coreStatusProvider.notifier).value = CoreStatus.connecting;
+    return done.future;
+  }
+}
 
 class _NodeActions extends ProxiesAction {
   final selections = <String>[];
@@ -131,6 +144,8 @@ void main() {
         'offline',
         'waiting',
         'core-unavailable',
+        'storage-full',
+        if (desktop) 'windows-restart',
         'failed-then-disconnected',
         'idle-then-disconnected',
         'back',
@@ -150,6 +165,11 @@ void main() {
           t,
         ) async {
           final oldError = ErrorWidget.builder;
+          final restart = _Restart();
+          if (scenario == 'windows-restart') {
+            debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+            addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          }
           t.view.devicePixelRatio = 1;
           t.view.physicalSize = desktop
               ? const Size(1180, 780)
@@ -228,6 +248,7 @@ void main() {
           final c = ProviderContainer(
             overrides: [
               xboardServiceProvider.overrideWithValue(service),
+              if (scenario == 'windows-restart') coreActionProvider.overrideWith(() => restart),
               isMobileViewProvider.overrideWith((_) => !desktop),
               subscriptionServiceProvider.overrideWithValue(sync),
               userProfileProvider.overrideWith((_) => profile.future),
@@ -762,6 +783,36 @@ void main() {
             }
             expect(find.text('已同步'), findsOneWidget);
             expect(inDialog('套餐已同步，线路就绪后可连接。'), findsOneWidget);
+            if (scenario == 'windows-restart') {
+              c.read(initProvider.notifier).value = true;
+              c.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+              outcome(XbSyncOutcome.waitingForCore);
+              await t.pump();
+              await t.tap(inDialog('重启内核'));
+              await t.pump();
+              expect(inDialog('重启中…'), findsOneWidget);
+              expect(restart.calls, 1);
+              expect(requests, 0);
+              expect(setup.starts, isEmpty);
+              await auth.logout();
+              restart.done.completeError(StateError('previous session'));
+              await t.pump();
+              expect(find.textContaining('内核恢复未完成'), findsNothing);
+              expect(find.text('重启内核'), findsNothing);
+              return;
+            }
+            if (scenario == 'storage-full') {
+              outcome(XbSyncOutcome.storageFull);
+              await t.pump();
+              expect(inDialog('本机存储空间不足'), findsOneWidget);
+              expect(inDialog('请释放空间后重试。若仍失败，请完全退出客户端后重新打开。'), findsOneWidget);
+              expect(inDialog('请检查网络连接后重试。'), findsNothing);
+              await t.tap(inDialog('重新获取线路'));
+              await t.pump();
+              expect(requests, 1);
+              retry.complete(XbSyncOutcome.ok);
+              return;
+            }
             if (scenario.endsWith('-then-disconnected')) {
               c.read(initProvider.notifier).value = true;
               c.read(coreStatusProvider.notifier).value = CoreStatus.connected;

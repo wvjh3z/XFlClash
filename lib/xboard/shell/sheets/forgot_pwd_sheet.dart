@@ -5,6 +5,7 @@
 library;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:fl_clash/xboard/widgets/xb_text_input.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:fl_clash/xboard/models/xb_result.dart';
@@ -119,7 +120,7 @@ class _ForgotPwdSheetState extends ConsumerState<ForgotPwdSheet>
           onSend: ready && !submitting ? sendCode : null,
         ),
         const SizedBox(height: 12),
-        TextField(
+        xbTextInput(
           controller: _pwCtrl,
           obscureText: _obscure,
           decoration: InputDecoration(

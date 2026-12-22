@@ -1,6 +1,6 @@
 /// 形态 A 网络检测适配器（出口 IP，spec `xboard-form-a-ui-revamp` / W3）。
 ///
-/// 首页使用九源 Dart 竞速；宿主路由变化只负责触发刷新，不等待 Core IP 探测。
+/// 首页使用八源 Dart 竞速；宿主路由变化只负责触发刷新，不等待 Core IP 探测。
 library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';

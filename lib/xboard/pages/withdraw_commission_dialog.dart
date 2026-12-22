@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:fl_clash/xboard/widgets/xb_text_input.dart';
 
 import '../models/xb_domain_error.dart';
 import '../models/xb_result.dart';
@@ -567,7 +568,7 @@ class _WithdrawCommissionDialogState
             ),
           ),
           SizedBox(height: 8 + 4 * space),
-          _payoutField(context, '收款账户', child: TextField(
+          _payoutField(context, '收款账户', child: xbTextInput(
             controller: _account,
             enabled: editing,
             autocorrect: false,

@@ -64,7 +64,6 @@ const xbLegacyExitIpSources = [
 
 const xbHomeExitIpSources = [
   ...xbLegacyExitIpSources,
-  XbExitIpSource.trace('https://chatgpt.com/cdn-cgi/trace'),
   XbExitIpSource.trace('https://www.cloudflare.com/cdn-cgi/trace'),
 ];
 

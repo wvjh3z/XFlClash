@@ -7,6 +7,7 @@ library;
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:fl_clash/xboard/widgets/xb_text_input.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../widgets/xb_async_view.dart';
@@ -680,7 +681,7 @@ class _PlanDetailPageState extends ConsumerState<PlanDetailPage> {
                   ),
                   child: child,
                 ),
-                child: TextField(
+                child: xbTextInput(
                   controller: _couponController,
                   focusNode: _couponFocus,
                   enabled: enabled,

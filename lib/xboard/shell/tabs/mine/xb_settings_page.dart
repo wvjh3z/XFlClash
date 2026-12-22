@@ -14,6 +14,7 @@ library;
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
+import 'package:fl_clash/xboard/widgets/xb_text_input.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:fl_clash/xboard/widgets/xb_components.dart';
@@ -82,7 +83,7 @@ class _XbSettingsPageState extends ConsumerState<XbSettingsPage> {
                     maxWidth: 268,
                     maxHeight: 40,
                   ),
-                  child: TextField(
+                  child: xbTextInput(
                     controller: _search,
                     onChanged: (_) => _updateSearch(),
                     style: TextStyle(fontSize: 13, color: t.on),

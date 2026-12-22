@@ -29,6 +29,7 @@ import '../models/xb_domain_error.dart';
 import '../models/xb_result.dart';
 import '../sdk/xboard_service.dart';
 import '../storage/profile_mutation_queue.dart';
+import '../storage/profile_storage_failure.dart' show profileStorageFull;
 import '../util/pii_mask.dart';
 import 'encrypted_subscription_service.dart';
 import 'profile_sync_port.dart';
@@ -36,7 +37,7 @@ import 'sentry_bootstrap.dart';
 
 /// R7 同步结果（供 UI/调用方判定，error 静默不抛）。
 ///
-/// 状态全部由加密订阅端点的服务端真相决定（插件错误码，token-in-URL 不依赖登录 JWT）：
+/// 套餐限制由加密订阅端点决定；本地存储失败不改变已确认的套餐状态。
 /// 40304→[subscriptionExpired]、40305→[noSubscription]、40307→[trafficExhausted]、
 /// 明确 40301/40302/40303→[authExpired]；裸 HTTP 拒绝不认定 API 会话失效。
 enum XbSyncOutcome {
@@ -49,6 +50,7 @@ enum XbSyncOutcome {
   coreUnavailable,
   confirmationPending,
   refreshQueued,
+  storageFull,
   failed,
   skipped,
 }
@@ -514,7 +516,7 @@ class XboardSubscriptionService {
       _transportFailure = false;
       outcome = _pendingConfirmation == null ? XbSyncOutcome.failed : XbSyncOutcome.confirmationPending;
     } catch (e, s) {
-      outcome = XbSyncOutcome.failed; // 永不抛。
+      outcome = profileStorageFull(e) ? XbSyncOutcome.storageFull : XbSyncOutcome.failed;
       // #2 监测：网络/业务失败已在 _doSync 内归一为 outcome（不抛），故能到这里 = 未预期异常
       // （蓝图外的 throw）→ 上报 Sentry。dsn 空 → no-op；Sentry 按 fingerprint 去重不刷屏。
       SentryBootstrap.captureException(
@@ -822,6 +824,7 @@ class XboardSubscriptionService {
             return XbSyncOutcome.skipped;
           }
           _retryable = e is ProfileValidationUnavailable;
+          final full = profileStorageFull(e);
           // Reuse the existing finite retry budget and owner/revision guards.
           // Report the real core failure when retries are exhausted; invalid
           // configuration and filesystem errors are never re-downloaded here.
@@ -829,9 +832,10 @@ class XboardSubscriptionService {
             SentryBootstrap.captureException(
               e is ProfileValidationUnavailable ? e.cause : e,
               stackTrace: s,
-              where: 'subscription putProfile (validation/persistence)',
+              where: full ? 'subscription storage full: $_stage' : 'subscription putProfile (validation/persistence)',
             );
           }
+          if (full) return XbSyncOutcome.storageFull;
           return _retryable ? XbSyncOutcome.coreUnavailable : XbSyncOutcome.failed;
         }
 

@@ -20,14 +20,67 @@ import ast
 import os
 
 try:
-    from .windows_loader_install_test import find_cmake, write_file
+    from .windows_loader_install_test import WEBVIEW_FIXTURE as FIXTURE, WEBVIEW_INPUTS as PINNED, find_cmake, write_file
 except ImportError:
-    from windows_loader_install_test import find_cmake, write_file
+    from windows_loader_install_test import WEBVIEW_FIXTURE as FIXTURE, WEBVIEW_INPUTS as PINNED, find_cmake, write_file
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-FIXTURE = Path(__file__).parent / 'fixtures/inappwebview_windows_0_6_0'
 HELPER = ROOT / 'windows/xboard_webview_shutdown.cmake'
+
+# Exercise the exact reply lambdas from the overlay. Reuse an address with a
+# new view so an old callback is observable without dereferencing freed storage.
+REPLIES = r'''
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+namespace flutter {
+struct EncodableValue : std::variant<std::string> {
+  bool IsNull() const { return false; }
+};
+}
+struct WebViewChannelDelegate {
+  struct CallJsHandlerCallback {
+    std::function<void(std::optional<const flutter::EncodableValue*>)> defaultBehaviour;
+    std::function<void(const std::string&, const std::string&, const flutter::EncodableValue*)> error;
+  };
+};
+const std::string JAVASCRIPT_BRIDGE_NAME = "test";
+struct ContentWorld { static int page() { return 0; } };
+void debugLog(const std::string&) {}
+std::string replace_all_copy(std::string s, const char*, const char*) { return s; }
+struct InAppWebView {
+  // MEMBER
+  int replies = 0;
+  void evaluateJavascript(const std::string&, int, std::nullptr_t) { ++replies; }
+  auto dispatch(int callHandlerID) {
+    // BRIDGE
+    return callback;
+  }
+  ~InAppWebView() {
+    // INVALIDATE
+  }
+};
+int main() {
+  std::optional<InAppWebView> slot;
+  auto& first = slot.emplace();
+  auto success = first.dispatch(1);
+  auto failure = first.dispatch(2);
+  auto other = std::make_unique<InAppWebView>();
+  auto independent = other->dispatch(1);
+  auto& replacement = slot.emplace();
+  success->defaultBehaviour(std::nullopt);
+  failure->error("closed", "test", nullptr);
+  if (replacement.replies != 0) return 74;
+  independent->defaultBehaviour(std::nullopt);
+  if (other->replies != 1) return 75;
+  replacement.dispatch(1)->defaultBehaviour(std::nullopt);
+  replacement.dispatch(2)->error("live", "test", nullptr);
+  return replacement.replies == 2 ? 0 : 76;
+}
+'''
 
 API = r'''
 #pragma once
@@ -160,7 +213,7 @@ class WebViewShutdownTests(unittest.TestCase):
 
     def fixture(self, *, patched=True, crlf=False, brand='brand_a', drift=None):
         plugin = self.source / 'plugin'
-        for name in ('in_app_webview_manager.h', 'in_app_webview_manager.cpp'):
+        for name in PINNED:
             data = (FIXTURE / name).read_text(encoding='utf-8')
             if drift == name:
                 data += '\n// upstream changed\n'
@@ -239,8 +292,37 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/sources-$<CONFIG>.txt"
                 result = self.run_command([program, str(resources), *mode], expected=73)
                 self.assertIn('late COM teardown', result.stderr)
 
+    def test_delayed_bridge_replies_cannot_target_a_replacement_view(self):
+        self.fixture()
+        self.configure()
+        for patched in (False, True):
+            folder = self.build / 'xboard_webview_shutdown/in_app_webview' if patched else FIXTURE
+            cpp = (folder / 'in_app_webview.cpp').read_text(encoding='utf-8')
+            header = (folder / 'in_app_webview.h').read_text(encoding='utf-8')
+            bridge = cpp[cpp.index('auto callback = std::make_unique<WebViewChannelDelegate::CallJsHandlerCallback>'):
+                         cpp.index('channelDelegate->onCallJsHandler(')]
+            member = '\n'.join(line for line in header.splitlines() if 'xbViewLifetime_' in line)
+            destructor = cpp.split('InAppWebView::~InAppWebView()', 1)[1].split('userContentController = nullptr;', 1)[0]
+            invalidate = '\n'.join(line for line in destructor.splitlines() if 'xbViewLifetime_' in line)
+            probe = REPLIES.replace('// MEMBER', member).replace('// INVALIDATE', invalidate).replace('// BRIDGE', bridge)
+            src = self.root / f'probe-{patched}'
+            write_file(src / 'probe.cpp', probe)
+            write_file(src / 'CMakeLists.txt', '''
+cmake_minimum_required(VERSION 3.14)
+project(BridgeReply CXX)
+add_executable(probe probe.cpp)
+target_compile_features(probe PRIVATE cxx_std_17)
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/program-$<CONFIG>.txt" CONTENT "$<TARGET_FILE:probe>")
+''')
+            build = src / 'build'
+            self.run_command([self.cmake, '-S', str(src), '-B', str(build), '-DCMAKE_BUILD_TYPE=Release'])
+            self.run_command([self.cmake, '--build', str(build), '--config', 'Release'])
+            program = (build / 'program-Release.txt').read_text(encoding='utf-8')
+            self.run_command([program], expected=0 if patched else 74)
+        self.assert_source_unchanged()
+
     def test_dependency_drift_is_a_configuration_failure(self):
-        for name in ('in_app_webview_manager.h', 'in_app_webview_manager.cpp'):
+        for name in PINNED:
             with self.subTest(file=name):
                 self.fixture(drift=name)
                 result = self.configure(expected=1)
@@ -365,7 +447,7 @@ include("{HELPER.as_posix()}")
                 for relative in re.findall(r'"([^"\n]+\.(?:h|cpp|cc))"', upstream):
                     if '$' not in relative:
                         write_file(plugin / relative, '// configure-only fixture\n')
-                for name in ('in_app_webview_manager.h', 'in_app_webview_manager.cpp'):
+                for name in PINNED:
                     write_file(plugin / 'in_app_webview' / name, (FIXTURE / name).read_bytes())
                 write_file(plugin / 'CMakeLists.txt', upstream)
                 write_file(self.source / 'CMakeLists.txt', f'''

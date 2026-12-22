@@ -50,6 +50,7 @@ String xbSupportDiagnostic(WidgetRef ref) {
     },
     NodeReadPhase.loading => '同步中',
     NodeReadPhase.failed => '同步失败',
+    NodeReadPhase.storageFull => '本机存储空间不足',
     NodeReadPhase.refreshQueued => '等待刷新',
     NodeReadPhase.waitingForCore => '等待内核',
     NodeReadPhase.coreUnavailable => '内核暂不可用',
@@ -85,7 +86,11 @@ String xbSupportDiagnostic(WidgetRef ref) {
     if (sync.lastFailure case final failure?)
       (
         failure.at,
-        failure.phase == NodeReadPhase.failed ? '订阅同步失败' : '订阅校验时内核暂不可用',
+        switch (failure.phase) {
+          NodeReadPhase.storageFull => '本机存储空间不足',
+          NodeReadPhase.failed => '订阅同步失败',
+          _ => '订阅校验时内核暂不可用',
+        },
       ),
     if (ref.read(updateDiagnosticProvider.notifier).lastFailure
         case final failure?)

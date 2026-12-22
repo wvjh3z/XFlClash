@@ -8,6 +8,7 @@
 library;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:fl_clash/xboard/widgets/xb_text_input.dart';
 
 import '../config/xboard_config.dart';
 import 'xb_legacy_material.dart';
@@ -311,7 +312,7 @@ class XbTextField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return TextField(
+    return xbTextInput(
       controller: controller,
       obscureText: obscureText,
       keyboardType: keyboardType,

@@ -243,6 +243,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
     }
     if (mounted && outcome != XbSyncOutcome.ok) {
       final msg = switch (outcome) {
+        XbSyncOutcome.storageFull => '存储空间不足，请释放空间后刷新节点',
         XbSyncOutcome.coreUnavailable => '本机代理内核未就绪，暂时无法校验线路',
         XbSyncOutcome.subscriptionExpired => '套餐已过期，请前往续费 / 购买',
         XbSyncOutcome.trafficExhausted => '本周期流量已用尽，请重置流量或更改套餐',
@@ -369,6 +370,13 @@ class _NodesTabState extends ConsumerState<NodesTab>
     if (groups.isEmpty || !adapter.canUseNodes(ref, listen: true)) {
       final profile = ref.watch(userProfileProvider);
       final phase = ref.watch(nodeReadPhaseProvider);
+      if (phase == NodeReadPhase.storageFull) {
+        return _emptyShell(const XbEmptyState(
+          icon: Icons.storage,
+          title: '本机存储空间不足',
+          description: '请释放空间后刷新节点。若仍失败，请完全退出客户端后重新打开。',
+        ));
+      }
       if ((phase == NodeReadPhase.waitingForCore || phase == NodeReadPhase.coreUnavailable) &&
           ref.watch(subscriptionCoreDisconnectedProvider)) {
         return _emptyShell(const XbEmptyState(
@@ -583,6 +591,7 @@ class _NodesHeader extends StatelessWidget {
               Expanded(child: strip!),
             ] else
               Expanded(child: title),
+            const XbCoreRestartAction(),
             if (group != null &&
                 group.nodes.isNotEmpty &&
                 onRefresh != null) ...[

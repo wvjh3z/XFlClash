@@ -11,6 +11,7 @@ library;
 
 import 'dart:async';
 import 'dart:collection';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 
 import 'package:fl_clash/common/compute.dart'
     show computeRealSelectedProxyState;
@@ -259,6 +260,34 @@ class XbNodesView {
 
 /// The short-lived ready badge follows selection without retaining the probe.
 final loginSelectionProvider = Provider.autoDispose((ref) => ref.watch(currentProfileIdProvider));
+
+// The login overlay and nodes header can coexist. Only one explicit action
+// may reach CoreAction; the normal ready listener resumes subscription work.
+final xbCoreRestartProvider = NotifierProvider<XbCoreRestart, bool>(XbCoreRestart.new);
+
+class XbCoreRestart extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  bool _current(int revision) =>
+      ref.mounted && ref.read(authStateProvider.notifier).isSessionCurrent(revision);
+
+  Future<bool?> restart(int revision) async {
+    if (defaultTargetPlatform != TargetPlatform.windows ||
+        !_current(revision) || state || !ref.read(subscriptionCoreDisconnectedProvider)) {
+      return null;
+    }
+    state = true;
+    try {
+      final applied = await ref.read(coreActionProvider.notifier).restartCore();
+      return _current(revision) ? applied : null;
+    } catch (_) {
+      return _current(revision) ? false : null;
+    } finally {
+      if (ref.mounted) state = false;
+    }
+  }
+}
 
 /// Groups survive logout. Login progress, home and the node list (including cold
 /// restore) share one check of ownership and the Core's applied inputs.

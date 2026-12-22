@@ -14,6 +14,8 @@ library;
 import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:flutter/services.dart' show MissingPluginException;
@@ -49,12 +51,43 @@ Stream<List<ConnectivityResult>> xboardConnectivity(Ref ref) {
   final output = StreamController<List<ConnectivityResult>>();
   StreamSubscription<List<ConnectivityResult>>? subscription;
   Timer? retry;
+  Timer? firstEvent;
+  AppLifecycleListener? fallback;
+  var activationRetries = 0;
   var retrySeconds = 1;
+
+  void stopActivationWatch() {
+    firstEvent?.cancel();
+    fallback?.dispose();
+    fallback = null;
+  }
 
   void publish(List<ConnectivityResult> results) {
     if (!ref.mounted) return;
     _tagInterface(results);
     output.add(results);
+  }
+
+  // Keep the final subscription for late events. Recheck on resume only
+  // while degraded; a late event supersedes an in-flight snapshot.
+  void watchResume() {
+    var checking = false;
+    final owner = subscription;
+    Future<void> check() async {
+      if (checking) return;
+      checking = true;
+      try {
+        final results = await connectivity.checkConnectivity();
+        if (fallback != null && identical(subscription, owner)) publish(results);
+      } catch (_) {
+        // A failed snapshot cannot disprove the last interface.
+      } finally {
+        checking = false;
+      }
+    }
+
+    fallback = AppLifecycleListener(onResume: check);
+    unawaited(check());
   }
 
   Future<void> connect() async {
@@ -72,6 +105,7 @@ Stream<List<ConnectivityResult>> xboardConnectivity(Ref ref) {
 
     if (!ref.mounted) return;
     void reconnect() {
+      stopActivationWatch();
       if (!ref.mounted) return;
       subscription = null;
       retry = Timer(Duration(seconds: retrySeconds), connect);
@@ -79,10 +113,28 @@ Stream<List<ConnectivityResult>> xboardConnectivity(Ref ref) {
     }
 
     try {
+      // The Windows plugin sends a snapshot on every successful OnListen.
+      // Flutter reports activation failures outside the stream (no onDone).
+      if (defaultTargetPlatform == TargetPlatform.windows) {
+        firstEvent = Timer(const Duration(seconds: 3), () {
+          if (!ref.mounted) return;
+          if (activationRetries >= 3) {
+            watchResume();
+            return;
+          }
+          activationRetries++;
+          // cancel detaches the listener immediately. EventChannel sends
+          // cancel before the next listen; its cleanup is not an activation ack.
+          unawaited(subscription?.cancel());
+          reconnect();
+        });
+      }
       // Keep the platform subscription independent of paused UI consumers.
       // A transient error must not discard the last confirmed interface.
       subscription = connectivity.onConnectivityChanged.listen(
         (results) {
+          stopActivationWatch();
+          activationRetries = 0;
           retrySeconds = 1;
           publish(results);
         },
@@ -90,6 +142,7 @@ Stream<List<ConnectivityResult>> xboardConnectivity(Ref ref) {
         onDone: reconnect,
       );
     } on MissingPluginException {
+      stopActivationWatch();
       return;
     } catch (_) {
       reconnect();
@@ -97,6 +150,7 @@ Stream<List<ConnectivityResult>> xboardConnectivity(Ref ref) {
   }
 
   ref.onDispose(() {
+    stopActivationWatch();
     retry?.cancel();
     unawaited(subscription?.cancel());
     unawaited(output.close());

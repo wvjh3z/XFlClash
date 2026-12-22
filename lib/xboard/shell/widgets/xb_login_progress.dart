@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -12,6 +13,7 @@ import '../../providers/xboard_providers.dart';
 import '../../services/xboard_subscription_service.dart';
 import '../../widgets/xb_announcement.dart' show XbNoticeVisibility;
 import '../../widgets/xb_components.dart' show XbSpinner;
+import '../../widgets/xb_feedback.dart' show xbToast;
 import '../../widgets/xb_theme.dart';
 import '../../widgets/xb_ui_kit.dart'
     show XbGradientAction, XbIconBadge, XbSecondaryAction;
@@ -191,7 +193,7 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
   bool _canRetry(NodeReadPhase phase) =>
       !_retrying &&
       switch (phase) {
-        NodeReadPhase.failed => true,
+        NodeReadPhase.failed || NodeReadPhase.storageFull => true,
         NodeReadPhase.idle || NodeReadPhase.coreUnavailable => _overdue,
         _ => false,
       };
@@ -283,7 +285,17 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
         } else if (_canRetry(phase)) {
           final failed = phase == NodeReadPhase.failed;
           line = _Step.failed;
-          if (unavailable) {
+          if (phase == NodeReadPhase.storageFull) {
+            icon = Icons.storage;
+            lineStatus = '保存失败';
+            message = '请释放空间后重试。若仍失败，请完全退出客户端后重新打开。';
+            info = (
+              title: '本机存储空间不足',
+              detail: message,
+              busy: false,
+              retry: () => _retry(revision),
+            );
+          } else if (unavailable) {
             lineStatus = '校验未完成';
             message = '请确认代理内核已就绪后重试。';
             info = (
@@ -407,6 +419,36 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
   }
 }
 
+class XbCoreRestartAction extends ConsumerWidget {
+  const XbCoreRestartAction({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (defaultTargetPlatform != TargetPlatform.windows ||
+        ref.watch(authStateProvider) != AuthState.authenticated) {
+      return const SizedBox.shrink();
+    }
+    final busy = ref.watch(xbCoreRestartProvider);
+    if (!busy && !ref.watch(subscriptionCoreDisconnectedProvider)) {
+      return const SizedBox.shrink();
+    }
+    final revision = ref.read(authStateProvider.notifier).sessionRevision;
+    return XbSecondaryAction(
+      height: 36,
+      busyLabel: busy ? '重启中…' : null,
+      onPressed: () async {
+        final applied = await ref.read(xbCoreRestartProvider.notifier).restart(revision);
+        if (context.mounted && applied == false) {
+          xbToast(context, ref.read(subscriptionCoreDisconnectedProvider)
+              ? '代理内核未连接，请检查系统服务后重试'
+              : '恢复未完成，请检查线路配置和连接状态');
+        }
+      },
+      child: const Text('重启内核'),
+    );
+  }
+}
+
 class _ProgressPanel extends StatelessWidget {
   const _ProgressPanel({required this.info, required this.detail, this.onFold});
   final LoginLineInfo info;
@@ -525,11 +567,13 @@ class _ProgressPanel extends StatelessWidget {
                   ),
                 ],
               ),
-            ] else if (!embedded)
+            ] else if (!embedded) ...[
+              const XbCoreRestartAction(),
               XbSecondaryAction(
                 onPressed: onFold,
                 child: Text(info.busy ? '收起，后台继续' : '先逛逛'),
               ),
+            ],
           ],
         ),
       ),

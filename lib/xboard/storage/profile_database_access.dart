@@ -4,6 +4,8 @@ import 'package:drift/drift.dart' show QueryExecutor;
 import 'package:drift/native.dart';
 import 'package:drift/isolate.dart' show DriftRemoteException;
 
+export 'profile_storage_failure.dart' show profileStorageFull;
+
 const _profileDatabaseBusyTimeoutMs = 1000;
 
 QueryExecutor openProfileDatabase(File file) =>

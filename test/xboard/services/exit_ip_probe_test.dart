@@ -7,7 +7,7 @@ import 'package:fl_clash/xboard/services/exit_ip_probe.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Requests implements HttpClientAdapter {
-  _Requests({this.expected = 9});
+  _Requests({this.expected = 8});
   final int expected;
   final pending = <String, Completer<ResponseBody>>{};
   final cancelled = <String>{};
@@ -55,27 +55,25 @@ class _Policy extends HttpOverrides {
 }
 
 void main() {
-  for (final host in ['chatgpt.com', 'www.cloudflare.com']) {
-    test('$host trace accepts IPv6 after an invalid JSON address', () async {
-      final transport = _Requests();
-      final probe = XbExitIpProbe(dio: Dio()..httpClientAdapter = transport);
-      final answer = probe.run();
-      await transport.ready.future.timeout(const Duration(seconds: 2));
-      transport.answer('https://ipwho.is', {'ip': 'invalid', 'country_code': 'CN'});
-      await Future<void>.delayed(Duration.zero);
-      expect(transport.closed, 0);
-      transport.pending['https://$host/cdn-cgi/trace']!.complete(
-        ResponseBody.fromString('fl=abc\r\nip= 2001:db8::1 \r\nloc=hk\r\n', 200),
-      );
-      for (final request in transport.pending.values) {
-        if (!request.isCompleted) request.complete(ResponseBody.fromString('', 503));
-      }
-      final result = await answer;
-      expect(result?.ip, '2001:db8::1');
-      expect(result?.countryCode, 'HK');
-      expect(transport.closed, 1);
-    });
-  }
+  test('Cloudflare trace accepts IPv6 after an invalid JSON address', () async {
+    final transport = _Requests();
+    final probe = XbExitIpProbe(dio: Dio()..httpClientAdapter = transport);
+    final answer = probe.run();
+    await transport.ready.future.timeout(const Duration(seconds: 2));
+    transport.answer('https://ipwho.is', {'ip': 'invalid', 'country_code': 'CN'});
+    await Future<void>.delayed(Duration.zero);
+    expect(transport.closed, 0);
+    transport.pending['https://www.cloudflare.com/cdn-cgi/trace']!.complete(
+      ResponseBody.fromString('fl=abc\r\nip= 2001:db8::1 \r\nloc=hk\r\n', 200),
+    );
+    for (final request in transport.pending.values) {
+      if (!request.isCompleted) request.complete(ResponseBody.fromString('', 503));
+    }
+    final result = await answer;
+    expect(result?.ip, '2001:db8::1');
+    expect(result?.countryCode, 'HK');
+    expect(transport.closed, 1);
+  });
 
   for (final cancel in [false, true]) {
     test('early IPv6 cannot beat later IPv4 or survive cancellation: $cancel', () async {
@@ -190,13 +188,16 @@ void main() {
   });
 
   test(
-    'all nine start together; missing IP/HTTP error cannot win; cancel losers',
+    'only seven JSON sources and Cloudflare start together; cancel losers',
     () async {
       final transport = _Requests();
       final probe = XbExitIpProbe(dio: Dio()..httpClientAdapter = transport);
       final future = probe.run();
       await transport.ready.future.timeout(const Duration(seconds: 10));
-      expect(transport.pending.length, 9);
+      expect(transport.pending.keys, unorderedEquals([
+        for (final source in xbLegacyExitIpSources) source.url,
+        'https://www.cloudflare.com/cdn-cgi/trace',
+      ]));
       transport.answer(xbLegacyExitIpSources[0].url, {'country_code': 'CN'});
       transport.answer(xbLegacyExitIpSources[1].url, {
         'ip': '203.0.113.9',
@@ -209,7 +210,7 @@ void main() {
       expect((await future)?.ip, '203.0.113.3');
       await Future<void>.delayed(Duration.zero);
       expect(transport.closed, 1);
-      expect(transport.cancelled.length, 9);
+      expect(transport.cancelled, unorderedEquals(transport.pending.keys));
     },
   );
 
@@ -268,10 +269,10 @@ void main() {
         settled = true;
       }),
     );
-    for (var i = 0; i < 20 && transport.pending.length < 9; i++) {
+    for (var i = 0; i < 20 && transport.pending.length < 8; i++) {
       await tester.pump(const Duration(milliseconds: 1));
     }
-    expect(transport.pending.length, 9);
+    expect(transport.pending.length, 8);
     await tester.pump(const Duration(seconds: 9));
     expect(settled, isFalse);
     await tester.pump(const Duration(seconds: 1));

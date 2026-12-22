@@ -203,6 +203,8 @@ B+ 保留 [lib/main.dart](../../lib/main.dart) 的 `main()` 为唯一正式入�
 <a id="f04"></a>
 ### F04 物理网络、VPN有效状态与前后台
 
+**Windows 监听激活（A62/B63 后，G04）**：`connectivity_plus` 7.2.0 在 Windows 成功激活时立即发送首报；Flutter 可能只上报 `NetworkManager::StartListen`，不通知流错误或结束。品牌层等首报 3 秒，超时取消订阅，通常隔 1/2/4 秒重查并重订阅，连续无首报最多补试 3 次。之后保留最后监听，立即补查并在恢复前台时重查。首报到达后停止此保护，迟到查询不得覆盖新事件。换插件时先确认仍有首报保证；见[受控回归](../../test/xboard/services/xboard_network_observer_test.dart)。其他平台沿用原逻辑。
+
 [网络观察器](../../lib/xboard/services/xboard_network_observer.dart)按接口类型去重、排序，排除 `vpn` 和 `none`，并非按 IP 或 Wi‑Fi 名称判断。首次在线合并 300 ms 后探测，不调用 `networkChanged`；已有离线记录再恢复在线不属于首报。有效 VPN 初值为假不追加探测。后续物理集合或有效 VPN 变化立即使旧探测和 SDK 恢复轮失效，清健康记录、面板提示与订阅首选，保留 API 选择；共用 300 ms 计时，到点才开启验证窗口并竞速两组候选。离线取消该计时，此时切 VPN 也不由观察器发起竞速。
 
 **工作区流恢复（G04）**：[平台查询](../../lib/xboard/providers/xboard_connectivity_provider.dart)失败发空列表表示未知，只有单项 `none` 让 `isOfflineProvider` 报离线。查询或打开流遇 `MissingPluginException` 停止尝试；其他查询异常仍订阅。流内错误保留上次状态和原订阅；流关闭或其他打开异常按 1、2、4 秒递增至 30 秒重查再订阅。收到流数据才重置退避，释放时取消计时和订阅。空列表或仅 `vpn` 会解除 `interfaceUnavailableProvider`，但不改观察器记忆的物理集合和 `_online`；刚离线后收到未知值不能算恢复。计费网络见 F16；UB-GAP-26 专指 Android 通知权限拒绝。
@@ -243,6 +245,8 @@ B+ 保留 [lib/main.dart](../../lib/main.dart) 的 `main()` 为唯一正式入�
 
 <a id="f06"></a>
 ### F06 加密订阅到Profile及内核应用
+
+**本地空间不足（A62/B63 后）**：`storageFull` 与网络错误、账号拒绝、内核未就绪分开。登录进度、节点空态、刷新反馈与客服诊断分别核对；不覆盖已确认的套餐限制，不开启成功冷却。查 [F20](#f20) 的落盘证据及[双品牌重试](../../test/xboard/services/xboard_subscription_service_test.dart)。
 
 **降级拦截在触发层（工作区修复，非 A62/B63）**：[模块](../../lib/xboard/xboard_module.dart)在安装认证跃迁监听后补查一次冷恢复。[SubscriptionTriggers._fireSyncContainer](../../lib/xboard/services/subscription_triggers.dart) 在 F01 降级且交互代次不等于当前会话代次时跳过自动 `sync`，包括离线后同会话补发及 Android 回前台；资料刷新仍按各自门禁执行。交互登录、[节点标题手动刷新](../../lib/xboard/shell/tabs/nodes/nodes_tab.dart)及付款完成可同步；首页和「我的」资料按钮不等于节点刷新。此门禁不取消已排重试，也不禁止端口重选；非延迟登录的 `onVerifiedNetwork` 仍可通过 `recoverNetwork` 重试本会话已有的传输失败。并看[降级×交互触发正反控](../../test/xboard/services/subscription_triggers_test.dart)和[直接写入端口对照](../../test/xboard/services/boot_guard_subscription_interleaving_test.dart)：前者替换降级值和服务并预置离线，验证条件分支而非真实 T2 先后；后者绕过触发器，不能据此判修复失效。前者调用的 `onManualRefresh` 不是节点按钮生产路径。
 
@@ -304,6 +308,8 @@ B+ 保留 [lib/main.dart](../../lib/main.dart) 的 `main()` 为唯一正式入�
 <a id="f08"></a>
 ### F08 连接、断开、暂停和恢复
 
+**Windows 断核恢复（A62/B63 后）**：登录进度和节点标题栏通过 [XbCoreRestart](../../lib/xboard/shell/adapters/xb_nodes_adapter.dart) 共用一个手动重启操作。要求已登录、初始化完成且断开，派发前和结果返回时核 SDK 及客户端会话。调用现有 `CoreAction.restartCore`，不新建连接意图；原有运行意图可恢复，停止状态只申请应用配置。连回后沿既有监听续办。分验 [双击、失败和迟到点击](../../test/xboard/shell/tabs/nodes_tab_test.dart)、[SDK 换号、停止和恢复被拒](../../test/xboard/providers/auth_session_expiry_test.dart)。不代表 Helper 或握手故障已修复。
+
 **非首页启停**：[托盘](../../lib/common/tray.dart)通过 [CommonAction.toggleRunning](../../lib/providers/actions/common.dart) 发起启动时，若 Core 已断开，先登记 `resumeOnRestart` 再请求 `restartCore`；其他情况才直接走 `setRunning`。底座热键也调用该动作，但品牌桌面壳不挂载此热键管理器。首页连接球另走自己的检查；[断核重启测试](../../test/providers/action_test.dart)使用替身，不能证明全部品牌门禁或端口已绑定。
 
 首页先检查认证、到期与套餐拒绝状态，再从可见入口递归查找非内置候选，可经过隐藏子组，不测试连通性。首页的 [confirmConnectProfile](../../lib/xboard/shell/adapters/xb_nodes_adapter.dart) 固定按 `initializing: false` 预检，返回后再查会话和首页状态；Flutter 发起监听前另经 [confirmProfileStart](../../lib/xboard/services/profile_start_guard.dart) 复核会话、归属、已知阻断及 Profile。正常启动要求 Core 已连接，且 `profileApplied(id)` 确认当前 Profile 的 `SetupState` 与应用时一致；它不比较全部设置。即使模式已改，前者仍可能为真而 `inputsApplied()` 为假，需另查补排应用。初始化分支允许并行应用。见[启动实现](../../lib/providers/actions/setup.dart)和[状态差异断言](../../test/providers/setup_action_test.dart)。桌面进入排除 Wi-Fi 先撤销代理许可，恢复须当轮校验和监听应答，拒绝时停旧监听，无应答不能当作停妥。`handleStartListener` 回执不保证端口已绑定。Android 无 Flutter 快启不经过该 Dart 校验。见[启动守卫](../../test/xboard/services/profile_start_guard_test.dart)和[启停回归](../../test/providers/setup_action_test.dart)。
@@ -360,10 +366,10 @@ Android `startListener` 先发 Core 命令（无应答可继续，明确错误�
 
 [RouteTracker](../../lib/providers/route_state.dart) 的字段变化不是一律触发。品牌路由监听只比较 `coreEpoch`、`hostEpoch`、`routeVersion`，单独变化的 `picks` 不会经这条监听刷新；`selectedMap`、模式、端口、暂停和已验证网络世代另有监听。
 
-- **归类／要求**：自有探测+复用网络/路由通知。首页在旧七源上增加两个 trace 来源，跟随全局证书政策；手动刷新可见检测状态。维护约束：迟到结果不覆盖新轮，保留旧值时必须标注不是新成功。 决定出处：REQ-IP（见文末）。
+- **归类／要求**：自有探测+复用网络/路由通知。首页保留原七个 JSON 来源和 Cloudflare trace，按用户要求移除 ChatGPT，跟随全局证书政策；手动刷新可见检测状态。维护约束：迟到结果不覆盖新轮，保留旧值时必须标注不是新成功。 决定出处：REQ-IP（见文末）。
 - **原版0.9.2**：[lib/providers/outbound_ip.dart · OutboundIpProbe](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/providers/outbound_ip.dart)通过Core查询，[lib/providers/routed_probe.dart · RoutedProbe](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/providers/routed_probe.dart)以路由stamp/hits验证缓存；不是品牌 Dio 探测。
-- **当前品牌实现**：[lib/xboard/services/exit_ip_probe.dart](../../lib/xboard/services/exit_ip_probe.dart)首页九源并发，每源仅接受 HTTP 200、正文上限 64 KiB，仅接受合法 IPv4/IPv6 和两字母国家码。首个有效 IPv4 立即胜出；先到的 IPv6 暂存，等同一轮其余来源结束或各自 10 秒期限到达，仍无 IPv4 才返回首个有效 IPv6。取消时丢弃暂存结果；[lib/xboard/providers/exit_ip_provider.dart](../../lib/xboard/providers/exit_ip_provider.dart)集中触发、取消及generation隔离；[lib/xboard/shell/tabs/home/xb_ip_card.dart](../../lib/xboard/shell/tabs/home/xb_ip_card.dart)区别首测/手动、上次结果复核及复核失败；首次同步、仅路由版本变化或已验证的网络世代变化可保留旧显示并复核，后续 Core 或宿主世代变化则清旧值。`refresh` 先清客服地址，仅当前轮合格结果可写入；单纯退后台取消探测，不清已有客服地址（见 F17）。
-- **依赖／平台／接缝**：F11a 首页九源；F16 更新地区另用原七源，3 秒内首个有效 IP 与国家码即胜出，不按地址族等待，二者不共享状态。修改源/解析/取消策略须联查F16。UA直接依赖[lib/common/constant.dart · browserUa](../../lib/common/constant.dart)，联查F28；F11b=全局路由，F11c=事件调度，F11d=状态展示。直接监听F08运行/暂停、F09模式、F10选择、mixedPort和代理认证，以及底座RouteTracker/appVisible，HTTP使用F14；与F04品牌竞速观察器是并列消费者，不调用其race。S01 HttpOverrides是既有依赖，IP本身没有新增底座接缝。
+- **当前品牌实现**：[lib/xboard/services/exit_ip_probe.dart](../../lib/xboard/services/exit_ip_probe.dart)首页八源并发，每源仅接受 HTTP 200、正文上限 64 KiB，仅接受合法 IPv4/IPv6 和两字母国家码。首个有效 IPv4 立即胜出；先到的 IPv6 暂存，等同一轮其余来源结束或各自 10 秒期限到达，仍无 IPv4 才返回首个有效 IPv6。取消时丢弃暂存结果；[lib/xboard/providers/exit_ip_provider.dart](../../lib/xboard/providers/exit_ip_provider.dart)集中触发、取消及generation隔离；[lib/xboard/shell/tabs/home/xb_ip_card.dart](../../lib/xboard/shell/tabs/home/xb_ip_card.dart)区别首测/手动、上次结果复核及复核失败；首次同步、仅路由版本变化或已验证的网络世代变化可保留旧显示并复核，后续 Core 或宿主世代变化则清旧值。`refresh` 先清客服地址，仅当前轮合格结果可写入；单纯退后台取消探测，不清已有客服地址（见 F17）。
+- **依赖／平台／接缝**：F11a 首页八源；F16 更新地区另用原七源，3 秒内首个有效 IP 与国家码即胜出，不按地址族等待，二者不共享状态。修改源/解析/取消策略须联查F16。UA直接依赖[lib/common/constant.dart · browserUa](../../lib/common/constant.dart)，联查F28；F11b=全局路由，F11c=事件调度，F11d=状态展示。直接监听F08运行/暂停、F09模式、F10选择、mixedPort和代理认证，以及底座RouteTracker/appVisible，HTTP使用F14；与F04品牌竞速观察器是并列消费者，不调用其race。S01 HttpOverrides是既有依赖，IP本身没有新增底座接缝。
 - **回归入口与必测分支**：首测快于RouteTracker首次同步、迟到版本通知、真实世代变化、同快照、取消/失败/恢复。[test/xboard/services/exit_ip_probe_test.dart](../../test/xboard/services/exit_ip_probe_test.dart)、[test/xboard/shell/tabs/exit_ip_lifecycle_test.dart](../../test/xboard/shell/tabs/exit_ip_lifecycle_test.dart)、[test/xboard/shell/tabs/xb_ip_card_test.dart](../../test/xboard/shell/tabs/xb_ip_card_test.dart)。
 - **限制／状态**：UB-GAP-02：期间没有前台强制刷新的同一存活 `XbExitIpNotifier` 从最后一次模式变化起等 1 秒，与最后一次自动通知的 300 ms 合并窗口取较晚者。切换后 600 ms 收到路由变化，999 ms 仍不发，1000 ms 才发；连切重新计时。可见条件为 `shown && screensSeen`，inactive 可仍属 shown；隐藏时取消探测但不重置模式计时。覆盖底座默认防抖，不代表配置完成，保留路由复核。[手动刷新](../../lib/xboard/shell/adapters/xb_network_adapter.dart)在前台取消等待、保留上次结果并立即探测，卡片加载中禁点。后台取消在途，恢复时仅待刷新才补查；无变化的成功结果不按固定时限重测。#144/#146 含显示修复；[A62/B63](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.5/release-a62-b63.md)已有九源，但首页只要求非空地址与两字母国家码，先到即取。1 秒等待、地址格式校验和 IPv4 优先是后续工作区改动，真机复验未关闭。
 
@@ -469,7 +475,7 @@ Linux 未按安装格式提前阻断下载。DEB/RPM 即使继承 AppRun 变量�
 - **归类／要求**：自有更新能力+复用退出/安装器。用户要求：保留应用内下载/安装和AppImage自替换；取消安装包SHA256校验；常规退出不加严格握手；Windows 安装器已有的服务与进程归属核验按 P02 保留。 决定出处：REQ-UPDATE（见文末）。
 - **原版0.9.2**：[lib/providers/actions/common.dart · checkUpdateResultHandle](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/providers/actions/common.dart)可打开原版发布页；[lib/providers/actions/system.dart · handleExit](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/providers/actions/system.dart)执行正常退出；[windows/packaging/exe/inno_setup.iss · PrepareToInstall/InitializeUninstall](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/windows/packaging/exe/inno_setup.iss)负责安装事件。
 - **当前品牌实现**：[lib/xboard/services/xb_apk_downloader.dart](../../lib/xboard/services/xb_apk_downloader.dart)与[lib/xboard/widgets/xb_update_dialog.dart](../../lib/xboard/widgets/xb_update_dialog.dart)分平台交接；[lib/xboard/services/xb_appimage_install.dart](../../lib/xboard/services/xb_appimage_install.dart)/[lib/xboard/services/xb_appimage_restart.dart](../../lib/xboard/services/xb_appimage_restart.dart)处理旧包恢复，触发条件见 P05；Windows `23d710c5` 安装前检查 VC、安装后清理代理；`aa0dd07d` 已改为先捕获代理归属、后置 VC 检查，A62/B63 沿用该顺序。PrepareToInstall停核前记录本品牌监听，卸载Helper、停止进程后由安装器清理已释放的同一代理，不运行旧客户端；文件和图标安装后检测/补装VC，完成页区分就绪、待重启和失败。续传分验：206 区间头不合格可整包重取，区间头合格但落盘长度不符则报错，不保证同源再取。
-- **依赖／平台／接缝**：输入为F15更新信息、[独立七源地区探测](../../lib/xboard/services/xb_update_region.dart)（不读 F11 首页九源结果）、F14下载网络、F19身份/临时目录；仅 Linux 下载交接持有 `SystemAction.handleExit` 回调；Windows 仍运行，等待交互安装器接管。Windows 可选数据删除联查F20，成品符号联查F22。S06/S07；严格按P01—P06区分，不能将Win/AppImage退出策略套到Android/macOS。
+- **依赖／平台／接缝**：输入为F15更新信息、[独立七源地区探测](../../lib/xboard/services/xb_update_region.dart)（不读 F11 首页八源结果）、F14下载网络、F19身份/临时目录；仅 Linux 下载交接持有 `SystemAction.handleExit` 回调；Windows 仍运行，等待交互安装器接管。Windows 可选数据删除联查F20，成品符号联查F22。S06/S07；严格按P01—P06区分，不能将Win/AppImage退出策略套到Android/macOS。
 - **回归入口与必测分支**：取消下载/UAC/安装向导、启动失败/恢复失败、保留备份、旧实例退出、地区优先、组内随机与本轮冻结顺序。[test/xboard/services/xb_apk_downloader_routing_test.dart](../../test/xboard/services/xb_apk_downloader_routing_test.dart)、[tool/test/appimage_restart_test.py](../../tool/test/appimage_restart_test.py)、[tool/test/windows_upstream_installation_test.py](../../tool/test/windows_upstream_installation_test.py)。
 - **限制／状态**：[Unix 架构探测](../../lib/xboard/util/unix_update_abi.dart)优先用 `uname -m`，失败、超时或无法识别时按进程 ABI 回退，更新检查和 AppImage 校验共享结果。[下载包检查](../../lib/xboard/services/xb_update_package.dart)核对 APK 的 ZIP 与 Manifest、Windows PE 结构、AppImage 的 ELF 架构及类型和 SquashFS，见[容器负控](../../test/xboard/services/xb_update_package_test.dart)。这不验证发布者签名，启动安装器不等于覆盖完成；不校验SHA的决定不等于忽略HTTP失败、无效文件或平台安装失败。[桌面退出](../../lib/providers/actions/system_exit.dart)的三秒看门狗可在清理结束前调用退出，须另查旧进程、代理、DNS、Core 和新实例。严格全局退出握手按 U05 不实施。
 
@@ -493,6 +499,8 @@ Linux [客服分流](../../lib/xboard/services/crisp_appimage_browser.dart)优�
 
 <a id="f18"></a>
 ### F18 教程与链接导航
+
+**Windows 回包保护（A62/B63 后）**：沿 S08 的[构建副本](../../windows/xboard_webview_shutdown.cmake)核对每个 `InAppWebView` 的弱生命周期标记；析构开始时失效，旧 JS 成功和错误回包均不得向替换视图执行脚本。[原生回调测试](../../tool/test/windows_webview_shutdown_test.py)复用同一地址并保留另一存活实例。升级时复查导航完成、消息入口、JS 回包与执行完成；真机还要在下载弹窗期间换镜像、切子教程及退出。
 
 [教程目录与详情](../../lib/xboard/providers/tutorial_provider.dart)分开请求：登录后先取 `knowledge/list` 元数据，目录只取“官方客户端”和“改IP教程”两类；目录在线读取限 20 秒，不含外层快照读写；点文章才取 `knowledge/fetch?id=…`，在线目录和在线／缓存详情核对正整数 ID，旧目录快照仅按类型解码，零 ID 仍可能进入详情请求。新鲜快照可免请求，过期先显示再刷新；可恢复错误与确定拒绝分验。改 IP 教程要求资料已就绪、指定套餐未过期，空到期时间视为长期有效，不看剩余流量。详情按自身 `category` 判断，缺失时 SDK 默认为空，不自动继承目录限制。升级须对照目录和正文分类不一致、缓存及站内跳转，不能用前端筛选证明后端授权。
 
@@ -536,6 +544,8 @@ Windows 原生阅读前按生成的完整 HTML 的 UTF-8 字节数判断，达�
 <a id="f20"></a>
 ### F20 数据库、旧数据迁移及恢复
 
+**空间不足与二次回滚**：[profileStorageFull](../../lib/xboard/storage/profile_storage_failure.dart) 沿 Drift 远程异常、`CouldNotRollBackException.cause` 和 `XbProfilePreparationFailure.cause` 查原始错误，不按异常正文匹配，不扩大 BUSY 重试。用[文件库限页与重开](../../test/xboard/services/profile_postcommit_reopen_test.dart)分别验证写入前后状态：主库失败并成功补偿时旧行和 YAML 保留，提交后清理失败则保留新行与文件。回滚本身失败要留存恢复材料，不能据失败返回断定目标仍是旧内容。
+
 **三个版本号分开**：[偏好迁移](../../lib/common/migration.dart)的数据格式 `currentVersion=1`，一次性配置升级 `upgradeVersion` 由 4 升至 5；它们都不是 Drift schema。`Migration.run` 以迁移前 `getConfigMap()` 是否非空值决定是否逐版变换（空 Map 也算已有）。第 5 步修正旧默认绕过域名和 DNS `fakeIpFilter`。仅有 `clash_config` 且数据格式为 0 时，旧补丁可被并入，但本轮跳过逐版变换并可直接写升级标记 5。完整备份恢复不重跑这组变换；标记已为 5 时再导入旧 `172.2*`，下次启动也不能假定会自动修正。仅 `_upgrade` 保存变换结果返回 false 时留旧值、不推进升级标记；更早的 `_migrate` 先调用 `restore`，保存失败且偏好存储可用时抛错，不保证前序副作用已回滚；[标记写入](../../lib/common/preferences.dart)等待 `setInt` 但未检验其布尔返回值，需另验写失败后重载与冷启。[配置夹具](../../test/common/migration_test.dart)不代替真实品牌偏好。
 
 **旧库证据**：[品牌保留测试](../../test/xboard/storage/v093_profile_migration_test.dart)显式设置 `user_version=21`；[底座规则测试](../../test/database/migration_v1_to_v2_test.dart)另有合成 23 → 26 场景。两者不等于 A58/B45 实际旧库在中断、重开和覆盖安装后可用。
@@ -561,6 +571,8 @@ v0.9.2 主库 schema 21 是历史输入；v0.9.3 主库 schema 23，当前 v0.9.
 
 <a id="f21"></a>
 ### F21 主题、字体、设置与界面外壳
+
+**Windows 品牌输入框（A62/B63 后）**：[xbTextInput](../../lib/xboard/widgets/xb_text_input.dart)统一处理键盘和菜单的复制、剪切、粘贴，覆盖 F05 认证、F07 优惠码、F26 佣金提现及设置搜索。写入失败不得删除选区；等候时编辑、移焦、销毁或发起新操作，迟回不得改写输入。保留密码遮挡与长度限制。见[受控回归](../../test/xboard/widgets/xb_text_input_test.dart)。底座子页和独立分享按钮另验。
 
 **设置未保存时切换**：从宽屏 Android 进入访问控制并改名单。系统返回走 `maybePop`，侧栏重选或切页可能经 `popUntil` 直接弹栈。分别核对保存、放弃、取消和切回后的实际值，不能拿返回键的提示证明所有离页方式都会询问。
 
@@ -870,7 +882,7 @@ U项同时列出明确暂缓的品牌增强，但不把已使用的底座能力�
 | ID / 分类 | 用户要求与当前源码事实 | 影响链、回归及处理 |
 | --- | --- | --- |
 | U01 原版仪表盘布局：未使用 | [Application](../../lib/application.dart) 在形态 A 挂载 [XboardAppShell](../../lib/xboard/shell/xboard_app_shell.dart)，使用 Home/Nodes/Shop/Mine，宽屏另列设置；不采用 `lib/views/dashboard/dashboard.dart` 布局 | 复查 F08—F13/F21、S09。上游只改布局可不接入；共享 action、主题或 provider 变化须用品牌壳验证，至少覆盖宽窄切换及从设置返回。 |
-| U02 上游 IP 探测展示/缓存：未使用于品牌卡片 | F11 [首页九源](../../lib/xboard/services/exit_ip_probe.dart)同轮优先有效 IPv4，无 IPv4 才用有效 IPv6；F16 [更新地区七源](../../lib/xboard/services/xb_update_region.dart)独立限时 3 秒，不偏好地址族。均不读取上游 `outbound_ip.dart` / `routed_probe.dart` 缓存 | 共享 [RouteTracker](../../lib/providers/route_state.dart) 是变化通知，不是就绪条件。复验 S04：自动探测取最后切模式后 1 秒与最后通知后 300 ms 的较晚时点，快速切换重计，手动重试立即执行；慢应用仍靠后续路由变化复测。真实路由见 UB-GAP-02。 |
+| U02 上游 IP 探测展示/缓存：未使用于品牌卡片 | F11 [首页八源](../../lib/xboard/services/exit_ip_probe.dart)同轮优先有效 IPv4，无 IPv4 才用有效 IPv6；F16 [更新地区七源](../../lib/xboard/services/xb_update_region.dart)独立限时 3 秒，不偏好地址族。均不读取上游 `outbound_ip.dart` / `routed_probe.dart` 缓存 | 共享 [RouteTracker](../../lib/providers/route_state.dart) 是变化通知，不是就绪条件。复验 S04：自动探测取最后切模式后 1 秒与最后通知后 300 ms 的较晚时点，快速切换重计，手动重试立即执行；慢应用仍靠后续路由变化复测。真实路由见 UB-GAP-02。 |
 | U03 隐藏超时节点：用户不需要，但存在间接影响 | 用户要求不接入；[proxies状态](../../lib/providers/state/proxies.dart)的 `filterGroupsState` 在空查询时经 `visibleGroupsState`，非空时先搜索再走 `_hideTimeoutProxies`，仍读配置。`nodesView`、F08 的 `hasConnectRoutes` 与 F12 的 `testGroupDelay` 都读过滤后的 `proxiesTabStateProvider`，嵌套组另有原始组查询 | 旧配置或带配置的底座恢复可带入 true；[过滤实现](../../lib/common/compute.dart)保留选中项、子组和不可探测类型；其他项保留无记录或正值，过滤后为空则恢复传入的组成员。按 `delaysAtLastTestBatchProvider` 快照过滤，刷新时机见 [F10](#f10) 和[底座批次测试](../../test/providers/state_derived_test.dart)，不因品牌单点收尾立即重滤。首页回退项需单独验证（UB-GAP-04）；列为已知源码影响、未修复，非期望规则。下一步需真实provider+旧配置回归，分别对照旧 true、全超时、选中项、首页原始组、连接门禁和实际测速成员；[整组动作夹具](../../test/xboard/shell/adapters/group_delay_production_boundary_test.dart)替换了该 Provider，不能证明过滤链 URLTest/Fallback 的非空 now 优先于显式锁；两项全超时、锁 a 而 now=b 时可只剩 b，高亮目标 a 无可见行。复验勾选、锁定和实际测速成员。 |
 | U04 统一备份恢复协调：明确暂缓 | 旧版设置可进入恢复，A62/B63 起品牌[设置和搜索](../../test/xboard/shell/tabs/xb_settings_page_test.dart)不提供入口。底座 [BackupAction](../../lib/providers/actions/backup.dart) 在文件复制或数据库恢复失败时尝试 `putBack`；主库提交后的缓存清理、MITM 或配置写入失败不在该补偿范围内 | 复查 F06/F20/F23、UB-GAP-05，分别验入口和底座恢复。现有写入队列不覆盖全部恢复路径；不新增根容器覆写来统一恢复与订阅写入。 |
 | U05 严格退出握手/安装全局门禁：明确不采用 | 普通退出跟随上游。S07 的 Helper、代理归属、VC 校验和 F15/F16 弹窗按最新强更状态及忙态限制关闭，都是局部保护。不能据早期按名称停止的记录删除当前保护 | 按 P02/P05/P06 分验。AppImage 的[镜像归属](../../lib/xboard/services/xb_appimage_owner.dart)、[替换交接](../../lib/xboard/services/xb_appimage_install.dart)和[失败回退](../../lib/xboard/services/xb_appimage_restart.dart)是独立能力；不能确认归属则拒绝替换。等待旧 PID 退出不证明网络清理完成。 |
@@ -997,7 +1009,7 @@ F 项列出的“必测分支”是升级验收目标，不表示所列文件已
 | --- | --- | --- |
 | REQ-DELAY / F12 | 2026-12-15，[整组测速入口与冷却](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONTRACTS.md#整组测速入口与冷却表现)；[固定预算登记](https://github.com/wvjh3z/proxy-suite-docs/blob/main/PATCHES.md#v095-双品牌四端固定-15-秒测速与超时判定) | Core 持续连接时已验证换网终止旧批次，收尾仍进入共享 60 秒冷却；Core 断开取消不启动冷却，单点不受限。与单次探测 15 秒预算分开 |
 | REQ-MODE / F09 | 2026-10-28，[PATCHES品牌两模式](https://github.com/wvjh3z/proxy-suite-docs/blob/main/PATCHES.md#品牌两模式约束2026-10-28新增运行时接缝) | 仅智能/全局，底座枚举保留，旧direct归一 |
-| REQ-IP / F09/F11/F16、U02 | 2026-10-28 [七源恢复](https://github.com/wvjh3z/proxy-suite-docs/blob/main/history/status-through-20261029.md#2026-10-28-品牌首页恢复0893七源ip机制源码与回归完成待设备验收)；2026-12-19 [IPv4 优先](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONTRACTS.md#首页出口ip恢复前台策略)；[UB-GAP-02](https://github.com/wvjh3z/proxy-suite-docs/blob/main/STATUS.md#基线局部缺口与发布待办) | 首页九源，更新地区七源；遵循全局证书策略。最后一次切换模式后品牌自动探测至少等待 1 秒，保留路由复测，不新增配置回执接缝 |
+| REQ-IP / F09/F11/F16、U02 | 2026-10-28 [七源恢复](https://github.com/wvjh3z/proxy-suite-docs/blob/main/history/status-through-20261029.md#2026-10-28-品牌首页恢复0893七源ip机制源码与回归完成待设备验收)；2026-12-19 [IPv4 优先](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONTRACTS.md#首页出口ip恢复前台策略)；[UB-GAP-02](https://github.com/wvjh3z/proxy-suite-docs/blob/main/STATUS.md#基线局部缺口与发布待办) | 2026-12-21 移除 ChatGPT 后首页八源，更新地区七源；遵循全局证书策略。最后一次切换模式后品牌自动探测至少等待 1 秒，保留路由复测，不新增配置回执接缝 |
 | REQ-THEME / F21 | 2026-10-18 及 2026-11-26 [主题策略修订](https://github.com/wvjh3z/proxy-suite-docs/blob/main/PATCHES.md#主题默认-theme-system-2026-10-18) | 底座默认 system；品牌一次性迁移为浅色，此后保留选择 |
 | REQ-FONT / F21 | 2026-10-22起，[字体核查记录](https://github.com/wvjh3z/proxy-suite-docs/blob/main/history/status-through-20261029.md#2026-10-22-windows换字体后的文字显示异常用户反馈待复现) | 原版字体继承为历史决定，当前 Windows 品牌正文明确优先 Microsoft YaHei UI；不把最初故障归因当已证事实 |
 | REQ-CRISP / F17 | 2026-10-25，[桌面兼容登记](https://github.com/wvjh3z/proxy-suite-docs/blob/main/PATCHES.md#crisp-040-桌面窗口兼容接缝2026-10-25) | 桌面插件升级与AppImage浏览器边界 |

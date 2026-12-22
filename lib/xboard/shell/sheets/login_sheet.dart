@@ -7,6 +7,7 @@
 library;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:fl_clash/xboard/widgets/xb_text_input.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:fl_clash/xboard/config/xboard_config.dart';
@@ -268,14 +269,14 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
             detail: _banner,
             onCheck: (!ready || submitting) ? null : _recheck,
           ),
-        TextField(
+        xbTextInput(
           controller: _emailCtrl,
           keyboardType: TextInputType.emailAddress,
           autofillHints: const [AutofillHints.email],
           decoration: const InputDecoration(labelText: '邮箱地址'),
         ),
         const SizedBox(height: 12),
-        TextField(
+        xbTextInput(
           controller: _pwCtrl,
           obscureText: _obscure,
           autofillHints: const [AutofillHints.password],
