@@ -17,6 +17,17 @@ from tool.test import release_draft_retention_test as drafts
 
 
 class HostTests(unittest.TestCase):
+    def test_isolated_msys_install_requires_a_trusted_local_signature(self):
+        source = (ROOT/'.github/workflows/release-package.yml').read_text(encoding='utf-8')
+        install = source.split('      - name: Install pinned signed Inno reader', 1)[1].split('      - name:', 1)[0]
+        self.assertNotIn('pacman-key --verify', install)
+        self.assertIn('LocalFileSigLevel = Required TrustedOnly', install)
+        command = 'pacman --config "$work/pacman.conf" --noconfirm -U "$pkg"'
+        self.assertLess(install.index('sha256sum --check'), install.index(command))
+        self.assertIn('"$pkg.sig"', install)
+        self.assertNotIn('TrustAll', install)
+        self.assertNotIn('|| true', install)
+
     def linux(self, version='22.04', arch='amd64', rpm='4.17.0', free=10):
         def version_of(argv):
             return dict(status='ok', versions=[rpm if argv[0].endswith('rpm') else '1.2'])

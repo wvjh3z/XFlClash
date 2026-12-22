@@ -336,8 +336,16 @@ jobs:
               --retry 2 --retry-max-time 120 --output "$file" "${url%/*}/$file"
           done
           printf '%s  %s\n' 8f24a56eec40c92f6867c62aead4ca143b307034af873af7ef95f149170595f0 "$pkg" | sha256sum --check -
-          pacman-key --verify "$pkg.sig" "$pkg"
-          pacman --noconfirm -U "$pkg"
+          # Let libalpm verify the adjacent detached signature using the
+          # provisioned keyring. Do not initialize or change keyring permissions.
+          test -s "$pkg.sig"
+          awk '
+            /^[[:space:]]*LocalFileSigLevel[[:space:]]*=/ { next }
+            { print }
+            /^\[options\][[:space:]]*$/ { print "LocalFileSigLevel = Required TrustedOnly"; n++ }
+            END { if (n != 1) exit 1 }
+          ' /etc/pacman.conf > "$work/pacman.conf"
+          pacman --config "$work/pacman.conf" --noconfirm -U "$pkg"
 
       - name: Verify Windows reader before restoring private inputs
         if: matrix.platform == 'windows'

@@ -21,7 +21,7 @@ on:
         description: 'Current documentation commit'
         type: string
         required: true
-        default: '638bbc9bf8f42d8df6771dbc5c4878b50a141521'
+        default: '0f7cc65e0f1290fb8903183d457349c10324fd54'
 
 permissions:
   contents: read

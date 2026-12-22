@@ -97,7 +97,12 @@ class Charset {
                                 "  final runner = CommandRunner('fixture', '')\n"
                                 "    ..addCommand(CommandPackage(FlutterDistributor()));\n"
                                 "  await runner.run(args);\n}\n")
-        (self.root / "pubspec.yaml").write_text("name: fixture\nversion: 0.0.0+101\n")
+        # This fixture pre-creates its pubspec, so the shared fixture cannot
+        # supply the native hook declarations required by the release CLI.
+        (self.root / "pubspec.yaml").write_text(
+            "name: fixture\nversion: 0.0.0+101\n"
+            "hooks:\n  user_defines:\n    setup:\n      build_assets: true\n"
+            "    rust_api:\n      build_assets: true\n", encoding="utf-8")
         self.record = self.root / "flutter-argv.json"
         self.env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
                     "FLUTTER_ROOT": str(self.root), "RECORDED_ARGS": str(self.record),

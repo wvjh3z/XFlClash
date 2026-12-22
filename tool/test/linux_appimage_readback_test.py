@@ -283,6 +283,10 @@ class RealSquashFSReadbackTests(unittest.TestCase):
     def test_formal_normalize_verify_and_upload_stop_with_diagnostic(self):
         root,bundle,payload,package,c=self.fixture('brand_a','amd64')
         c['targets']=['deb','appimage']
+        for kind in c['targets']:
+            config = root/'linux/packaging'/kind/'make_config.yaml'
+            config.parent.mkdir(parents=True)
+            config.write_text('display_name: OmoFly\n', encoding='utf-8')
         debroot=root/'deb-root';control=debroot/'DEBIAN';control.mkdir(parents=True)
         control.chmod(0o755)
         app=c['package_app_name']
@@ -304,6 +308,17 @@ class RealSquashFSReadbackTests(unittest.TestCase):
         self.assertEqual(good.returncode,0,good.stdout+good.stderr)
         manifest=root/'build/release-artifacts.json'
         valid_manifest=manifest.read_bytes()
+        for kind in c['targets']:
+            config = root/'linux/packaging'/kind/'make_config.yaml'
+            expected = config.read_bytes()
+            config.write_text('display_name: WrongBrand\n', encoding='utf-8')
+            rejected = subprocess.run(command+['verify'], cwd=root, capture_output=True, timeout=30)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn(b'invalid_' + (b'appimage' if kind == 'appimage' else b'packaged') + b'_desktop',
+                          rejected.stderr)
+            self.assertFalse(json.loads(manifest.read_bytes())['passed'])
+            config.write_bytes(expected)
+            manifest.write_bytes(valid_manifest)
         fallback_command = [sys.executable, str(ROOT/'tool/check_fallback_assets.py')]
         evidence = root/'build/fallback-assets-evidence.json'
         result = subprocess.run(fallback_command, cwd=root, capture_output=True, timeout=30)

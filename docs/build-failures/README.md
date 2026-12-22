@@ -2,6 +2,19 @@
 
 ## 构建与验收事件复盘
 
+<a id="release-246"></a>
+
+### v0.9.5 · A64 #246 安装工具和冷启动夹具（2026-12-23）
+
+[正式运行 #246](https://github.com/wvjh3z/XFlClash/actions/runs/51118560442) 第一次尝试使用 `d546076e`。共享检查、预留、建稿成功；5 个平台失败、2 个未接单取消，回写跳过。草稿 `493223920` 当次 0 包。新派发不复用 A64，重跑旧提交也不能验证新代码。
+
+- **Android**：作业 `157859268763` 第 63 步，附件 `17572594197` 中 `cold-android-arguments.log` 报 `test_workflow_preserves_the_complete_android_flutter_argv` 退出 1。参数测试先写了精简 pubspec，公共夹具只在文件不存在时提供完整声明。用固定分发器实际激活后复现 `Release pipeline failed: ValueError`，单独调用 `require_native_builds` 确认缺两项声明。在该精简输入中明确启用 setup 和 rust_api，保留原始名称与版本；参数测试 3 项（含错误参数和旧注入负控）和实际 maker 6 项通过，不改业务打包开关。
+- **Linux AMD64 / ARM64**：附件 `17571174885` / `17573736543` 中 `cold-linux-maker.log` 的唯一失败为 `test_formal_normalize_verify_and_upload_stop_with_diagnostic`。`normalize` 进入 DEB `package_selection` 时读不到 `make_config.yaml`。用真实 dpkg-deb、mksquashfs、unsquashfs 复现相同 `FileNotFoundError`。为该 CLI 夹具补 DEB、AppImage 的 `display_name`，逐一改错名称确认验包失败且清单失效；本机 9 项通过。负控中预期出现的错误行不能当成额外失败。
+- **Windows AMD64 / ARM64**：作业 `157859269320` / `157859268944` 第 14 步，固定归档 SHA-256 已通过，`pacman-key --verify` 报 `You do not have sufficient permissions to run this command`。改为在临时 pacman 配置的 `[options]` 中强制 `LocalFileSigLevel = Required TrustedOnly`，由 `pacman -U` 安装时校验同名 `.sig`。继续核对签名文件非空、包摘要、安装记录中的 `pgp`、EXE 摘要与启动。不得放宽密钥环权限、关闭签名校验或跳过读取器。
+- **macOS**：两项 `runner_id=0`、无步骤，注释明确未获 hosted runner；本次混合失败不能自动补跑。未取得 macOS 制包或 DMG 验收证据。
+
+**复验**：共享预检 400 项全部通过。临时运行 `51123825307`（`0f4c195d`）五个作业均成功。Android 3+6 项、Ubuntu 22.04 AMD64 和 24.04 ARM64 各 9 项通过；Windows Server 2022 AMD64 和 Windows 11 ARM64 均先拒绝损坏的 PGP 签名，再通过正版包安装和 `--check-tool`。已逐项比对正式候选与临时入口，Windows 仅额外注入负控。临时运行及分支按授权清理，保留了脱敏结果和日志摘要。这些测试没有执行正式客户端制包、签名、上传或真实 EXE 解包。
+
 <a id="release-review-v095"></a>
 
 ### v0.9.5 · 构建预演与模块验收（2026-12-23）
