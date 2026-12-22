@@ -25,7 +25,7 @@ TARGET_LABELS = {
     "全部平台": "all",
 }
 MAX_BUILD_NUMBER = 65_535
-PUBLIC_DEFAULTS = {"flavor": "brand_a", "target": "android", "build_number": "", "upload": False}
+PUBLIC_DEFAULTS = {"flavor": "brand_a", "target": "all", "build_number": "", "upload": True}
 
 
 class RequestError(ValueError):

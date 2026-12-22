@@ -38,18 +38,25 @@ class RequestTests(unittest.TestCase):
                 self.assertEqual(actual["target"], "windows-amd64")
 
     def test_missing_fields_use_the_workflow_defaults(self):
-        expected = {"flavor": "brand_a", "target": "android", "requested_number": "", "upload": "false",
+        expected = {"flavor": "brand_a", "target": "all", "requested_number": "", "upload": "true",
                     "source_sha": "a" * 40, "source_ref": "refs/heads/main"}
         for event in ({"inputs": {}}, {}):
             with self.subTest(event=event):
                 self.assertEqual(requests.normalize(event, self.env), expected)
-        defaults = {"flavor": "brand_a", "target": "android", "build_number": "", "upload": False}
+        defaults = {"flavor": "brand_a", "target": "全部平台", "build_number": "", "upload": True}
         for field in defaults:
             with self.subTest(missing=field):
                 values = {key: value for key, value in defaults.items() if key != field}
                 self.assertEqual(requests.normalize({"inputs": values}, self.env), expected)
         actual = requests.normalize({"inputs": {"flavor": "brand_b", "upload": "true"}}, self.env)
-        self.assertEqual((actual["flavor"], actual["target"], actual["upload"]), ("brand_b", "android", "true"))
+        self.assertEqual((actual["flavor"], actual["target"], actual["upload"]), ("brand_b", "all", "true"))
+
+    def test_explicit_validation_and_single_target_override_defaults(self):
+        for value in (False, 'false'):
+            actual = requests.normalize({'inputs': {'upload': value}}, self.env)
+            self.assertEqual((actual['target'], actual['upload']), ('all', 'false'))
+            actual = requests.normalize({'inputs': {'target': 'Android（ARM32 / ARM64）', 'upload': value}}, self.env)
+            self.assertEqual((actual['target'], actual['upload']), ('android', 'false'))
 
     def test_branch_and_tag_source_refs(self):
         for ref in ("refs/heads/release/test", "refs/tags/v1.0.0"):
@@ -69,10 +76,11 @@ class RequestTests(unittest.TestCase):
         choices = [line.strip()[2:].strip("'\"") for line in section.splitlines()
                    if line.strip().startswith('- ')]
         expected = {
+            '全部平台': 'all',
             'Android（ARM32 / ARM64）': 'android', 'Windows AMD64': 'windows-amd64',
             'Windows ARM64': 'windows-arm64', 'Linux AMD64': 'linux-amd64',
             'Linux ARM64': 'linux-arm64', 'macOS Intel（AMD64）': 'macos-amd64',
-            'macOS Apple（ARM64）': 'macos-arm64', '全部平台': 'all',
+            'macOS Apple（ARM64）': 'macos-arm64',
         }
         self.assertEqual(choices, list(expected))
         for label, target in expected.items():
@@ -82,7 +90,10 @@ class RequestTests(unittest.TestCase):
                 self.assertEqual(actual, legacy)
         default = next(line.split('default:', 1)[1].strip().strip("'\"")
                        for line in section.splitlines() if line.strip().startswith('default:'))
-        self.assertIn(default, choices)
+        self.assertEqual(default, '全部平台')
+        upload = workflow.split('      upload:\n', 1)[1].split('\ndefaults:', 1)[0]
+        self.assertIn('        type: boolean\n        default: true', upload)
+        self.assertIs(requests.PUBLIC_DEFAULTS['upload'], True)
         self.assertEqual(requests.normalize({'inputs': {'target': default}}, self.env)['target'],
                          requests.PUBLIC_DEFAULTS['target'])
 

@@ -47,6 +47,7 @@ on:
         description: '构建平台'
         type: choice
         options:
+          - '全部平台'
           - 'Android（ARM32 / ARM64）'
           - 'Windows AMD64'
           - 'Windows ARM64'
@@ -54,17 +55,16 @@ on:
           - 'Linux ARM64'
           - 'macOS Intel（AMD64）'
           - 'macOS Apple（ARM64）'
-          - '全部平台'
-        default: 'Android（ARM32 / ARM64）'
+        default: '全部平台'
       build_number:
         description: '构建号（可选）：上传时按品牌自动预留；手动编号必须未使用且不低于仓库下限'
         type: string
         required: false
         default: ''
       upload:
-        description: '发布安装包到草稿 Release；false仍执行Sentry符号校验与上传'
+        description: '发布安装包到草稿 Release 并预留正式编号；取消勾选仍执行 Sentry 符号校验与上传'
         type: boolean
-        default: false
+        default: true
 
 defaults:
   run:

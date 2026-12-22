@@ -111,7 +111,7 @@ python3 -B tool/release_plan.py --flavor brand_b --version 0.0.1 --upload --plug
 
 预演应有 7 个目标、11 个文件。单目标可另加 `--target linux-arm64` 等内部名。`--plugin` 在本工作区对照实际控制器映射与拼接模板；CI 无 Xboard 检出时，按已审阅的映射独立检查品牌成品。版本、依赖、密钥名称和执行计划供核对，远端可用性与实际安装另验。
 
-使用仓库 Actions 中的 **多平台正式构建**。用户授权构建后，在 Run workflow 选择本次授权分支并核对远端 SHA。除非本次另有指定，网页 target 选择「全部平台」，不要沿用网页默认的「Android（ARM32 / ARM64）」。
+使用仓库 Actions 中的 **多平台正式构建**。用户授权构建后，在 Run workflow 选择本次授权分支并核对远端 SHA。默认选择「全部平台」并勾选发布到草稿。仅验证时取消勾选；限定平台时显式选择对应目标。API 调用应显式填写 `target` 和 `upload`，避免省略参数时按默认值占号和上传。
 
 | 字段 | 含义 / 判断 |
 | --- | --- |
