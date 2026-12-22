@@ -2,6 +2,14 @@
 
 ## 构建与验收事件复盘
 
+### v0.9.5 · #247 / #248：Windows 误调用 WSL、Android 连续 429
+
+`7c75be6f` 的 [A65](https://github.com/wvjh3z/XFlClash/actions/runs/51154144623) 已失败结束，[B65](https://github.com/wvjh3z/XFlClash/actions/runs/51154170470) 在收尾时按要求取消。分别保留 6、8 份草稿资产。两品牌 macOS ARM64 均未获托管机（零步骤、`runner_id=0`，有容量注释）；实际执行失败与未接单并存，自动恢复检查没有重跑整批。新源码重新派发，不复用旧号。
+
+- **Windows**：两个品牌的两个架构都在 `Check release workflow structure` 的十个目标用例失败。Python 以裸 `bash` 启动子进程会先命中 Windows 系统目录的 WSL 启动器；AMD64 提示未安装发行版，ARM64 提示需要更新 WSL。外层 Git Bash 正常不能证明 Python 子进程也使用它。`release_host.resolve_bash` 查找 Git/MSYS 的绝对路径并要求相邻的 `msys-2.0.dll`，宿主探测、矩阵和架构测试共用。模拟 System32 优先、带空格路径、缺少运行库或可执行文件；占号前增加实际宿主结构检查和 Windows 架构用例，保留正式阶段复查。
+- **Android**：A65 的发行依赖解析每次只暴露一个新 429，依次为 `org.jetbrains.kotlin` 下 `kotlin-gradle-plugins-bom` 2.2.20 和 2.4.10、`kotlin-gradle-plugin-api` 2.4.10、`kotlin-stdlib` 2.4.10。旧三轮恢复在第四个坐标停止。仅对独立解析任务在原 600 秒内最多追加八轮，要求每次都有新的精确坐标；其余夹具仍最多一次。原日志提取四个坐标与清单一致；模拟第四次恢复、轮数上限、重复、校验错误和余额不足，另跑离线 AGP 夹具。未放宽仓库和版本范围。
+- **边界**：本机夹具与日志回放不证明托管 Windows 实际执行、在线依赖解析或 Apple Silicon 接单；按新运行的预检、打包、验包与草稿文件分别判断。
+
 ### v0.9.5 · 上游工具测试与品牌发行入口的差异
 
 提交前通过 `python3 -B tool/flutter_check.py --no-pub test/tool/` 对照独立检出的 `bd02f855` 和本轮发行候选，均为 124 过、11 败，失败用例名称逐一相同。8 项依赖当前品牌仓未保留的上游 `.github/workflows/build.yaml` 或 `.github/release_template.md`，另 3 项为下文已记录的 Inno 模板和 DEB/RPM 服务删除断言。未恢复上游发布入口或改写测试；品牌发行共享门禁单独核验，不能将这组上游测试记为全过。

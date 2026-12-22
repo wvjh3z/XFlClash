@@ -22,6 +22,33 @@ ARCH = {'x86_64': 'amd64', 'amd64': 'amd64', 'x64': 'amd64',
 DIRECTORY = Path('build/release-diagnostics')
 
 
+def resolve_bash(*, windows=None):
+    """Pass an absolute executable to CreateProcess, which checks System32 before PATH."""
+    if windows is None:
+        windows = os.name == 'nt'
+    shell = shutil.which('bash')
+    if not windows:
+        return shell
+    git = shutil.which('git')
+    for location in (shell, git):
+        if not location or not Path(location).is_absolute():
+            continue
+        # Git for Windows exposes cmd/git.exe, mingw*/bin/git.exe or bin/bash.exe.
+        # Its actual MSYS shell and runtime live together in usr/bin.
+        directory = Path(location).parent
+        candidates = [directory]
+        if directory.name.lower() in ('bin', 'cmd'):
+            root = directory.parent
+            if root.name.lower() in ('mingw32', 'mingw64', 'clangarm64', 'ucrt64', 'usr'):
+                root = root.parent
+            candidates.append(root/'usr/bin')
+        for folder in candidates:
+            bash = folder/'bash.exe'
+            if bash.is_file() and (folder/'msys-2.0.dll').is_file():
+                return str(bash)
+    return None
+
+
 def snapshot(target, arch, *, ready=False):
     """Run before private inputs, then check installed tools before packaging."""
     meta = {k: os.environ[k] for k in ('ImageOS', 'ImageVersion', 'RUNNER_OS', 'RUNNER_ARCH')
@@ -71,7 +98,7 @@ def snapshot(target, arch, *, ready=False):
         if target == 'android' and not (Path(os.environ.get('ANDROID_NDK_HOME', '')) / 'source.properties').is_file():
             errors.append('missing_ndk')
     for tool in required:
-        executable = shutil.which(tool)
+        executable = resolve_bash() if tool == 'bash' else shutil.which(tool)
         if not executable:
             errors.append('missing_' + Path(tool).name)
             continue

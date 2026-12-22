@@ -112,9 +112,13 @@ class ReleaseDependencyTests(unittest.TestCase):
                         self.assertIn('["example", "other", "4"]', retained.read_text())
 
     def test_release_resolution_accumulates_only_new_429s_under_one_deadline(self):
-        hits = [limited(f'fixture/{name}/1/{name}-1.pom') for name in ('leaf','parent','root','other')]
+        # A65: Central exposed one previously unseen coordinate at each retry.
+        coords = [('kotlin-gradle-plugins-bom', '2.2.20'), ('kotlin-gradle-plugins-bom', '2.4.10'),
+                  ('kotlin-gradle-plugin-api', '2.4.10'), ('kotlin-stdlib', '2.4.10')]
+        coords += [(f'fixture-{i}', '1') for i in range(5)]
+        hits = [limited(f'org/jetbrains/kotlin/{name}/{v}/{name}-{v}.pom') for name,v in coords]
         for failures, expected, code in [
-                (hits[:3], 4, 0), (hits, 4, 17), ([hits[0], hits[0]], 2, 17),
+                (hits[:4], 5, 0), (hits, 9, 17), ([hits[0], hits[0]], 2, 17),
                 ([hits[0], hits[1] + '\nchecksum failed'], 2, 17)]:
             with self.subTest(failures=failures), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -127,22 +131,33 @@ class ReleaseDependencyTests(unittest.TestCase):
                     self.assertNotIn('assemble', ' '.join(argv))
                     if i:
                         init = Path(argv[2]).read_text()
-                        for name in ['leaf','parent','root'][:i]:
-                            self.assertIn(f'["fixture", "{name}", "1"]', init)
+                        for name,v in coords[:i]:
+                            self.assertIn(f'["org.jetbrains.kotlin", "{name}", "{v}"]', init)
+                        self.assertNotIn(f'"{coords[i][0]}", "{coords[i][1]}"', init)
                     failed = i < len(failures)
                     options['emit'](failures[i] if failed else 'resolved')
                     return (17 + i if failed else 0), {'outcome': 'failed' if failed else 'success',
                         'attempts': [{'reason': 'exit', 'permanent': []}]}
                 with mock.patch.dict(os.environ, GITHUB_ACTIONS='true', RUNNER_TEMP=tmp, GRADLE_USER_HOME=str(home)), \
-                        mock.patch.object(runner.time, 'monotonic', side_effect=[0, 100, 200, 300]), \
+                        mock.patch.object(runner.time, 'monotonic', side_effect=range(0, 600, 60)), \
                         mock.patch.object(runner, 'execute_cancellable', side_effect=execute):
                     status, output = release.resolve('gradle', root/'android', 'brand_b')
                     self.assertEqual(status, code)
-                    self.assertEqual(calls, [600, 500, 400, 300][:expected])
+                    self.assertEqual(calls, list(range(600, 0, -60))[:expected])
                     self.assertEqual(runner.job_mirror().exists(), not code)
                     if code:
                         self.assertIn(hits[0], output)
                         self.assertIn(failures[-1], output)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(runner.time, 'monotonic', side_effect=[0, 600]), \
+                mock.patch.object(runner, 'execute_cancellable') as execute:
+            def expired(*args, **kwargs):
+                kwargs['emit'](hits[0])
+                return 17, {'outcome':'failed', 'attempts':[{'reason':'exit', 'permanent':[]}]}
+            execute.side_effect = expired
+            self.assertEqual(release.resolve('gradle', Path(tmp)/'android', 'brand_a')[0], 17)
+            execute.assert_called_once()
 
     def test_symlink_cannot_escape_job_home(self):
         with tempfile.TemporaryDirectory() as tmp:

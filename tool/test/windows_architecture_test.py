@@ -2,7 +2,6 @@
 from pathlib import Path
 import os
 import hashlib
-import shutil
 import struct
 import subprocess
 import sys
@@ -13,6 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from windows_architecture import dart_target, verify_bundle, verify_dart
+from release_host import resolve_bash
 import windows_architecture
 from release_pipeline import package_environment
 from sentry_symbols_test import elf_fixture
@@ -54,6 +54,8 @@ class WindowsArchitectureTests(unittest.TestCase):
                 windows_architecture.verify_arm64x_crt(Path('vcruntime140_1.dll'))
 
     def test_local_entry_accepts_arm64_and_resolves_emulated_bash_before_abi_gate(self):
+        bash = resolve_bash()
+        self.assertTrue(bash, 'Git Bash required for desktop packaging fixture')
         source = Path(__file__).resolve().parents[2] / 'scripts/package_desktop_local.sh'
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -78,7 +80,7 @@ class WindowsArchitectureTests(unittest.TestCase):
             env = {**os.environ, 'PATH': str(tools)+os.pathsep+os.environ['PATH'],
                    'PROCESSOR_ARCHITEW6432': 'AMD64', 'PROCESSOR_ARCHITECTURE': 'AMD64'}
             for target in ('windows-arm64', 'auto'):
-                result = subprocess.run([shutil.which('bash'), script.as_posix(), 'brand_a', target,
+                result = subprocess.run([bash, '--noprofile', '--norc', script.as_posix(), 'brand_a', target,
                                          '--build-number=51'], env=env, capture_output=True,
                                         text=True, encoding='utf-8', errors='replace', timeout=15)
                 self.assertEqual(result.returncode, 47, result.stdout+result.stderr)

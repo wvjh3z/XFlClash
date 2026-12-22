@@ -17,6 +17,22 @@ from tool.test import release_draft_retention_test as drafts
 
 
 class HostTests(unittest.TestCase):
+    def test_windows_bash_ignores_system_wsl_even_when_first_on_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wsl = root/'System32/bash.exe'
+            git = root/'Program Files/Git/cmd/git.exe'
+            bash = git.parents[1]/'usr/bin/bash.exe'
+            for path in (wsl, git, bash):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            with mock.patch.object(host.shutil, 'which', side_effect={'git': str(git), 'bash': str(wsl)}.get):
+                self.assertIsNone(host.resolve_bash(windows=True))
+                bash.with_name('msys-2.0.dll').touch()
+                self.assertEqual(host.resolve_bash(windows=True), str(bash))
+                bash.unlink()
+                self.assertIsNone(host.resolve_bash(windows=True))
+
     def test_isolated_msys_install_requires_a_trusted_local_signature(self):
         source = (ROOT/'.github/workflows/release-package.yml').read_text(encoding='utf-8')
         install = source.split('name: Install pinned signed Inno reader', 1)[1].split('      - ', 1)[0]

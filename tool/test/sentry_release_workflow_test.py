@@ -16,6 +16,8 @@ from unittest import mock
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/release-package.yml"
 sys.path.insert(0, str(WORKFLOW.parents[2]))
+sys.path.insert(0, str(WORKFLOW.parents[2] / 'tool'))
+from release_host import resolve_bash
 
 
 def step_script(name):
@@ -266,13 +268,16 @@ class ReleaseWorkflowStructureTests(unittest.TestCase):
 
     def test_requested_targets_select_public_checks_before_reservation(self):
         from tool.release_request import TARGETS
+        bash = resolve_bash()
+        self.assertTrue(bash, 'Bash unavailable; Windows requires Git Bash, not WSL')
         resolve = script_after_marker('      - id: r')
         select = step_script('Select public prechecks for requested platforms')
         for target in TARGETS:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp)/'outputs'
-                env = dict(os.environ, TARGET=target, GITHUB_OUTPUT=str(out))
-                subprocess.run(['bash', '-ec', resolve], env=env, check=True, timeout=15)
+                env = dict(os.environ, TARGET=target, GITHUB_OUTPUT=out.as_posix())
+                subprocess.run([bash, '--noprofile', '--norc', '-ec', resolve],
+                               env=env, check=True, timeout=15)
                 raw = out.read_text().strip().split('=', 1)[1]
                 matrix = json.loads(raw)
                 out.unlink()
@@ -292,6 +297,8 @@ class ReleaseWorkflowStructureTests(unittest.TestCase):
         precheck = setup.split("  precheck:\n", 1)[1].split("  reserve:", 1)[0]
         self.assertNotRegex(precheck.split('    steps:', 1)[0], r'(?m)^    if:')
         self.assertNotIn('secrets.', precheck)
+        self.assertIn('run: python tool/test/sentry_release_workflow_test.py ReleaseWorkflowStructureTests\n', precheck)
+        self.assertIn('run: python tool/test/windows_architecture_test.py\n', precheck)
         for check in ('android_package_arguments_test.py', 'android_artifact_pipeline_test.py',
                       'linux_appimage_readback_test', 'verify_windows_installer.py --msys2-root'):
             self.assertIn(check, precheck)

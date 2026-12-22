@@ -1,4 +1,4 @@
-"""Run Android Gradle preflights; recover once from Maven Central throttling."""
+"""Bound Android Gradle preflight recovery to newly throttled Central coordinates."""
 import json
 import os
 from pathlib import Path
@@ -97,7 +97,7 @@ def run_agp_fixture(command, project, timeout):
         return code, output
     # Only the dependency-only task has a graph guard against native/app
     # producers. Never extend the retry count for other Gradle invocations.
-    rounds = 3 if argv[-1] == 'resolveXflclashReleaseDependencies' else 1
+    rounds = 8 if argv[-1] == 'resolveXflclashReleaseDependencies' else 1
     confirmed = retained_versions()
     diagnostics = [f'Gradle original exit {code}', output]
     with tempfile.TemporaryDirectory(prefix='gradle-mirror-') as tmp:

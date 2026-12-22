@@ -208,6 +208,11 @@ jobs:
           python-version: '3.12'
       - name: Test release evidence chain before reserving a number
         run: python -m unittest tool.test.release_proof_chain_test
+      - name: Exercise release workflow structure on the target host before reservation
+        run: python tool/test/sentry_release_workflow_test.py ReleaseWorkflowStructureTests
+      - name: Exercise Windows architecture checks before reservation
+        if: matrix.platform == 'windows'
+        run: python tool/test/windows_architecture_test.py
       - name: Prepare Flutter for public Android package fixtures
         if: matrix.platform == 'android'
         uses: subosito/flutter-action@v2
