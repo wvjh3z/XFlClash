@@ -10,6 +10,7 @@ import 'package:fl_clash/xboard/providers/update_diagnostic.dart';
 import 'package:fl_clash/xboard/services/xb_apk_downloader.dart';
 
 import 'package:fl_clash/xboard/shell/tabs/mine/xb_settings_page.dart';
+import 'package:fl_clash/xboard/shell/widgets/xb_content_header.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/views/config/general.dart';
 import 'package:fl_clash/l10n/l10n.dart';
@@ -95,7 +96,7 @@ void main() {
     expect(find.text('跟随系统'), findsNothing);
   });
 
-  testWidgets('桌面搜索匹配名称和说明，隐藏空组，清空后恢复', (tester) async {
+  testWidgets('嵌入设置直接显示各组，不提供搜索入口', (tester) async {
     tester.view.physicalSize = const Size(1080, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -103,28 +104,14 @@ void main() {
       child: MaterialApp(home: Scaffold(body: XbSettingsPage(embedded: true))),
     ));
     await tester.pump();
-    final search = find.byType(TextField);
-    expect(find.text('搜索设置名称或说明'), findsOneWidget);
-    await tester.enterText(search, '客服诊断');
-    await tester.pump();
-    expect(find.text('客服诊断信息'), findsOneWidget);
-    expect(find.text('请求'), findsNothing);
-    expect(find.text('隐私'), findsNothing);
-    await tester.enterText(search, '  启动、连接  ');
-    await tester.pump();
+    expect(find.byType(TextField), findsNothing);
+    expect(find.byIcon(Icons.search), findsNothing);
+    expect(find.byTooltip('清空搜索'), findsNothing);
+    expect(find.widgetWithText(XbContentHeader, '设置'), findsOneWidget);
     expect(find.text('通用设置'), findsOneWidget);
-    expect(find.text('更多'), findsNothing);
-    expect(find.text('主题'), findsNothing);
-    for (final term in ['备份', '恢复', '  webdav  ', '无匹配项']) {
-      await tester.enterText(search, term);
-      await tester.pump();
-      expect(find.text('备份与恢复'), findsNothing);
-      expect(find.text('没有匹配的设置，请换个关键词。'), findsOneWidget);
-    }
-    expect(find.text('设置'), findsOneWidget);
-    await tester.tap(find.byTooltip('清空搜索'));
-    await tester.pump();
-    expect(find.text('没有匹配的设置，请换个关键词。'), findsNothing);
+    expect(find.text('请求'), findsOneWidget);
+    expect(find.text('隐私'), findsOneWidget);
+    expect(find.text('备份与恢复'), findsNothing);
     expect(find.text('客服诊断信息'), findsOneWidget);
     expect(find.text('主题'), findsOneWidget);
     expect(find.text('崩溃信息上报'), findsOneWidget);

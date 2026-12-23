@@ -231,6 +231,8 @@ B+ 保留 [lib/main.dart](../../lib/main.dart) 的 `main()` 为唯一正式入�
 
 **交互登录进度**：[壳层](../../lib/xboard/shell/xboard_app_shell.dart)挂载[进度组件](../../lib/xboard/shell/widgets/xb_login_progress.dart)，限定交互登录会话。350 ms 后才允许展示，6 秒与 20 秒是慢等待和逾期提示，不是取消下载的超时。进入 `coreUnavailable` 会重置等待计时；失败可重试，空闲或内核暂不可用须到逾期，派发前还查会话、接口、Core 和在途同步。折叠不取消服务。见[双品牌进度回归](../../test/xboard/shell/xb_login_progress_test.dart)。
 
+A66/B66 后，双品牌各平台按账号登录、套餐信息、代理内核、可用线路四行显示。第三行读取底座连接状态，Windows 恢复时显示「重启中」。第四行独立显示获取、等待和应用进度，内核就绪不代表线路可用。进入配置写入前通知 `applying`，期间继续抑制重复刷新及测速；线路确认后自动收起，首页「已就绪」保留两秒。已有可用线路不强制弹窗。
+
 独立登录弹窗在无可用接口时先提示；先等待前次会话清理并复核路由；15 秒从等待 `loginForRequest` 返回的 Future 算起，涵盖条件存证和 `establish`，不包括前置清理；注册成功后的二步登录直接等待，不套用这层 15 秒限制。等待超时不等于底层操作已撤销。提交期间仅保留原按钮忙态，不提供「停止等待」。关闭弹窗不自动取消已发出的认证；迟到结果仍受 attempt/会话保护，不能用旧窗口关闭新路由。
 
 登录连接失败的手动线路重检复用[LoginSheet](../../lib/xboard/shell/sheets/login_sheet.dart)与[EndpointRaceController.recheckApi](../../lib/xboard/services/endpoint_race_controller.dart)，只调用游客配置GET，保留输入，成功后仍由用户提交登录；F02提供候选来源，F03负责竞速及SDK分层冷却，切网或恢复前台发起新竞速会使旧轮失效，单纯退后台不取消该轮。回归见[手动探测](../../test/xboard/services/manual_api_recheck_test.dart)、[登录页](../../test/xboard/shell/sheets/login_recheck_test.dart)及[失效轮次接管](../../test/xboard/shell/sheets/login_recheck_round_test.dart)，后者验证重开和编辑输入时的迟到结果，不验证系统生命周期；范围和状态见 Docs 契约及 STATUS。品牌自有入口，不新增底座接缝。
@@ -308,7 +310,13 @@ B+ 保留 [lib/main.dart](../../lib/main.dart) 的 `main()` 为唯一正式入�
 <a id="f08"></a>
 ### F08 连接、断开、暂停和恢复
 
-**Windows 断核恢复（A62/B63 后）**：登录进度和节点标题栏通过 [XbCoreRestart](../../lib/xboard/shell/adapters/xb_nodes_adapter.dart) 共用一个手动重启操作。要求已登录、初始化完成且断开，派发前和结果返回时核 SDK 及客户端会话。调用现有 `CoreAction.restartCore`，不新建连接意图；原有运行意图可恢复，停止状态只申请应用配置。连回后沿既有监听续办。分验 [双击、失败和迟到点击](../../test/xboard/shell/tabs/nodes_tab_test.dart)、[SDK 换号、停止和恢复被拒](../../test/xboard/providers/auth_session_expiry_test.dart)。不代表 Helper 或握手故障已修复。
+**Windows 断核恢复（A62/B63 后）**：登录进度和节点页通过 [XbCoreRestart](../../lib/xboard/shell/adapters/xb_nodes_adapter.dart) 共用一个手动重启操作。A66/B66 后，节点页断核空态与嵌入进度卡使用居中主按钮，标题栏不重复显示；重启期间显示转圈和「重启中…」。要求已登录、初始化完成且断开，派发前和结果返回时核 SDK 及客户端会话。调用现有 `CoreAction.restartCore`，不新建连接意图；原有运行意图可恢复，停止状态只申请应用配置。连回后沿既有监听续办。分验 [双击、失败和迟到点击](../../test/xboard/shell/tabs/nodes_tab_test.dart)、[SDK 换号、停止和恢复被拒](../../test/xboard/providers/auth_session_expiry_test.dart)。不代表 Helper 或握手故障已修复。
+
+**A66/B66 之后，未出包**：Windows 外壳在冷启动前挂接[一次性恢复](../../lib/xboard/shell/adapters/xb_core_startup_recovery.dart)。只对拿到进程租约且未看到对端或退出码的握手超时，在初始化完成、同一有效登录会话仍断开时复用上述重启动作一次。手动操作优先，已连回、换号、安全模式、已卸载不自动重启；需要 TUN 授权或再次失败仍断开时提示手动操作。关闭 Sentry 仍能本地恢复。升级时重查首帧挂接、诊断、进程回收和初始化完成的顺序，勿将普通断开或请求超时当作冷启动握手超时。
+
+[恢复回归](../../test/xboard/providers/auth_session_expiry_test.dart)须覆盖正式 `AppState` 初值 `connecting` 与测试容器默认的 `disconnected`。监听注册时立即读取状态，否则同值写入不通知，首次握手超时会漏掉恢复。内核连回但配置应用失败时提示检查线路，不重复重启。
+
+Windows 节点页、登录弹窗及折叠进度卡在初始化后断核或重连期间隐藏手动刷新和重试入口，派发前复查状态，拦截上一帧的迟到点击。快捷键或 TUN 授权直接触发底座重启时，按初始化后的 `connecting` 判断重连；首次启动不显示重启。品牌重启额外等到配置应用结束。失败仍断开时继续隐藏，恢复后按当前同步状态恢复入口，不取消已在途的订阅同步。只有已有待续任务才会自动继续，空态不承诺自动刷新。双品牌验证见[登录进度测试](../../test/xboard/shell/xb_login_progress_test.dart)。
 
 **非首页启停**：[托盘](../../lib/common/tray.dart)通过 [CommonAction.toggleRunning](../../lib/providers/actions/common.dart) 发起启动时，若 Core 已断开，先登记 `resumeOnRestart` 再请求 `restartCore`；其他情况才直接走 `setRunning`。底座热键也调用该动作，但品牌桌面壳不挂载此热键管理器。首页连接球另走自己的检查；[断核重启测试](../../test/providers/action_test.dart)使用替身，不能证明全部品牌门禁或端口已绑定。
 
@@ -572,7 +580,7 @@ v0.9.2 主库 schema 21 是历史输入；v0.9.3 主库 schema 23，当前 v0.9.
 <a id="f21"></a>
 ### F21 主题、字体、设置与界面外壳
 
-**Windows 品牌输入框（A62/B63 后）**：[xbTextInput](../../lib/xboard/widgets/xb_text_input.dart)统一处理键盘和菜单的复制、剪切、粘贴，覆盖 F05 认证、F07 优惠码、F26 佣金提现及设置搜索。写入失败不得删除选区；等候时编辑、移焦、销毁或发起新操作，迟回不得改写输入。保留密码遮挡与长度限制。见[受控回归](../../test/xboard/widgets/xb_text_input_test.dart)。底座子页和独立分享按钮另验。
+**Windows 品牌输入框（A62/B63 后）**：[xbTextInput](../../lib/xboard/widgets/xb_text_input.dart)统一处理键盘和菜单的复制、剪切、粘贴，覆盖 F05 认证、F07 优惠码、F26 佣金提现。写入失败不得删除选区；等候时编辑、移焦、销毁或发起新操作，迟回不得改写输入。保留密码遮挡与长度限制。见[受控回归](../../test/xboard/widgets/xb_text_input_test.dart)。底座子页和独立分享按钮另验。
 
 **设置未保存时切换**：从宽屏 Android 进入访问控制并改名单。系统返回走 `maybePop`，侧栏重选或切页可能经 `popUntil` 直接弹栈。分别核对保存、放弃、取消和切回后的实际值，不能拿返回键的提示证明所有离页方式都会询问。
 
@@ -619,7 +627,7 @@ v0.9.2 主库 schema 21 是历史输入；v0.9.3 主库 schema 23，当前 v0.9.
 
 **进程查找**：[通用设置](../../lib/views/config/general.dart)关闭“始终查找进程”时，旧对照写 `off`，正式版写 `strict`。现 [配置模型](../../lib/models/clash_config.dart)遇旧 `off` 等未知值或缺键也取 `strict`，不能解释为完全关闭查找。升级要同时核对反序列化、切换写入及 Core 实际参数。
 
-**搜索和诊断**：[设置页](../../lib/xboard/shell/tabs/mine/xb_settings_page.dart)仅嵌入态按名称和说明过滤，隐藏空组。客服诊断先生成[本地快照](../../lib/xboard/shell/adapters/xb_support_diagnostic.dart)，确认才复制预览的原文，不请求 API、不自动发送。显示接口、面板、Core、代理操作、订阅和更新状态，不是系统实测。仍挂载且未取消的更新弹窗才[记录结果](../../lib/xboard/providers/update_diagnostic.dart)：忽略 busy，成功和安装取消不会抹去上次失败，故当前状态可与最近异常并存。
+**设置和诊断**：[设置页](../../lib/xboard/shell/tabs/mine/xb_settings_page.dart)嵌入态和整页均直接展示可用分组，不提供搜索框。客服诊断先生成[本地快照](../../lib/xboard/shell/adapters/xb_support_diagnostic.dart)，确认才复制预览的原文，不请求 API、不自动发送。显示接口、面板、Core、代理操作、订阅和更新状态，不是系统实测。仍挂载且未取消的更新弹窗才[记录结果](../../lib/xboard/providers/update_diagnostic.dart)：忽略 busy，成功和安装取消不会抹去上次失败，故当前状态可与最近异常并存。
 
 [原生页适配器](../../lib/xboard/shell/adapters/xb_native_page_adapter.dart)以最近的 Navigator 推入。旧 `RequestFeed.recent/live` 在新版分别改为 `RequestsView()`（默认 `ConnectionStatus.all`）与 `ConnectionStatus.active`。核对入口默认过滤器，不能只验页面能打开。[进阶配置](../../lib/views/config/advanced.dart)还可进入代理、规则提供者、过滤器、图标集等二级页；MITM 区受 `rsFeature` 控制，当前关闭。
 
@@ -631,9 +639,9 @@ v0.9.2 主库 schema 21 是历史输入；v0.9.3 主库 schema 23，当前 v0.9.
 
 - **归类／要求**：复用页面/执行+自有导航。既有决定：保留新版设置能力，品牌只组织入口；来源REQ-SETTINGS。ToolsView方法存在不等于品牌页面实际进入整张工具页。
 - **原版0.9.2**：[ToolsView](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/views/tools.dart)含主题、备份恢复、进阶、资源和通用设置，访问控制限 Android。请求与连接须联查[导航项](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/views/navigation.dart)及[更多入口筛选](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/providers/state/navigation.dart)，移动布局可经更多、桌面走主导航，不能从一个页面推断两端都挂载。
-- **当前品牌实现**：[xb_settings_page.dart](../../lib/xboard/shell/tabs/mine/xb_settings_page.dart)经[xb_native_page_adapter.dart](../../lib/xboard/shell/adapters/xb_native_page_adapter.dart)提供主题、访问控制、通用、进阶、请求、连接和资源入口，没有备份恢复方法。当前语言和“其他”组隐藏，原版About/免责声明不是当前可见入口；品牌设置及搜索已移除备份与恢复。原生一级 push 页面 Android 可见 7 个、桌面 6 个，访问控制仅 Android；还须沿通用设置的按需连接/UA/映射和进阶配置的网络/DNS/脚本/附加规则继续核对，一级数量不是全部可达页面数。旧版入口对照见[历史配置与可达性清单](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.2/DEPENDENCY_CONFIG_REACHABILITY.md#f23实际可达性)。桌面设置Tab也嵌入XbSettingsPage，不再嵌入ToolsView；适配器保留 `openNativeTools` 方法，本轮lib/xboard搜索未找到生产调用。
+- **当前品牌实现**：[xb_settings_page.dart](../../lib/xboard/shell/tabs/mine/xb_settings_page.dart)经[xb_native_page_adapter.dart](../../lib/xboard/shell/adapters/xb_native_page_adapter.dart)提供主题、访问控制、通用、进阶、请求、连接和资源入口，没有备份恢复方法。当前语言和“其他”组隐藏，原版About/免责声明不是当前可见入口；品牌设置已移除备份与恢复。原生一级 push 页面 Android 可见 7 个、桌面 6 个，访问控制仅 Android；还须沿通用设置的按需连接/UA/映射和进阶配置的网络/DNS/脚本/附加规则继续核对，一级数量不是全部可达页面数。旧版入口对照见[历史配置与可达性清单](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.2/DEPENDENCY_CONFIG_REACHABILITY.md#f23实际可达性)。桌面设置Tab也嵌入XbSettingsPage，不再嵌入ToolsView；适配器保留 `openNativeTools` 方法，本轮lib/xboard搜索未找到生产调用。
 - **依赖／平台／接缝**：直接依赖底座视图/动作，输入受F19路径与配置影响。[解包](../../lib/common/backup.dart)先校验配置文件与版本，`onlyProfiles` 也不绕过该步骤。[BackupAction](../../lib/providers/actions/backup.dart) 只在完整恢复且有配置时构造 `Config` 并在主库恢复后写设置，可能引入 U03 `hideTimeoutProxies`。若允许和拒绝包名列表均为空，沿用本机整组访问控制，即使备份显式关闭；任一非空才取归档设置。不代表品牌设置仍能发起恢复；ResourcesView手动Geo更新与F13b共用Core/完成事件，需并发核对。S09/FA-toolsview是参照，不应误标为已使用Widget。
-- **回归入口与必测分支**：[导航测试](../../test/xboard/shell/adapters/xb_native_page_adapter_test.dart)仅观察 `openNativeTools` 后 push 计数增加，未断言目的页、次数或所有生产子页副作用；[设置页测试](../../test/xboard/shell/tabs/xb_settings_page_test.dart)另覆盖诊断预览、嵌入搜索、备份入口移除及双品牌四平台模拟进入通用设置。联查[资源页](../../test/views/resources_view_test.dart)、[单项终态与拒绝](../../test/providers/geo_resource_action_test.dart)、[批量动作](../../test/providers/resources_action_test.dart)，实际文件更新和底座 Config 恢复另验。
+- **回归入口与必测分支**：[导航测试](../../test/xboard/shell/adapters/xb_native_page_adapter_test.dart)仅观察 `openNativeTools` 后 push 计数增加，未断言目的页、次数或所有生产子页副作用；[设置页测试](../../test/xboard/shell/tabs/xb_settings_page_test.dart)另覆盖诊断预览、无搜索框的设置分组、备份入口移除及双品牌四平台模拟进入通用设置。联查[资源页](../../test/views/resources_view_test.dart)、[单项终态与拒绝](../../test/providers/geo_resource_action_test.dart)、[批量动作](../../test/providers/resources_action_test.dart)，实际文件更新和底座 Config 恢复另验。
 - **限制／状态**：备份统一协调仍按 U04 暂缓；手动 Geo 和 Core 自动 Geo 沿用上游，品牌不再按同类型终态推断自己的更新结果，见 UB-GAP-10。
 
 <a id="f24"></a>
@@ -885,7 +893,7 @@ U项同时列出明确暂缓的品牌增强，但不把已使用的底座能力�
 | U01 原版仪表盘布局：未使用 | [Application](../../lib/application.dart) 在形态 A 挂载 [XboardAppShell](../../lib/xboard/shell/xboard_app_shell.dart)，使用 Home/Nodes/Shop/Mine，宽屏另列设置；不采用 `lib/views/dashboard/dashboard.dart` 布局 | 复查 F08—F13/F21、S09。上游只改布局可不接入；共享 action、主题或 provider 变化须用品牌壳验证，至少覆盖宽窄切换及从设置返回。 |
 | U02 上游 IP 探测展示/缓存：未使用于品牌卡片 | F11 [首页八源](../../lib/xboard/services/exit_ip_probe.dart)同轮优先有效 IPv4，无 IPv4 才用有效 IPv6；F16 [更新地区七源](../../lib/xboard/services/xb_update_region.dart)独立限时 3 秒，不偏好地址族。均不读取上游 `outbound_ip.dart` / `routed_probe.dart` 缓存 | 共享 [RouteTracker](../../lib/providers/route_state.dart) 是变化通知，不是就绪条件。复验 S04：自动探测取最后切模式后 1 秒与最后通知后 300 ms 的较晚时点，快速切换重计，手动重试立即执行；慢应用仍靠后续路由变化复测。真实路由见 UB-GAP-02。 |
 | U03 隐藏超时节点：用户不需要，但存在间接影响 | 用户要求不接入；[proxies状态](../../lib/providers/state/proxies.dart)的 `filterGroupsState` 在空查询时经 `visibleGroupsState`，非空时先搜索再走 `_hideTimeoutProxies`，仍读配置。`nodesView`、F08 的 `hasConnectRoutes` 与 F12 的 `testGroupDelay` 都读过滤后的 `proxiesTabStateProvider`，嵌套组另有原始组查询 | 旧配置或带配置的底座恢复可带入 true；[过滤实现](../../lib/common/compute.dart)保留选中项、子组和不可探测类型；其他项保留无记录或正值，过滤后为空则恢复传入的组成员。按 `delaysAtLastTestBatchProvider` 快照过滤，刷新时机见 [F10](#f10) 和[底座批次测试](../../test/providers/state_derived_test.dart)，不因品牌单点收尾立即重滤。首页回退项需单独验证（UB-GAP-04）；列为已知源码影响、未修复，非期望规则。下一步需真实provider+旧配置回归，分别对照旧 true、全超时、选中项、首页原始组、连接门禁和实际测速成员；[整组动作夹具](../../test/xboard/shell/adapters/group_delay_production_boundary_test.dart)替换了该 Provider，不能证明过滤链 URLTest/Fallback 的非空 now 优先于显式锁；两项全超时、锁 a 而 now=b 时可只剩 b，高亮目标 a 无可见行。复验勾选、锁定和实际测速成员。 |
-| U04 统一备份恢复协调：明确暂缓 | 旧版设置可进入恢复，A62/B63 起品牌[设置和搜索](../../test/xboard/shell/tabs/xb_settings_page_test.dart)不提供入口。底座 [BackupAction](../../lib/providers/actions/backup.dart) 在文件复制或数据库恢复失败时尝试 `putBack`；主库提交后的缓存清理、MITM 或配置写入失败不在该补偿范围内 | 复查 F06/F20/F23、UB-GAP-05，分别验入口和底座恢复。现有写入队列不覆盖全部恢复路径；不新增根容器覆写来统一恢复与订阅写入。 |
+| U04 统一备份恢复协调：明确暂缓 | 旧版设置可进入恢复，A62/B63 起品牌[设置页](../../test/xboard/shell/tabs/xb_settings_page_test.dart)不提供入口。底座 [BackupAction](../../lib/providers/actions/backup.dart) 在文件复制或数据库恢复失败时尝试 `putBack`；主库提交后的缓存清理、MITM 或配置写入失败不在该补偿范围内 | 复查 F06/F20/F23、UB-GAP-05，分别验入口和底座恢复。现有写入队列不覆盖全部恢复路径；不新增根容器覆写来统一恢复与订阅写入。 |
 | U05 严格退出握手/安装全局门禁：明确不采用 | 普通退出跟随上游。S07 的 Helper、代理归属、VC 校验和 F15/F16 弹窗按最新强更状态及忙态限制关闭，都是局部保护。不能据早期按名称停止的记录删除当前保护 | 按 P02/P05/P06 分验。AppImage 的[镜像归属](../../lib/xboard/services/xb_appimage_owner.dart)、[替换交接](../../lib/xboard/services/xb_appimage_install.dart)和[失败回退](../../lib/xboard/services/xb_appimage_restart.dart)是独立能力；不能确认归属则拒绝替换。等待旧 PID 退出不证明网络清理完成。 |
 | U06 非正式平台：未交付 | [正式 workflow](../../.github/workflows/release-package.yml) 的 `all` 仅 Android、Windows、Linux、macOS；Windows ARM64 属 P02，`all` 和 `windows-arm64` 包含它，`desktop` 与 `desktop-except-linux-amd64` 不包含。iOS 无发行目标 | 按 P07 核对共享插件源码和枚举；不能用桌面组合任务代验 Windows ARM64，亦不能据插件源码推定 iOS 可交付。新增目标先评估工具链、依赖与签名，再取得授权。 |
 

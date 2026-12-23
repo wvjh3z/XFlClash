@@ -12,6 +12,7 @@ import '../../../providers/subscription_sync_status.dart';
 import '../../../providers/xboard_connectivity_provider.dart';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:fl_clash/xboard/providers/subscription_expiry.dart';
@@ -37,6 +38,9 @@ import 'xb_node_group.dart';
 import 'xb_node_art.dart';
 import 'xb_group_delay_action.dart';
 import 'xb_node_capsule_action.dart';
+
+final _coreRecoveryActiveProvider = Provider.autoDispose<bool>((ref) =>
+    defaultTargetPlatform == TargetPlatform.windows && ref.watch(xbCoreRefreshBlockedProvider));
 
 /// 节点 Tab。
 class NodesTab extends ConsumerStatefulWidget {
@@ -139,6 +143,8 @@ class _NodesTabState extends ConsumerState<NodesTab>
   /// 加密订阅端点的服务端真相（插件 40304/40305/40307/4030x）。据此出文案并发布共享结果，
   /// A successful sync only rechecks account data when a local denial still blocks the list.
   Future<void> _refreshNodes() {
+    // A tap on the previous frame can arrive before the header rebuilds.
+    if (ref.read(_coreRecoveryActiveProvider)) return Future.value();
     if (_readOwner != null) {
       if (!_refreshing) xbToast(context, '线路同步仍在后台进行，请稍候');
       return Future.value();
@@ -284,10 +290,11 @@ class _NodesTabState extends ConsumerState<NodesTab>
 
   /// 空态外壳：顶部标题栏（含刷新节点）+ 居中空态体。
   /// 无可用线路 / 套餐过期 / 流量用尽三种空态共用（结构一致，仅 body 不同）。
-  Widget _emptyShell(Widget body) {
+  Widget _emptyShell(Widget body, {bool showHeaderRestart = true}) {
     return Column(
       children: [
         _NodesHeader(
+          showRestart: showHeaderRestart,
           onRefresh: _refreshNodes,
           refreshing: _refreshing,
           cooldownSec: cooldownSeconds,
@@ -355,7 +362,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
     final progress = XbLoginProgress.nodesPanel(context);
     if (progress != null && !adapter.hasManualRoutes(ref)) {
       return Column(children: [
-        const _NodesHeader(),
+        const _NodesHeader(showRestart: false),
         Expanded(child: progress),
       ]);
     }
@@ -377,12 +384,24 @@ class _NodesTabState extends ConsumerState<NodesTab>
           description: '请释放空间后刷新节点。若仍失败，请完全退出客户端后重新打开。',
         ));
       }
+      if (ref.watch(_coreRecoveryActiveProvider)) {
+        final restarting = ref.watch(xbCoreResumingProvider);
+        return _emptyShell(
+          XbEmptyState(
+            icon: Icons.link_off,
+            title: restarting ? '正在重启代理内核' : '代理内核未连接',
+            description: restarting ? '请稍候，恢复后即可刷新线路。' : '请重启代理内核，恢复后即可刷新线路。',
+            action: const XbCoreRestartAction(primary: true),
+          ),
+          showHeaderRestart: false,
+        );
+      }
       if ((phase == NodeReadPhase.waitingForCore || phase == NodeReadPhase.coreUnavailable) &&
           ref.watch(subscriptionCoreDisconnectedProvider)) {
         return _emptyShell(const XbEmptyState(
           icon: Icons.link_off,
           title: '代理内核未连接',
-          description: '请先重启代理内核，连接后会自动继续同步线路。',
+          description: '请重启代理内核，恢复后即可刷新线路。',
         ));
       }
       if (phase == NodeReadPhase.refreshQueued) {
@@ -404,6 +423,13 @@ class _NodesTabState extends ConsumerState<NodesTab>
           icon: Icons.hourglass_empty,
           title: '本机代理内核未就绪',
           description: '如未自动恢复，请在内核就绪后刷新节点。',
+        ));
+      }
+      if (phase == NodeReadPhase.applying) {
+        return _emptyShell(const XbEmptyState(
+          icon: Icons.sync,
+          title: '正在应用线路配置',
+          description: '线路就绪后即可连接。',
         ));
       }
       if (phase != NodeReadPhase.idle || ref.watch(interfaceUnavailableProvider) ||
@@ -455,7 +481,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
     final revision = ref.read(authStateProvider.notifier).sessionRevision;
     final android = Theme.of(context).platform == TargetPlatform.android;
     final updating = _refreshing || (_readOwner == null &&
-        ref.watch(nodeReadPhaseProvider) == NodeReadPhase.loading);
+        ref.watch(nodeReadPhaseProvider).syncing);
     return LayoutBuilder(
       builder: (context, bounds) {
         final desktop = !android;
@@ -543,8 +569,9 @@ class _NodesTabState extends ConsumerState<NodesTab>
 }
 
 /// 「选择线路」标题栏：游客态没有操作，移动有分组时显示双操作胶囊。
-class _NodesHeader extends StatelessWidget {
+class _NodesHeader extends ConsumerWidget {
   const _NodesHeader({
+    this.showRestart = true,
     this.onRefresh,
     this.refreshing = false,
     this.cooldownSec = 0,
@@ -552,6 +579,7 @@ class _NodesHeader extends StatelessWidget {
     this.strip,
   });
 
+  final bool showRestart;
   final VoidCallback? onRefresh;
   final bool refreshing;
   final int cooldownSec;
@@ -559,10 +587,10 @@ class _NodesHeader extends StatelessWidget {
   final Widget? strip;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final t = XbTokens.of(context);
     final group = this.group;
-    final onRefresh = this.onRefresh;
+    final onRefresh = ref.watch(_coreRecoveryActiveProvider) ? null : this.onRefresh;
     final title = Text(
       '选择线路',
       style: TextStyle(
@@ -591,7 +619,7 @@ class _NodesHeader extends StatelessWidget {
               Expanded(child: strip!),
             ] else
               Expanded(child: title),
-            const XbCoreRestartAction(),
+            if (showRestart) const XbCoreRestartAction(),
             if (group != null &&
                 group.nodes.isNotEmpty &&
                 onRefresh != null) ...[

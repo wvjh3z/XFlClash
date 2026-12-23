@@ -359,6 +359,7 @@ void main() {
     FakeTokenStorage? tokenStorage,
     int Function()? sessionRevision,
     void Function()? onStarted,
+    void Function()? onApplying,
     void Function(XbSyncOutcome, int)? onOutcome,
     List<Duration> retryDelays = const [],
     String flavorId = 'brandA',
@@ -371,6 +372,7 @@ void main() {
       tokenStorage: tokenStorage ?? FakeTokenStorage(initialToken: 'tokA'),
       sessionRevision: sessionRevision,
       onStarted: onStarted,
+      onApplying: onApplying,
       onOutcome: onOutcome,
       retryDelays: retryDelays,
       subscriptionCandidates: () => candidates,
@@ -443,7 +445,9 @@ void main() {
       var ready = false;
       final frame = Completer<void>();
       final adapter = _StubAdapter((_) async => _plain(cipher));
+      final writes = <int>[];
       final s = sut(encWith(adapter), startupCoreReady: () => ready,
+        onApplying: () => writes.add(port.fileCalls),
         waitForFirstFrame: () => frame.future);
       if (cache != 'absent') {
         await db.putIndex(profileId: 77, flavorId: 'brandA', userIdHash: _hash(cache == 'other owner' ? 'other' : 'tokA'));
@@ -457,6 +461,7 @@ void main() {
       final cached = cache == 'owned';
       expect(await Future.wait([flight,duplicate]), everyElement(XbSyncOutcome.waitingForCore));
       expect(adapter.hits.length, cached ? 0 : 1);
+      expect(writes, isEmpty);
       expect(port.fileCalls, 0);
       if (cached) expect(port.profiles[77], 'previous configuration');
       ready = true;
@@ -464,6 +469,7 @@ void main() {
       verify(service.getSubscribeUrl).called(1);
       expect(adapter.hits.length, 1);
       expect(port.fileCalls, 1);
+      expect(writes, [0]);
       if (cache == 'other owner') expect(port.profiles[77], 'previous configuration');
     });
   }
@@ -992,7 +998,8 @@ void main() {
 
   test('throwing loading observer cannot strand later refreshes', () async {
     final sync = sut(encWith(_StubAdapter((_) async => _plain(cipher))),
-        onStarted: () => throw StateError('loading observer unavailable'));
+        onStarted: () => throw StateError('loading observer unavailable'),
+        onApplying: () => throw StateError('applying observer unavailable'));
     expect(await sync.sync(), XbSyncOutcome.ok);
     expect(sync.isSyncing, isFalse);
     expect(await sync.sync(force: true), XbSyncOutcome.ok);

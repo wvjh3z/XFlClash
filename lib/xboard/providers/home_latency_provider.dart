@@ -16,7 +16,7 @@ import 'package:fl_clash/enum/enum.dart' show CoreStatus;
 /// fill a missing sample once, after the last queued read finishes.
 final homeSampleReadyProvider = Provider<bool>((ref) {
   final phase = ref.watch(nodeReadPhaseProvider);
-  return phase != NodeReadPhase.loading &&
+  return !phase.syncing &&
       phase != NodeReadPhase.refreshQueued &&
       ref.watch(coreStatusProvider) == CoreStatus.connected;
 });

@@ -3,15 +3,19 @@ library;
 
 import 'dart:async';
 
+import 'package:fl_clash/core/desktop/lifecycle.dart';
 import 'package:fl_clash/core/desktop/model.dart';
+import 'package:fl_clash/core/desktop/startup_diagnostic.dart';
 import 'package:fl_clash/enum/enum.dart' show CoreStatus;
 import 'package:fl_clash/providers/action.dart';
 import 'package:fl_clash/providers/app.dart' show coreStatusProvider, initProvider;
+import 'package:fl_clash/providers/config.dart' show patchClashConfigProvider;
 import 'package:fl_clash/xboard/providers/auth_expiry_notice_provider.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
+import 'package:fl_clash/xboard/services/desktop_startup_observers.dart';
 import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/shell/adapters/xb_nodes_adapter.dart';
 import 'package:fl_clash/xboard/shell/widgets/xb_login_progress.dart';
@@ -23,29 +27,36 @@ import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
 import 'package:material_ui/material_ui.dart';
 import 'package:mocktail/mocktail.dart';
 
+import '../../core/desktop/fakes.dart';
+
 class _Sdk extends Mock implements sdk.XBoardSDK {}
 
 class _Core extends CoreAction {
   int launches = 0;
+  Completer<CoreLifecycleResult>? pending;
+  DesktopCoreLifecycle? lifecycle;
   @override
   Future<void> initCore() async {}
 
   @override
   Future<CoreLifecycleResult> restartLifecycle() async {
     launches++;
+    if (lifecycle case final desktop?) return desktop.restart();
+    if (pending case final waiting?) return waiting.future;
     return const CoreLifecycleResult(revision: 1, outcome: CoreLifecycleOutcome.applied);
   }
 }
 
 class _Setup extends SetupAction {
   int applies = 0;
+  bool applySucceeds = true;
   final starts = <bool>[];
 
   @override
   Future<bool> applyProfile({bool silence = false, bool force = false,
       Future<void> Function()? preloadInvoke}) async {
     applies++;
-    return true;
+    return applySucceeds;
   }
 
   @override
@@ -94,7 +105,7 @@ class _Fixture {
   final cleanedOwners = <String>[];
   bool subscriptionDisposed = false;
 
-  _Fixture({_Core? core, _Setup? setup}) {
+  _Fixture({_Core? core, _Setup? setup, bool initiallyConnecting = false}) {
     when(() => instance.authSession).thenAnswer((_) => snapshot);
     when(() => instance.authSessionChanges).thenAnswer((_) => changes.stream);
     when(() => instance.getToken()).thenAnswer((_) async => token);
@@ -106,6 +117,9 @@ class _Fixture {
     });
     container = ProviderContainer(
       overrides: [
+        // Production buildAppStateOverrides supplies AppState's connecting default.
+        if (initiallyConnecting)
+          coreStatusProvider.overrideWithBuild((_, _) => CoreStatus.connecting),
         if (core != null) coreActionProvider.overrideWith(() => core),
         if (setup != null) setupActionProvider.overrideWith(() => setup),
         xboardServiceProvider.overrideWithValue(service),
@@ -224,6 +238,183 @@ void main() {
     await tester.pump(delay);
     expect(progress, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('真实生命周期在旧租约释放后才允许一次握手恢复', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final transport = FakeDesktopCoreTransport();
+    final first = FakeLauncher(owner: CoreProcessOwner.direct, pid: 42);
+    final second = FakeLauncher(owner: CoreProcessOwner.direct, pid: 43);
+    final resolver = MutableLauncherResolver(first);
+    final lifecycle = DesktopCoreLifecycle(
+      transport: transport,
+      launcherResolver: resolver,
+      sessionIdFactory: () => first.lease.sessionId,
+      verifyPeerPid: true,
+    );
+    final core = _Core()..lifecycle = lifecycle;
+    final setup = _Setup();
+    final fixture = _Fixture(core: core, setup: setup, initiallyConnecting: true);
+    addTearDown(fixture.close);
+    await fixture.signInA();
+    final c = fixture.container;
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: c,
+      child: const MaterialApp(home: Scaffold(
+        body: XbLoginProgressHost(child: SizedBox.expand()),
+      )),
+    ));
+    c.read(coreStatusProvider.notifier).value = CoreStatus.connecting;
+    first.lease.stopGate = Completer<void>();
+    Object? failure;
+    unawaited(lifecycle.start().then<void>((_) => fail('unexpected startup success'),
+        onError: (Object error) { failure = error; }));
+    transport.ready();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 10));
+    expect(first.lease.stopCount, 1);
+    expect(core.launches, 0);
+    first.lease.stopGate!.complete();
+    await tester.pump();
+    expect(failure, isA<DesktopCoreFailure>());
+    c.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+    resolver.launcher = second;
+    c.read(initProvider.notifier).value = true;
+    await tester.pump();
+    transport.ready();
+    await tester.pump();
+    expect(second.startCount, 1);
+    transport.connect(pid: 43, generation: 2);
+    await tester.pump();
+    expect(c.read(coreStatusProvider), CoreStatus.connected);
+    expect(setup.starts, isEmpty);
+    expect(setup.applies, 1);
+    expect(first.lease.stopCount, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    unawaited(lifecycle.close());
+    expect(second.lease.stopCount, 1);
+    transport.disconnect(2);
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(transport.closeCount, 1);
+    expect(lifecycle.state, isA<DesktopCoreClosed>());
+  });
+
+  for (final scenario in [
+    'recover', 'second-timeout', 'other-failure', 'reconnected', 'stale-sdk',
+    'manual-first', 'disposed', 'macos', 'logout-during-retry', 'tun-prompt',
+    'initially-connecting', 'apply-failed',
+  ]) {
+    testWidgets('仅 Windows 冷启动握手超时自动恢复一次：$scenario', (tester) async {
+      debugDefaultTargetPlatformOverride =
+          scenario == 'macos' ? TargetPlatform.macOS : TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final core = _Core();
+      final setup = _Setup()..applySucceeds = scenario != 'apply-failed';
+      final fixture = _Fixture(
+        core: core,
+        setup: setup,
+        initiallyConnecting: scenario == 'initially-connecting',
+      );
+      addTearDown(fixture.close);
+      final c = fixture.container;
+      await fixture.signInA();
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: c,
+        child: const MaterialApp(
+          home: Scaffold(body: XbLoginProgressHost(child: SizedBox.expand())),
+        ),
+      ));
+      final status = c.read(coreStatusProvider.notifier);
+      status.value = CoreStatus.connecting;
+      final observer = desktopCoreStartupObserver;
+      if (scenario == 'macos') {
+        expect(observer, isNull);
+      } else {
+        expect(observer, isNotNull);
+      }
+      final event = CoreStartupDiagnostic(
+        stage: CoreStartupStage.handshake,
+        reason: scenario == 'other-failure'
+            ? CoreStartupReason.ipcHandshakeFailed
+            : CoreStartupReason.handshakeTimeout,
+        elapsedMs: 10000,
+        leaseAcquired: true,
+      );
+      observer?.call(event);
+      status.value = CoreStatus.disconnected;
+      expect(core.launches, 0);
+      if (scenario == 'reconnected') status.value = CoreStatus.connected;
+      if (scenario == 'stale-sdk') fixture.saveB();
+      if (scenario == 'tun-prompt') {
+        c.listen(patchClashConfigProvider, (_, _) {});
+        c.read(patchClashConfigProvider.notifier).update((s) => s.copyWith.tun(enable: true));
+        expect(c.read(patchClashConfigProvider).tun.enable, isTrue);
+      }
+      if (scenario == 'disposed') await tester.pumpWidget(const SizedBox.shrink());
+      final fail = scenario == 'second-timeout' || scenario == 'logout-during-retry';
+      if (fail) core.pending = Completer<CoreLifecycleResult>();
+      c.read(initProvider.notifier).value = true;
+      if (scenario == 'manual-first') {
+        await c.read(xbCoreRestartProvider.notifier).restart(fixture.auth.sessionRevision);
+      }
+      await tester.pump();
+      expect(desktopCoreStartupObserver, isNull);
+      if (fail) {
+        expect(core.launches, 1);
+        expect(c.read(xbCoreRestartProvider), isTrue);
+        if (scenario == 'logout-during-retry') await fixture.auth.logout();
+        observer?.call(event);
+        core.pending!.completeError(TimeoutException('second handshake'));
+        await tester.pump();
+        await tester.pump();
+      }
+      final attempted = fail || const {
+        'recover', 'manual-first', 'initially-connecting', 'apply-failed',
+      }.contains(scenario);
+      expect(core.launches, attempted ? 1 : 0);
+      expect(setup.starts, isEmpty);
+      expect(setup.applies, attempted && !fail ? 1 : 0);
+      expect(c.read(xbCoreRestartProvider), isFalse);
+      expect(find.textContaining('请前往节点页手动重启内核'),
+          scenario == 'second-timeout' || scenario == 'tun-prompt'
+              ? findsOneWidget : findsNothing);
+      expect(find.text('恢复未完成，请检查线路配置和连接状态'),
+          scenario == 'apply-failed' ? findsOneWidget : findsNothing);
+      if (scenario == 'apply-failed') {
+        expect(c.read(coreStatusProvider), CoreStatus.connected);
+      }
+      if (scenario == 'second-timeout') {
+        core.pending = null;
+        expect(await c.read(xbCoreRestartProvider.notifier).restart(fixture.auth.sessionRevision), isTrue);
+        expect(core.launches, 2);
+      }
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  test('本地握手监听与错误上报开关独立，卸载后不接收旧启动回调', () {
+    const event = CoreStartupDiagnostic(stage: CoreStartupStage.handshake,
+        reason: CoreStartupReason.handshakeTimeout, elapsedMs: 10000, leaseAcquired: true);
+    final reports = <CoreStartupDiagnostic>[];
+    final local = <CoreStartupDiagnostic>[];
+    addTearDown(() => DesktopStartupObservers.report = null);
+    DesktopStartupObservers.report = reports.add;
+    final close = DesktopStartupObservers.listenLocally(local.add);
+    addTearDown(close);
+    final captured = desktopCoreStartupObserver!;
+    captured(event);
+    DesktopStartupObservers.report = null;
+    captured(event);
+    expect(reports, hasLength(1));
+    expect(local, hasLength(2));
+    close();
+    captured(event);
+    expect(local, hasLength(2));
+    expect(desktopCoreStartupObserver, isNull);
   });
 
   for (final scenario in ['stale-sdk', 'stopped', 'resume-denied']) {

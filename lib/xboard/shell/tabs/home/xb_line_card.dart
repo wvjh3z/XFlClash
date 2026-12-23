@@ -158,7 +158,7 @@ class XbLineCard extends ConsumerWidget {
     final String subtitle;
     if (hasSelection) {
       title = selection.node!;
-      subtitle = ref.watch(nodeReadPhaseProvider) == NodeReadPhase.loading
+      subtitle = ref.watch(nodeReadPhaseProvider).syncing
           ? '正在后台更新，当前线路可连接'
           : selection.group != null
           ? '当前分组：${selection.group}'

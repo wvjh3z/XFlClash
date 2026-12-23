@@ -27,6 +27,7 @@ import 'package:fl_clash/xboard/shell/tabs/home/xb_line_card.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/nodes_tab.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/xb_node_group.dart';
 import 'package:fl_clash/xboard/widgets/xb_theme.dart';
+import 'package:fl_clash/xboard/widgets/xb_components.dart' show XbSpinner;
 import '../_node_profile_stub.dart';
 
 class _FakeAuth extends AuthStateNotifier {
@@ -43,7 +44,14 @@ class _RestartCore extends CoreAction {
   @override
   Future<bool> restartCore() async {
     calls++;
-    if (calls == 1) return first.future;
+    if (calls == 1) {
+      ref.read(coreStatusProvider.notifier).value = CoreStatus.connecting;
+      try {
+        return await first.future;
+      } finally {
+        ref.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+      }
+    }
     ref.read(coreStatusProvider.notifier).value = CoreStatus.connected;
     return true;
   }
@@ -474,7 +482,43 @@ void main() {
     expect(find.text('正在获取线路'), findsNothing);
   });
 
-  testWidgets('Windows 断核只手动重启一次，失败可重试，已连回时拒绝迟到点击', (tester) async {
+  testWidgets('Windows 底座直接重启时隐藏刷新，冷启动不误报重启', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final core = _RestartCore();
+    await pumpNodes(tester, auth: AuthState.authenticated, extraOverrides: [
+      coreActionProvider.overrideWith(() => core),
+      userProfileProvider.overrideWith((_) async => const XbDomainSubscription(
+        email: 'fixture@example.invalid', uuid: 'fixture', planId: 1, totalBytes: 100, usedBytes: 0,
+      )),
+    ]);
+    final c = ProviderScope.containerOf(tester.element(find.byType(NodesTab)));
+    final status = c.read(coreStatusProvider.notifier);
+    final refresh = find.byKey(const ValueKey('node-refresh-press-surface'));
+    status.value = CoreStatus.connecting;
+    await tester.pump();
+    expect(find.text('重启中…'), findsNothing);
+    status.value = CoreStatus.connected;
+    c.read(initProvider.notifier).value = true;
+    await tester.pump();
+    expect(refresh, findsOneWidget);
+    final pending = c.read(coreActionProvider.notifier).restartCore();
+    await tester.pump();
+    expect(refresh, findsNothing);
+    expect(find.text('重启中…'), findsOneWidget);
+    expect(find.text('重启内核'), findsNothing);
+    core.first.completeError(StateError('fixture'));
+    await expectLater(pending, throwsStateError);
+    await tester.pump();
+    expect(refresh, findsNothing);
+    expect(find.text('重启内核'), findsOneWidget);
+    status.value = CoreStatus.connected;
+    await tester.pump();
+    expect(refresh, findsOneWidget);
+    expect(find.text('重启内核'), findsNothing);
+  });
+
+  testWidgets('Windows 断核居中重启，等待时防重复，失败可重试，连回后隐藏', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final core = _RestartCore();
@@ -495,24 +539,41 @@ void main() {
     c.read(initProvider.notifier).value = true;
     await tester.pump();
     expect(button, findsOneWidget);
+    final control = find.byWidgetPredicate((widget) => widget is FilledButton);
+    final center = tester.getCenter(control);
+    expect(center.dx, closeTo(tester.getCenter(find.byType(NodesTab)).dx, 1));
+    expect(center.dy, greaterThan(tester.getBottomLeft(find.text('请重启代理内核，恢复后即可刷新线路。')).dy));
+    final refresh = find.byKey(const ValueKey('node-refresh-press-surface'));
+    expect(refresh, findsNothing);
     c.read(coreStatusProvider.notifier).value = CoreStatus.connected;
     await tester.tap(button);
     expect(core.calls, 0);
-    c.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
     await tester.pump();
+    expect(refresh, findsOneWidget);
+    c.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+    await tester.tap(refresh);
+    await tester.pump();
+    expect(refresh, findsNothing);
     await tester.tap(button);
     await tester.tap(button);
     await tester.pump();
     expect(core.calls, 1);
     expect(find.text('重启中…'), findsOneWidget);
+    expect(find.text('请稍候，恢复后即可刷新线路。'), findsOneWidget);
+    expect(refresh, findsNothing);
+    expect(find.byType(XbSpinner), findsOneWidget);
+    expect(tester.getCenter(control).dx, closeTo(center.dx, 1));
+    expect(tester.widget<FilledButton>(control).onPressed, isNull);
     core.first.completeError(StateError('fixture'));
     await tester.pump();
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
+    expect(refresh, findsNothing);
     await tester.tap(button);
     await tester.pump();
     expect(core.calls, 2);
     expect(button, findsNothing);
+    expect(refresh, findsOneWidget);
     expect(c.read(coreStatusProvider), CoreStatus.connected);
     expect(tester.takeException(), isNull);
   });

@@ -49,6 +49,7 @@ String xbSupportDiagnostic(WidgetRef ref) {
       _ => '空闲',
     },
     NodeReadPhase.loading => '同步中',
+    NodeReadPhase.applying => '正在应用线路配置',
     NodeReadPhase.failed => '同步失败',
     NodeReadPhase.storageFull => '本机存储空间不足',
     NodeReadPhase.refreshQueued => '等待刷新',

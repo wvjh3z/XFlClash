@@ -223,6 +223,7 @@ XboardSubscriptionService subscriptionService(Ref ref) {
     flavorId: XboardConfig.current.flavorId,
     sessionRevision: () => ref.read(authStateProvider.notifier).sessionRevision,
     onStarted: () => ref.read(nodeReadPhaseProvider.notifier).set(NodeReadPhase.loading),
+    onApplying: () => ref.read(nodeReadPhaseProvider.notifier).set(NodeReadPhase.applying),
     onOutcome: (outcome, revision) {
       if (ref.mounted &&
           ref.read(authStateProvider.notifier).sessionRevision == revision) {

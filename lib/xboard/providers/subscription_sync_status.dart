@@ -4,7 +4,11 @@ import 'auth_state_provider.dart';
 
 typedef SubscriptionSyncStatus = ({int revision, XbSyncOutcome outcome});
 
-enum NodeReadPhase { idle, loading, failed, storageFull, refreshQueued, waitingForCore, coreUnavailable }
+enum NodeReadPhase {
+  idle, loading, applying, failed, storageFull, refreshQueued, waitingForCore, coreUnavailable;
+
+  bool get syncing => this == loading || this == applying;
+}
 final nodeReadPhaseProvider = NotifierProvider<NodeReadPhaseNotifier, NodeReadPhase>(NodeReadPhaseNotifier.new);
 class NodeReadPhaseNotifier extends Notifier<NodeReadPhase> {
   DateTime? _changedAt;

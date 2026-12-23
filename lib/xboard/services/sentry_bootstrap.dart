@@ -33,6 +33,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/update_source_failures.dart';
 import 'core_startup_report_budget.dart';
+import 'desktop_startup_observers.dart';
 import 'sdk_warning_budget.dart';
 import 'sentry_native_storage.dart';
 import 'sentry_process_tags.dart';
@@ -421,7 +422,7 @@ class SentryBootstrap {
         configuration.environment,
         _tags['xb.platform'],
       )) {
-        desktopCoreStartupObserver = _recordDesktopCoreStartup;
+        DesktopStartupObservers.report = _recordDesktopCoreStartup;
       }
     } catch (_) {
       _enabled = false;
@@ -442,7 +443,7 @@ class SentryBootstrap {
     _sdkWarnings.clear();
     _sample?.cancel();
     _sample = null;
-    desktopCoreStartupObserver = null;
+    DesktopStartupObservers.report = null;
     if (identical(FlutterError.onError, _wrapper) && _wrapper != null) {
       FlutterError.onError = _chainedHandler;
     }
@@ -568,7 +569,7 @@ class SentryBootstrap {
           configuration?.environment,
           _tags['xb.platform'],
         ) ||
-        desktopCoreStartupObserver != _recordDesktopCoreStartup ||
+        DesktopStartupObservers.report != _recordDesktopCoreStartup ||
         runtime is! SentryCoreStartupRuntime) {
       return;
     }
@@ -577,7 +578,7 @@ class SentryBootstrap {
       if (!await _coreStartupBudget.reserve(reason.name) ||
           !_enabled ||
           !identical(configuration, _configuration) ||
-          desktopCoreStartupObserver != _recordDesktopCoreStartup) {
+          DesktopStartupObservers.report != _recordDesktopCoreStartup) {
         return;
       }
       // Observe only a failed direct Windows launch, after budget admission.
@@ -594,7 +595,7 @@ class SentryBootstrap {
           executableType = CoreExecutableObservation.unavailable;
         }
         if (!_enabled || !identical(configuration, _configuration) ||
-            desktopCoreStartupObserver != _recordDesktopCoreStartup) {
+            DesktopStartupObservers.report != _recordDesktopCoreStartup) {
           return;
         }
       }
@@ -844,7 +845,7 @@ class SentryBootstrap {
     _userOptedOut = false;
     _runtime = const _SdkRuntime();
     _coreStartupBudget = _newCoreStartupBudget();
-    desktopCoreStartupObserver = null;
+    DesktopStartupObservers.report = null;
     _pending = Future.value();
     _applicationStartup = null;
     _initialPreferenceRead = null;

@@ -811,13 +811,17 @@ class XbEmptyState extends StatelessWidget {
     required this.icon,
     required this.title,
     this.description,
+    this.action,
     this.actionLabel,
     this.actionIcon,
     this.onAction,
     this.secondaryLabel,
     this.onSecondary,
     this.secondaryIcon,
-  });
+  }) : assert(action == null || (actionLabel == null && secondaryLabel == null));
+
+  /// For actions with their own progress and interaction state.
+  final Widget? action;
 
   final IconData icon;
   final String title;
@@ -869,7 +873,10 @@ class XbEmptyState extends StatelessWidget {
                   textAlign: TextAlign.center,
                   style: TextStyle(color: t.onv, height: 1.6)),
             ],
-            if (actionLabel != null) ...[
+            if (action != null) ...[
+              const SizedBox(height: 18),
+              action!,
+            ] else if (actionLabel != null) ...[
               const SizedBox(height: 18),
               // 主/次按钮等宽等高：IntrinsicWidth + 横向拉伸 → 两者都取「较宽者」的内在宽度
               // （等价原型 .gbwrap/.nebwrap 的 inline-flex column + align-items:stretch）。

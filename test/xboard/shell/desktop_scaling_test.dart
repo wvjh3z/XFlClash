@@ -177,7 +177,7 @@ void responsiveShellTest(
 }
 
 void main() {
-  responsiveShellTest('单列我的：有侧栏仅保留可搜索设置，底栏模式打开无搜索整页', (tester) async {
+  responsiveShellTest('单列我的：侧栏和底栏模式打开的设置均无搜索框', (tester) async {
     final container = await pumpAt(
       tester,
       const Size(900, 800),
@@ -199,7 +199,7 @@ void main() {
       expect(mineSettings, findsNothing);
       await selectShellTab(tester, '设置');
       expect(tester.widget<XbSettingsPage>(page).embedded, isTrue);
-      expect(search.hitTestable(), findsOneWidget);
+      expect(search, findsNothing);
       await selectShellTab(tester, '我的');
     }
 

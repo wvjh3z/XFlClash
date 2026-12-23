@@ -265,6 +265,30 @@ final loginSelectionProvider = Provider.autoDispose((ref) => ref.watch(currentPr
 // may reach CoreAction; the normal ready listener resumes subscription work.
 final xbCoreRestartProvider = NotifierProvider<XbCoreRestart, bool>(XbCoreRestart.new);
 
+// Hotkeys and TUN authorization can restart Core outside XbCoreRestart.
+// The initial connecting state is a cold start, not a restart. For brand
+// actions, keep waiting through profile application even after connected.
+final xbCoreResumingProvider = Provider.autoDispose<bool>((ref) =>
+    ref.watch(xbCoreRestartProvider) ||
+    (defaultTargetPlatform == TargetPlatform.windows &&
+        ref.watch(initProvider) &&
+        ref.watch(coreStatusProvider) == CoreStatus.connecting));
+
+// Only gate user requests; the subscription service owns pending work.
+final xbCoreRefreshBlockedProvider = Provider.autoDispose<bool>((ref) =>
+    ref.watch(xbCoreResumingProvider) || ref.watch(subscriptionCoreDisconnectedProvider));
+
+enum XbLoginCorePhase { starting, ready, restarting, disconnected }
+
+// Core can already be ready while the subscription is still downloading.
+final xbLoginCorePhaseProvider = Provider.autoDispose<XbLoginCorePhase>((ref) {
+  if (ref.watch(xbCoreResumingProvider)) return XbLoginCorePhase.restarting;
+  if (ref.watch(subscriptionCoreDisconnectedProvider)) return XbLoginCorePhase.disconnected;
+  return ref.watch(coreStatusProvider) == CoreStatus.connected
+      ? XbLoginCorePhase.ready
+      : XbLoginCorePhase.starting;
+});
+
 class XbCoreRestart extends Notifier<bool> {
   @override
   bool build() => false;

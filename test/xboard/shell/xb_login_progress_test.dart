@@ -22,6 +22,7 @@ import 'package:fl_clash/xboard/shell/tabs/home/xb_connect_orb.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_line_card.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/nodes_tab.dart';
 import 'package:fl_clash/xboard/shell/tabs/nodes/xb_node_group.dart';
+import 'package:fl_clash/xboard/shell/widgets/xb_login_progress.dart';
 import 'package:fl_clash/xboard/shell/xboard_app_shell.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
@@ -145,7 +146,13 @@ void main() {
         'waiting',
         'core-unavailable',
         'storage-full',
-        if (desktop) 'windows-restart',
+        if (desktop) ...[
+          'windows-restart',
+          'windows-restart-after-failure',
+          'windows-restart-folded',
+          'windows-restart-direct',
+          'windows-restart-direct-folded',
+        ],
         'failed-then-disconnected',
         'idle-then-disconnected',
         'back',
@@ -165,8 +172,13 @@ void main() {
           t,
         ) async {
           final oldError = ErrorWidget.builder;
+          final lineReady = find.descendant(
+            of: find.byType(XbLineCard),
+            matching: find.text('已就绪'),
+          );
           final restart = _Restart();
-          if (scenario == 'windows-restart') {
+          final windowsRestart = scenario.startsWith('windows-restart');
+          if (windowsRestart) {
             debugDefaultTargetPlatformOverride = TargetPlatform.windows;
             addTearDown(() => debugDefaultTargetPlatformOverride = null);
           }
@@ -248,7 +260,7 @@ void main() {
           final c = ProviderContainer(
             overrides: [
               xboardServiceProvider.overrideWithValue(service),
-              if (scenario == 'windows-restart') coreActionProvider.overrideWith(() => restart),
+              if (windowsRestart) coreActionProvider.overrideWith(() => restart),
               isMobileViewProvider.overrideWith((_) => !desktop),
               subscriptionServiceProvider.overrideWithValue(sync),
               userProfileProvider.overrideWith((_) => profile.future),
@@ -651,6 +663,13 @@ void main() {
             final dialog = find.byType(Dialog);
             Finder inDialog(String text) =>
                 find.descendant(of: dialog, matching: find.text(text));
+            expect(inDialog('代理内核'), findsOneWidget);
+            expect(inDialog('已就绪'), findsOneWidget);
+            expect(t.getTopLeft(inDialog('套餐信息')).dy,
+                lessThan(t.getTopLeft(inDialog('代理内核')).dy));
+            expect(t.getTopLeft(inDialog('代理内核')).dy,
+                lessThan(t.getTopLeft(inDialog('可用线路')).dy));
+            expect(lineReady, findsNothing);
             expect(
               inDialog(scenario == 'plan-first' ? '正在同步套餐' : '正在获取线路'),
               findsOneWidget,
@@ -663,7 +682,7 @@ void main() {
               pending!.complete(LoginProfileKind.subscription);
               await settleRoutes();
               expect(c.read(loginProfileKindProvider), LoginProfileKind.unconfirmed);
-              expect(find.text('已就绪'), findsNothing);
+              expect(lineReady, findsNothing);
               return;
             }
             if (switching) {
@@ -681,17 +700,17 @@ void main() {
               outcome(XbSyncOutcome.ok);
               await t.pump();
               await t.pump();
-              expect(inDialog('正在应用线路'), findsOneWidget);
+              expect(inDialog('正在应用线路配置'), findsOneWidget);
               c.read(currentProfileIdProvider.notifier).value = 2;
               await t.pump();
               await t.pump();
-              expect(inDialog('正在应用线路'), findsOneWidget);
+              expect(inDialog('正在应用线路配置'), findsOneWidget);
               setup.applied = false;
               routes();
               await t.pump();
               await t.pump();
-              expect(inDialog('正在应用线路'), findsOneWidget);
-              expect(find.text('已就绪'), findsNothing);
+              expect(inDialog('正在应用线路配置'), findsOneWidget);
+              expect(lineReady, findsNothing);
               final before = reads;
               await t.pump(const Duration(seconds: 1));
               expect(reads, before);
@@ -783,11 +802,66 @@ void main() {
             }
             expect(find.text('已同步'), findsOneWidget);
             expect(inDialog('套餐已同步，线路就绪后可连接。'), findsOneWidget);
+            if (windowsRestart && scenario != 'windows-restart') {
+              c.read(initProvider.notifier).value = true;
+              outcome(XbSyncOutcome.failed);
+              await t.pump();
+              final folded = scenario.endsWith('-folded');
+              if (folded) {
+                await t.tap(inDialog('先逛逛'));
+                await t.pump();
+                await checkNodes(showList: false);
+              }
+              final panel = folded ? find.byKey(const ValueKey('login-nodes-progress')) : dialog;
+              Finder inside(String text) =>
+                  find.descendant(of: panel, matching: find.text(text));
+              expect(inside('重新获取线路'), findsOneWidget);
+              final staleRetry = t.widget<XbLoginProgress>(find.byType(XbLoginProgress)).info!.retry!;
+              final direct = scenario.startsWith('windows-restart-direct');
+              if (direct) {
+                // TUN authorization can restart the Core outside the brand action.
+                unawaited(c.read(coreActionProvider.notifier).restartCore());
+                expect(c.read(xbCoreRestartProvider), isFalse);
+              } else {
+                c.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+                await t.pump();
+                await t.tap(inside('重启内核'));
+              }
+              await t.pump();
+              expect(restart.calls, 1);
+              expect(inside('重启中…'), findsOneWidget);
+              expect(inside('正在重启代理内核'), findsOneWidget);
+              expect(inside('重启中'), findsOneWidget);
+              expect(inside('等待中'), findsOneWidget);
+              expect(inside('已就绪'), findsNothing);
+              expect(inside('重新获取线路'), findsNothing);
+              staleRetry();
+              await t.pump();
+              expect(requests, 0);
+              // Only brand-initiated restarts expose the entire operation.
+              c.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+              if (!direct) {
+                await t.pump();
+                staleRetry();
+                await t.pump();
+                expect(requests, 0);
+                expect(inside('重新获取线路'), findsNothing);
+              }
+              restart.done.complete(true);
+              await t.pump();
+              await t.tap(inside('重新获取线路'));
+              await t.pump();
+              expect(requests, 1);
+              retry.complete(XbSyncOutcome.ok);
+              return;
+            }
             if (scenario == 'windows-restart') {
               c.read(initProvider.notifier).value = true;
               c.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
               outcome(XbSyncOutcome.waitingForCore);
               await t.pump();
+              expect(inDialog('未连接'), findsOneWidget);
+              expect(inDialog('等待中'), findsOneWidget);
               await t.tap(inDialog('重启内核'));
               await t.pump();
               expect(inDialog('重启中…'), findsOneWidget);
@@ -843,7 +917,8 @@ void main() {
               await t.pump(const Duration(seconds: 25));
               outcome(XbSyncOutcome.coreUnavailable);
               await t.pump();
-              expect(inDialog('等待内核'), findsOneWidget);
+              expect(inDialog('等待校验'), findsOneWidget);
+              expect(inDialog('已就绪'), findsOneWidget);
               expect(find.text('重新获取线路'), findsNothing);
 
               // A long-running background validation owns the request. Its
@@ -984,6 +1059,10 @@ void main() {
               expect(find.byType(XboardAppShell), findsOneWidget);
             }
             if (scenario == 'waiting') {
+              c.read(coreStatusProvider.notifier).value = CoreStatus.connecting;
+              await t.pump();
+              expect(inDialog('启动中'), findsOneWidget);
+              expect(inDialog('获取中'), findsOneWidget);
               outcome(XbSyncOutcome.waitingForCore);
               c.read(groupsProvider.notifier).value = [
                 const Group(
@@ -993,9 +1072,27 @@ void main() {
                 ),
               ];
               await t.pump(const Duration(minutes: 3));
-              expect(find.text('等待内核'), findsOneWidget);
+              expect(inDialog('正在启动代理内核'), findsOneWidget);
+              expect(inDialog('启动中'), findsOneWidget);
+              expect(inDialog('等待中'), findsOneWidget);
               expect(find.text('重新获取线路'), findsNothing);
               expect(find.text('已就绪'), findsNothing);
+              c.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+              await t.pump();
+              expect(inDialog('已就绪'), findsOneWidget);
+              expect(inDialog('正在启动代理内核'), findsNothing);
+              expect(inDialog('等待中'), findsOneWidget);
+              c.read(nodeReadPhaseProvider.notifier).set(NodeReadPhase.loading);
+              await t.pump();
+              expect(inDialog('获取中'), findsOneWidget);
+              c.read(nodeReadPhaseProvider.notifier).set(NodeReadPhase.applying);
+              await t.pump(const Duration(seconds: 21));
+              expect(inDialog('正在应用线路配置'), findsOneWidget);
+              expect(inDialog('应用中'), findsOneWidget);
+              expect(inDialog('重新获取线路'), findsNothing);
+              outcome(XbSyncOutcome.ok);
+              await t.pump();
+              expect(inDialog('应用中'), findsOneWidget);
             }
             if (scenario == 'logout') {
               auth.markUnauthenticated();
@@ -1064,13 +1161,13 @@ void main() {
             }
             outcome(XbSyncOutcome.ok);
             await t.pump();
-            expect(find.text('已就绪'), findsNothing);
+            expect(lineReady, findsNothing);
             if (scenario == 'rule-entry' || scenario == 'global-entry') {
               Future<void> stillWaiting(List<Group> groups) async {
                 c.read(groupsProvider.notifier).value = groups;
                 await t.pump();
                 await t.pump();
-                expect(find.text('已就绪'), findsNothing);
+                expect(lineReady, findsNothing);
                 expect(find.text('收起，后台继续'), findsOneWidget);
               }
 

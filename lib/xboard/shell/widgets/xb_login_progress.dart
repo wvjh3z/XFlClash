@@ -17,13 +17,17 @@ import '../../widgets/xb_feedback.dart' show xbToast;
 import '../../widgets/xb_theme.dart';
 import '../../widgets/xb_ui_kit.dart'
     show XbGradientAction, XbIconBadge, XbSecondaryAction;
+import '../adapters/xb_core_startup_recovery.dart';
 import '../adapters/xb_nodes_adapter.dart';
 
 enum _Step { waiting, busy, done, failed }
 
+const _configurationRecoveryFailed = '恢复未完成，请检查线路配置和连接状态';
+
 typedef _ProgressDetail = ({
   String lineStatus,
   _Step package,
+  XbLoginCorePhase core,
   _Step line,
   String message,
   IconData icon,
@@ -96,6 +100,7 @@ class XbLoginProgressHost extends ConsumerStatefulWidget {
 }
 
 class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
+  VoidCallback? _stopCoreRecovery;
   int? _session;
   Timer? _delay, _slowTimer, _waitTimer;
   Timer? _readyTimer;
@@ -107,6 +112,12 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
   @override
   void initState() {
     super.initState();
+    _stopCoreRecovery = listenForWindowsCoreRecovery(ref, () {
+      if (!mounted) return;
+      xbToast(context, ref.read(subscriptionCoreDisconnectedProvider)
+          ? '代理内核未连接，请前往节点页手动重启内核'
+          : _configurationRecoveryFailed);
+    });
     ref.listenManual(authStateProvider, (_, next) {
       _reset();
       final revision = ref
@@ -122,10 +133,13 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
       }
       setState(() {});
     });
-    ref.listenManual(nodeReadPhaseProvider, (_, phase) {
-      // Each background validation goes through loading. Give its result a
-      // fresh idle window, even if the original download took over 20 seconds.
-      if (_session != null && phase == NodeReadPhase.coreUnavailable) {
+    ref.listenManual(nodeReadPhaseProvider, (previous, phase) {
+      // Waiting for Core must not consume the next download or validation's
+      // slow-network and retry windows.
+      if (_session != null &&
+          (phase == NodeReadPhase.coreUnavailable ||
+              (phase == NodeReadPhase.loading && previous == NodeReadPhase.waitingForCore) ||
+              (phase == NodeReadPhase.idle && previous == NodeReadPhase.applying))) {
         _startWait();
       }
     });
@@ -158,6 +172,7 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
 
   @override
   void dispose() {
+    _stopCoreRecovery?.call();
     _reset();
     super.dispose();
   }
@@ -203,7 +218,7 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
       return;
     }
     final phase = ref.read(nodeReadPhaseProvider);
-    if (!_canRetry(phase) || ref.read(subscriptionCoreDisconnectedProvider)) {
+    if (!_canRetry(phase) || ref.read(xbCoreRefreshBlockedProvider)) {
       return;
     }
     try {
@@ -230,6 +245,7 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
     final visible = ModalRoute.isCurrentOf(context) != false;
     LoginLineInfo? info;
     var package = _Step.busy;
+    var core = XbLoginCorePhase.starting;
     var show = false;
     var holdNotices = false;
     var lineStatus = '';
@@ -264,8 +280,13 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
         final offline = ref.watch(interfaceUnavailableProvider);
         final unavailable = phase == NodeReadPhase.coreUnavailable;
         final waiting = phase == NodeReadPhase.waitingForCore;
-        final disconnected = ref.watch(subscriptionCoreDisconnectedProvider);
-        if (offline) {
+        core = ref.watch(xbLoginCorePhaseProvider);
+        if (core == XbLoginCorePhase.restarting) {
+          icon = Icons.sync;
+          lineStatus = '等待中';
+          message = '请稍候，恢复后即可刷新线路。';
+          info = (title: '正在重启代理内核', detail: message, busy: true, retry: null);
+        } else if (offline) {
           icon = Icons.wifi_off;
           lineStatus = '等待联网';
           info = (
@@ -274,11 +295,13 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
             busy: false,
             retry: null,
           );
-        } else if (disconnected) {
-          lineStatus = '内核未连接';
+        } else if (core == XbLoginCorePhase.disconnected) {
+          lineStatus = '等待中';
           info = (
             title: '代理内核未连接',
-            detail: '请重启代理内核后再试',
+            detail: defaultTargetPlatform == TargetPlatform.windows
+                ? '请重启代理内核后再试'
+                : '请重新打开应用后再试',
             busy: false,
             retry: null,
           );
@@ -315,8 +338,8 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
             );
           }
         } else {
-          final applying =
-              phase == NodeReadPhase.idle && outcome == XbSyncOutcome.ok;
+          final applying = phase == NodeReadPhase.applying ||
+              (phase == NodeReadPhase.idle && outcome == XbSyncOutcome.ok);
           final syncingPlan =
               package == _Step.busy &&
               phase == NodeReadPhase.idle &&
@@ -325,19 +348,22 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
           final String title, detail;
           line = _Step.busy;
           if (waiting) {
-            title = '正在等待代理内核';
-            lineStatus = '等待内核';
-            detail = '内核就绪后自动继续';
+            final starting = core == XbLoginCorePhase.starting;
+            title = starting ? '正在启动代理内核' : '正在准备线路';
+            lineStatus = '等待中';
+            line = _Step.waiting;
+            detail = starting ? '内核就绪后会继续准备线路。' : '正在等待线路同步。';
           } else if (unavailable && !_retrying) {
             title = '线路校验暂未完成';
-            lineStatus = '等待内核';
-            detail = '正在等待代理内核恢复';
+            lineStatus = '等待校验';
+            line = _Step.waiting;
+            detail = '正在等待线路校验。';
           } else if (phase == NodeReadPhase.refreshQueued) {
             title = '线路刷新已排队';
             lineStatus = '已排队';
             detail = '当前任务结束后自动刷新';
           } else if (applying) {
-            title = '正在应用线路';
+            title = '正在应用线路配置';
             lineStatus = '应用中';
             detail = '线路就绪后可连接';
           } else if (syncingPlan) {
@@ -379,6 +405,7 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
     final detail = (
       lineStatus: lineStatus,
       package: package,
+      core: core,
       line: line,
       message: message,
       icon: icon,
@@ -420,7 +447,9 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
 }
 
 class XbCoreRestartAction extends ConsumerWidget {
-  const XbCoreRestartAction({super.key});
+  const XbCoreRestartAction({super.key, this.primary = false});
+
+  final bool primary;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -428,22 +457,38 @@ class XbCoreRestartAction extends ConsumerWidget {
         ref.watch(authStateProvider) != AuthState.authenticated) {
       return const SizedBox.shrink();
     }
-    final busy = ref.watch(xbCoreRestartProvider);
+    final busy = ref.watch(xbCoreResumingProvider);
     if (!busy && !ref.watch(subscriptionCoreDisconnectedProvider)) {
       return const SizedBox.shrink();
     }
     final revision = ref.read(authStateProvider.notifier).sessionRevision;
+    Future<void> restart() async {
+      final applied = await ref.read(xbCoreRestartProvider.notifier).restart(revision);
+      if (context.mounted && applied == false) {
+        xbToast(context, ref.read(subscriptionCoreDisconnectedProvider)
+            ? '代理内核未连接，请检查系统服务后重试'
+            : _configurationRecoveryFailed);
+      }
+    }
+
+    if (primary) {
+      return FilledButton.icon(
+        onPressed: busy ? null : restart,
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(156, 46),
+          disabledBackgroundColor: XbTokens.busyActionFill(Theme.of(context).colorScheme.primary),
+          disabledForegroundColor: Colors.white,
+        ),
+        icon: busy
+            ? const XbSpinner(color: Colors.white)
+            : const Icon(Icons.refresh_rounded, size: 19),
+        label: Text(busy ? '重启中…' : '重启内核'),
+      );
+    }
     return XbSecondaryAction(
       height: 36,
       busyLabel: busy ? '重启中…' : null,
-      onPressed: () async {
-        final applied = await ref.read(xbCoreRestartProvider.notifier).restart(revision);
-        if (context.mounted && applied == false) {
-          xbToast(context, ref.read(subscriptionCoreDisconnectedProvider)
-              ? '代理内核未连接，请检查系统服务后重试'
-              : '恢复未完成，请检查线路配置和连接状态');
-        }
-      },
+      onPressed: restart,
       child: const Text('重启内核'),
     );
   }
@@ -460,7 +505,13 @@ class _ProgressPanel extends StatelessWidget {
     final t = XbTokens.of(context);
     final failed = info.retry != null;
     final embedded = onFold == null;
-    final (:lineStatus, :package, :line, :message, :icon) = detail;
+    final (:lineStatus, :package, :core, :line, :message, :icon) = detail;
+    final (coreLabel, coreStep) = switch (core) {
+      XbLoginCorePhase.starting => ('启动中', _Step.busy),
+      XbLoginCorePhase.ready => ('已就绪', _Step.done),
+      XbLoginCorePhase.restarting => ('重启中', _Step.busy),
+      XbLoginCorePhase.disconnected => ('未连接', _Step.failed),
+    };
     final String description;
     if (failed) {
       description = !embedded
@@ -531,10 +582,13 @@ class _ProgressPanel extends StatelessWidget {
                   : '同步中',
               package,
             ),
+            _step(context, '代理内核', coreLabel, coreStep),
             _step(context, '可用线路', lineStatus, line),
             if (!embedded || failed)
               const SizedBox(height: XbTokens.progressSectionGap),
-            if (embedded && failed)
+            if (embedded && !failed)
+              const XbCoreRestartAction(primary: true)
+            else if (embedded && failed)
               XbGradientAction(
                 onPressed: info.retry,
                 child: const Text('重新获取线路'),

@@ -14,7 +14,6 @@ library;
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
-import 'package:fl_clash/xboard/widgets/xb_text_input.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:fl_clash/xboard/widgets/xb_components.dart';
@@ -25,7 +24,7 @@ import '../../../services/sentry_bootstrap.dart';
 import '../../adapters/xb_native_page_adapter.dart';
 import '../../adapters/xb_support_diagnostic.dart';
 import '../../../widgets/xb_feedback.dart' show xbBrandColor, xbToast;
-import '../../../widgets/xb_theme.dart' show XbTokens, xbShowDialog;
+import '../../../widgets/xb_theme.dart' show xbShowDialog;
 import '../../widgets/xb_content_header.dart';
 
 /// 语言设置入口可见性开关（用户 2026-06-20：默认强制简体中文，隐藏语言切换入口）。
@@ -37,7 +36,7 @@ const bool _kShowLanguageSetting = false;
 const bool _kShowOtherGroup = false;
 
 /// 形态 A 设置页。
-class XbSettingsPage extends ConsumerStatefulWidget {
+class XbSettingsPage extends ConsumerWidget {
   const XbSettingsPage({super.key, this.embedded = false});
 
   /// 桌面「内容区 Tab」嵌入态（C-分支）：去掉 Scaffold/AppBar，改用固定标题栏
@@ -46,70 +45,12 @@ class XbSettingsPage extends ConsumerStatefulWidget {
   final bool embedded;
 
   @override
-  ConsumerState<XbSettingsPage> createState() => _XbSettingsPageState();
-}
-
-class _XbSettingsPageState extends ConsumerState<XbSettingsPage> {
-  final _search = TextEditingController();
-  final _scroll = ScrollController();
-
-  @override
-  void dispose() {
-    _search.dispose();
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  void _updateSearch() {
-    if (_scroll.hasClients) _scroll.jumpTo(0);
-    setState(() {});
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (widget.embedded) {
-      final t = XbTokens.of(context);
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (embedded) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          XbContentHeader(
-            title: '设置',
-            trailing: Expanded(
-              flex: 2,
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    maxWidth: 268,
-                    maxHeight: 40,
-                  ),
-                  child: xbTextInput(
-                    controller: _search,
-                    onChanged: (_) => _updateSearch(),
-                    style: TextStyle(fontSize: 13, color: t.on),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      filled: true,
-                      fillColor: t.card,
-                      hintText: '搜索设置名称或说明',
-                      contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                      prefixIcon: const Icon(Icons.search, size: 19),
-                      suffixIcon: _search.text.isEmpty
-                          ? null
-                          : IconButton(
-                              tooltip: '清空搜索',
-                              icon: const Icon(Icons.close, size: 18),
-                              onPressed: () {
-                                _search.clear();
-                                _updateSearch();
-                              },
-                            ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
+          const XbContentHeader(title: '设置'),
           Expanded(child: _buildBody(context, ref)),
         ],
       );
@@ -161,22 +102,11 @@ class _XbSettingsPageState extends ConsumerState<XbSettingsPage> {
     final adapter = ref.read(xbNativePageAdapterProvider);
     // 桌面（宽≥600，含内容区嵌入态）行放大，与「我的」菜单一致；移动端紧凑。
     final large = MediaQuery.sizeOf(context).width >= 600;
-    final mobile = !widget.embedded && !large;
-    final query = widget.embedded ? _search.text.trim().toLowerCase() : '';
+    final mobile = !embedded && !large;
     final groups = <Widget>[];
     void addGroup(String title, List<XbListRow> rows) {
-      final matches = query.isEmpty
-          ? rows
-          : rows
-                .where(
-                  (row) =>
-                      row.label.toLowerCase().contains(query) ||
-                      (row.subtitle?.toLowerCase().contains(query) ?? false),
-                )
-                .toList();
-      if (matches.isEmpty) return;
       groups.add(XbGroupLabel(title));
-      groups.add(XbListCard(rows: matches));
+      groups.add(XbListCard(rows: rows));
     }
 
     final diagnostics = <XbListRow>[
@@ -302,19 +232,11 @@ class _XbSettingsPageState extends ConsumerState<XbSettingsPage> {
         ),
       ]);
     }
-    if (groups.isEmpty) {
-      groups.add(
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 32),
-          child: Text('没有匹配的设置，请换个关键词。', textAlign: TextAlign.center),
-        ),
-      );
-    }
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 720),
         child: ListView(
-          controller: widget.embedded ? _scroll : null,
+          primary: embedded ? false : null,
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           children: groups,
         ),

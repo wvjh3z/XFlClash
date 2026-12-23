@@ -108,6 +108,7 @@ class XboardSubscriptionService {
     int Function()? sessionRevision,
     void Function(XbSyncOutcome outcome, int revision)? onOutcome,
     void Function()? onStarted,
+    void Function()? onApplying,
     String flavorId = 'default',
   }) : _service = service,
        _encrypted = encrypted,
@@ -128,6 +129,7 @@ class XboardSubscriptionService {
        _sessionRevision = sessionRevision ?? (() => 0),
        _onOutcome = onOutcome,
        _onStarted = onStarted,
+       _onApplying = onApplying,
        _flavorId = flavorId;
 
   final XboardService _service;
@@ -155,6 +157,15 @@ class XboardSubscriptionService {
   final int Function() _sessionRevision;
   final void Function(XbSyncOutcome outcome, int revision)? _onOutcome;
   final void Function()? _onStarted;
+  final void Function()? _onApplying;
+
+  void _notifyProgress(void Function()? notify) {
+    try {
+      notify?.call();
+    } catch (_) {
+      // UI feedback must not interrupt a shared sync or profile write.
+    }
+  }
 
   final List<BootstrapEndpoint> Function()? _endpoints;
   final bool Function() _vpnActive;
@@ -391,11 +402,7 @@ class XboardSubscriptionService {
     _inFlight = completer;
     var outcome = XbSyncOutcome.failed;
     try {
-      try {
-        _onStarted?.call();
-      } catch (_) {
-        // A loading indicator is advisory, just like the completion observer.
-      }
+      _notifyProgress(_onStarted);
       final pending = _pendingConfirmation;
       if (pending != null) {
         if (!_isCurrent(pending.revision)) {
@@ -636,6 +643,7 @@ class XboardSubscriptionService {
   Future<XbSyncOutcome> _runFollowUp(String ownerHash, int revision) {
     _forcedRefresh = _ForcedRefresh.preparing;
     _beginFreshRound();
+    _notifyProgress(_onStarted);
     return _doSync(ownerHash, revision);
   }
 
@@ -757,6 +765,7 @@ class XboardSubscriptionService {
             return XbSyncOutcome.coreUnavailable;
           }
           _stage = 'write_apply_profile';
+          _notifyProgress(_onApplying);
           final newId = await _port.putFileProfile(
             profileId: existingId,
             recoveryOwner: ReservedProfileOwner(_flavorId, ownerHash, (id) async {
