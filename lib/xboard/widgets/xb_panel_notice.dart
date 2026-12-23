@@ -9,6 +9,8 @@ import '../../ui/icons/icons.dart';
 import '../providers/xboard_connectivity_provider.dart';
 import '../providers/xboard_providers.dart';
 import '../services/endpoint_race_controller.dart';
+import '../shell/adapters/xb_connect_adapter.dart';
+import '../shell/adapters/xb_layout_adapter.dart';
 import 'xb_theme.dart';
 
 /// One hit target; the full explanation is also available on hover/long press.
@@ -20,6 +22,7 @@ class XbStatusPill extends StatelessWidget {
     required this.action,
     required this.onTap,
     this.urgent = false,
+    this.warning = false,
   });
 
   final String title;
@@ -27,11 +30,13 @@ class XbStatusPill extends StatelessWidget {
   final String action;
   final VoidCallback? onTap;
   final bool urgent;
+  final bool warning;
 
   @override
   Widget build(BuildContext context) {
     final t = XbTokens.of(context);
-    final ink = t.alertInk;
+    final ink = warning ? t.ipWarningInk : t.alertInk;
+    final accent = warning ? XbTokens.warn : ink;
     const text = AppTextStyle.footnote;
     return Semantics(
       liveRegion: true,
@@ -42,8 +47,8 @@ class XbStatusPill extends StatelessWidget {
           style: TextButton.styleFrom(
             foregroundColor: ink,
             disabledForegroundColor: t.onv,
-            backgroundColor: Color.alphaBlend(ink.withValues(alpha: .07), t.actionSurface),
-            side: BorderSide(color: ink.withValues(alpha: .18)),
+            backgroundColor: warning ? t.ipWarningSurface : Color.alphaBlend(ink.withValues(alpha: .07), t.actionSurface),
+            side: BorderSide(color: accent.withValues(alpha: warning ? .22 : .18)),
             shape: AppShape.full,
             minimumSize: const Size(0, 36),
             padding: const EdgeInsets.symmetric(horizontal: XbTokens.s3),
@@ -54,7 +59,7 @@ class XbStatusPill extends StatelessWidget {
             child: Row(mainAxisSize: MainAxisSize.min, children: [
               GlyphIcon(urgent ? AppGlyphs.warning : AppGlyphs.error, size: 16, color: ink),
               const SizedBox(width: XbTokens.s1),
-              Text(title, style: text.of(context).copyWith(color: t.on)),
+              Text(title, style: text.of(context).copyWith(color: warning ? ink : t.on)),
               Container(
                 margin: const EdgeInsets.symmetric(horizontal: XbTokens.s2),
                 width: 1, height: 13, color: ink.withValues(alpha: .25),
@@ -69,23 +74,46 @@ class XbStatusPill extends StatelessWidget {
 }
 
 /// One home notice: offline takes precedence, then a recent failed probe,
-/// then the account/notice-specific feedback. No background polling.
-class XbPanelNotice extends ConsumerWidget {
+/// then the account/notice-specific feedback. Only visible headers own retries.
+class XbPanelNotice extends ConsumerStatefulWidget {
   const XbPanelNotice({super.key, this.child});
   final Widget? child;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final fallback = child ?? const SizedBox.shrink();
-    if (ref.watch(interfaceUnavailableProvider)) {
+  ConsumerState<XbPanelNotice> createState() => _XbPanelNoticeState();
+}
+
+class _XbPanelNoticeState extends ConsumerState<XbPanelNotice> {
+  EndpointRaceController? _watching;
+  VoidCallback? _stopWatching;
+
+  @override
+  void dispose() {
+    _stopWatching?.call();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fallback = widget.child ?? const SizedBox.shrink();
+    final offline = ref.watch(interfaceUnavailableProvider);
+    final race = ref.watch(injectedRaceControllerProvider);
+    final visible = !offline && TickerMode.valuesOf(context).enabled &&
+        ModalRoute.isCurrentOf(context) != false && ref.watch(xbWindowVisibleProvider);
+    final active = visible ? race : null;
+    if (_watching != active) {
+      _stopWatching?.call();
+      _watching = active;
+      _stopWatching = active?.watchPanelRecovery();
+    }
+    if (offline) {
       return _OfflinePill(fallback: fallback);
     }
-    final race = ref.watch(injectedRaceControllerProvider);
     if (race == null) return fallback;
     return ValueListenableBuilder<PanelCheck?>(
       valueListenable: race.panelCheck,
       builder: (_, check, _) {
-        if (check == null || check.reachable) return fallback;
+        if (check == null || check.reachable || !race.showPanelWarning) return fallback;
         return _FailedProbe(
           key: ValueKey((race, check.at)),
           race: race,
@@ -137,7 +165,7 @@ class _FailedProbe extends StatefulWidget {
 class _FailedProbeState extends State<_FailedProbe> {
   Timer? _expiry;
   bool _expired = false;
-  Object? _owner;
+  Completer<void>? _owner;
   bool get _busy => _owner != null;
 
   @override
@@ -146,6 +174,7 @@ class _FailedProbeState extends State<_FailedProbe> {
     // Kept-alive tabs share a route. Returning must not revive an old probe.
     if (!TickerMode.valuesOf(context).enabled ||
         ModalRoute.isCurrentOf(context) == false) {
+      _owner?.complete();
       _owner = null;
     }
   }
@@ -153,7 +182,7 @@ class _FailedProbeState extends State<_FailedProbe> {
   @override
   void initState() {
     super.initState();
-    const lifetime = Duration(minutes: 5);
+    const lifetime = EndpointRaceController.panelLifetime;
     final age = DateTime.now().difference(widget.at);
     _expired = age.isNegative || age >= lifetime;
     if (!_expired) {
@@ -164,17 +193,19 @@ class _FailedProbeState extends State<_FailedProbe> {
   @override
   void dispose() {
     _expiry?.cancel();
+    _owner?.complete();
     super.dispose();
   }
 
   Future<void> _check() async {
     if (_busy || !TickerMode.valuesOf(context).enabled) return;
     final route = ModalRoute.of(context);
-    final owner = Object();
+    final owner = Completer<void>();
     setState(() => _owner = owner);
     try {
-      await widget.race.recheckApi(
+      await widget.race.retryPanel(
         current: () => mounted && _owner == owner && route?.isCurrent != false,
+        cancelled: owner.future,
       );
     } finally {
       if (mounted && _owner == owner) setState(() => _owner = null);
@@ -184,11 +215,19 @@ class _FailedProbeState extends State<_FailedProbe> {
   @override
   Widget build(BuildContext context) {
     if (_expired && !_busy) return widget.fallback;
-    return XbStatusPill(
-      title: _busy ? '服务线路' : '面板异常',
-      detail: _busy ? '正在检测服务线路' : '暂时无法连接面板，账号资料和公告可能不是最新的',
-      action: _busy ? '检测中' : '重试',
-      onTap: _busy ? null : _check,
+    return Consumer(
+      builder: (_, ref, _) {
+        final connected = ref.watch(xbConnectAdapterProvider).isConnected(ref);
+        return XbStatusPill(
+          warning: true,
+          title: _busy ? '服务线路' : '服务连接异常',
+          detail: _busy
+              ? '正在检测服务线路'
+              : '暂时无法连接服务，账号资料和公告可能不是最新的。${connected ? '当前代理仍处于连接状态。' : ''}',
+          action: _busy ? '检测中' : '重试',
+          onTap: _busy ? null : _check,
+        );
+      },
     );
   }
 }

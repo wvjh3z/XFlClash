@@ -9,7 +9,7 @@
 ///   会话结束可 reset，避免新账号继承旧账号的刷新冷却。
 ///
 /// **契约**：
-/// 1. [startThrottle] 后开始计时；`cooldownSeconds` 从 [throttleSeconds] 每秒 -1 到 0 自动停。
+/// 1. [startThrottle] 后开始计时；可见时仅通知倒计时按钮，恢复时按单调时钟校准。
 /// 2. `throttled` 反映**实时**剩余（读 Stopwatch，不依赖 ticker 帧）：冷却内为 true。
 /// 3. 重入安全：冷却中再 [startThrottle] → 取消旧 ticker 重新计时。
 /// 4. mounted 安全 + 自动清理：State dispose 自动 cancel ticker（混入方 super.dispose 即可）。
@@ -17,6 +17,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
 
 mixin XbRefreshThrottleGuard<T extends StatefulWidget> on State<T> {
@@ -25,7 +26,8 @@ mixin XbRefreshThrottleGuard<T extends StatefulWidget> on State<T> {
 
   Stopwatch? _throttleSw;
   Timer? _ticker;
-  int _cooldownSec = 0;
+  final _seconds = ValueNotifier<int>(0);
+  bool _visible = true;
 
   /// 冷却剩余秒（实时，读单调时钟）。0 = 可再次操作。
   int get _remaining {
@@ -38,8 +40,13 @@ mixin XbRefreshThrottleGuard<T extends StatefulWidget> on State<T> {
   /// 是否处于冷却中（实时判定，gate 用）。
   bool get throttled => _remaining > 0;
 
-  /// 冷却剩余秒（由 ticker 每秒驱动，UI 显示用：按钮灰 + 倒计时）。
-  int get cooldownSeconds => _cooldownSec;
+  ValueListenable<int> get cooldownSeconds => _seconds;
+
+  void setThrottleVisible(bool visible) {
+    if (_visible == visible) return;
+    _visible = visible;
+    _startTicker();
+  }
 
   /// 启动节流：完成一次操作后调用，开始 [throttleSeconds] 秒冷却 + 倒计时 ticker。
   void startThrottle() {
@@ -52,16 +59,16 @@ mixin XbRefreshThrottleGuard<T extends StatefulWidget> on State<T> {
     _ticker?.cancel();
     _ticker = null;
     _throttleSw = null;
-    _cooldownSec = 0;
+    _seconds.value = 0;
   }
 
   void _startTicker() {
     _ticker?.cancel();
-    _cooldownSec = _remaining;
-    if (_cooldownSec <= 0) return;
+    _seconds.value = _remaining;
+    if (!_visible || _seconds.value <= 0) return;
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       final r = _remaining;
-      if (r != _cooldownSec && mounted) setState(() => _cooldownSec = r);
+      _seconds.value = r;
       if (r <= 0) _ticker?.cancel();
     });
   }
@@ -69,6 +76,7 @@ mixin XbRefreshThrottleGuard<T extends StatefulWidget> on State<T> {
   @override
   void dispose() {
     _ticker?.cancel();
+    _seconds.dispose();
     super.dispose();
   }
 }

@@ -27,6 +27,69 @@ class _ObservedService extends XboardServiceImpl {
 
 void main() {
   for (final brand in ['omo', 'ds']) {
+    test('$brand confirmed single-use code permits one new explicit creation', () async {
+      SharedPreferences.setMockInitialValues({});
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      var saves = 0;
+      String? visible;
+      server.listen((request) async {
+        await request.drain<void>();
+        final response = request.response;
+        response.headers.contentType = ContentType.json;
+        if (request.uri.path.endsWith('/invite/save')) {
+          saves++;
+          if (saves == 1) {
+            response.write('{"status":"success","data":null}');
+          } else {
+            visible = 'NextCode';
+            response.write('{"status":"success","data":true}');
+          }
+        } else if (request.uri.path.endsWith('/invite/fetch')) {
+          response.write(jsonEncode({
+            'status': 'success',
+            'data': {
+              'codes': [
+                if (visible != null)
+                  {'user_id': 1, 'code': visible, 'pv': 0, 'status': false, 'created_at': 1, 'updated_at': 1},
+              ],
+              'stat': [0, 0, 0, 10, 0],
+            },
+          }));
+        } else {
+          response.write('{"status":"success","data":{"email":"fixture@example.test","uuid":"fixture"}}');
+        }
+        await response.close();
+      });
+      final base = 'http://127.0.0.1:${server.port}/$brand';
+      final sdkInstance = sdk.XBoardSDK.instance;
+      await sdkInstance.initialize(base, customStorage: MemoryTokenStorage());
+      addTearDown(sdkInstance.dispose);
+      await sdkInstance.saveToken('fixture');
+      sdkInstance.httpService.configureEndpointRecovery(candidates: () => [base], onSuccess: (_) {});
+      final service = XboardServiceImpl(sdk: sdkInstance);
+      final scope = ProviderContainer(overrides: [xboardServiceProvider.overrideWithValue(service)]);
+      addTearDown(scope.dispose);
+      final listener = scope.listen(inviteInfoProvider, (_, _) {});
+      addTearDown(listener.close);
+      final session = scope.read(commissionSessionProvider);
+      Future<String?> refresh() async => (await scope.refresh(inviteInfoProvider.future)).code;
+      expect((await scope.read(inviteInfoProvider.future)).code, isNull);
+      expect(session.codeUnconfirmed, isTrue);
+      expect(await refresh(), isNull);
+      expect(saves, 1);
+      expect(session.codeUnconfirmed, isTrue);
+      visible = 'FirstOne';
+      expect(await refresh(), 'FirstOne');
+      expect(session.codeUnconfirmed, isFalse);
+      visible = null;
+      expect(await refresh(), isNull);
+      expect(saves, 1);
+      session.allowCodeGeneration = true;
+      expect(await refresh(), 'NextCode');
+      expect(saves, 2);
+    });
+
     for (final phase in ['initial', 'queued', 'dispatched', 'confirmation']) {
       test(
         '$brand invite page disposal at $phase prevents subsequent work',

@@ -61,6 +61,7 @@ class XboardLifecycleObserver with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _race.setPanelForeground(state == AppLifecycleState.resumed);
     switch (state) {
       case AppLifecycleState.paused:
         _foreground = false;

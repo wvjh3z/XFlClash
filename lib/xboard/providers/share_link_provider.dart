@@ -15,6 +15,22 @@ import 'invite_provider.dart' show commissionSessionProvider;
 class ShareServicePreparing implements Exception {
   const ShareServicePreparing();
 }
+
+/// OfficialSiteList is no-store. Only retain a result while the page owns it.
+final officialSitesProvider = FutureProvider.autoDispose<List<XbOfficialSite>>((ref) async {
+  ref.watch(commissionSessionProvider);
+  if (!ref.watch(bootstrapReadyProvider) && ref.watch(xboardSdkProvider) == null) {
+    return const [];
+  }
+  var active = true;
+  ref.onDispose(() => active = false);
+  final result = await ref.watch(xboardServiceProvider).getOfficialSites(isActive: () => active);
+  return switch (result) {
+    XbSuccess(:final data) => data,
+    XbFailure(:final error) => throw error,
+  };
+}, retry: (_, _) => null);
+
 /// 分享落地页地址（主/备）。autoDispose：页面离开释放请求，成功地址最多复用五分钟。
 ///
 /// 成功且 `enabled=false`（后台关闭/未配置）也是 data 态（非 error）——UI 据 enabled 显示未配置态。

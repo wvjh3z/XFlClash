@@ -49,6 +49,7 @@ class _UpdateFlight {
   late final Future<UpdateCheckResult> result;
   ApiReadOrigin? origin;
   bool published = false;
+  bool superseded = false;
 }
 
 class _StartupSuccess {
@@ -110,7 +111,10 @@ class XbUpdateService {
     EndpointRaceController endpoints,
   ) {
     final running = _inFlight[endpoints];
-    if (running != null) return running;
+    // Before dispatch the flight still waits for the current API. After
+    // dispatch only join it while its own selection is still valid.
+    if (running != null && running.origin?.current != false) return running;
+    running?.superseded = true;
     final flight = _UpdateFlight();
     _inFlight[endpoints] = flight;
     flight.result = _checkReady(sdk, endpoints, flight).whenComplete(() {
@@ -266,7 +270,9 @@ class XbUpdateService {
         result = await flight.result;
         origin = flight.origin;
       }
-      if (generation != _generation) return;
+      // A newer check owns the current API. A late automatic result must
+      // neither publish nor arm another request after that check succeeded.
+      if (generation != _generation || flight?.superseded == true) return;
       if (result is UpdateCheckFailed ||
           origin == null ||
           !origin.current ||

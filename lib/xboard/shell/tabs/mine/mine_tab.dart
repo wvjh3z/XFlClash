@@ -55,6 +55,7 @@ import '../../widgets/xb_login_progress.dart';
 import '../../../sdk/xboard_service.dart' show XboardDisplayReads;
 import '../../widgets/xb_responsive.dart';
 import '../../widgets/xb_tab_refresh_indicator.dart';
+import 'official_site_dialog.dart';
 import 'xb_settings_page.dart';
 
 /// 账号卡用量达到此比例时强调进度；提醒与重置入口位于首页。
@@ -188,7 +189,6 @@ class _MineTabState extends ConsumerState<MineTab> {
       }
     });
     final isGuest = ref.watch(authStateProvider) != AuthState.authenticated;
-    final cooldownSeconds = ref.watch(accountCooldownProvider);
     if (widget.active && !isGuest) _visited = true;
     final rebateRate = _visited && !isGuest
         ? ref.watch(_rebateRateProvider).asData?.value
@@ -212,7 +212,6 @@ class _MineTabState extends ConsumerState<MineTab> {
           final header = _MineHeader(
             isGuest: isGuest,
             refreshing: busy,
-            cooldownSec: cooldownSeconds,
             onRefresh: _onRefresh,
           );
           final isDesktop = xbIsDesktopWidth(constraints.maxWidth);
@@ -271,7 +270,6 @@ class _MineTabState extends ConsumerState<MineTab> {
                       ? null
                       : _RefreshButton(
                           refreshing: busy,
-                          cooldownSec: cooldownSeconds,
                           onTap: _onRefresh,
                         ),
                 ),
@@ -372,13 +370,11 @@ class _MineHeader extends StatelessWidget {
   const _MineHeader({
     required this.isGuest,
     required this.refreshing,
-    required this.cooldownSec,
     required this.onRefresh,
   });
 
   final bool isGuest;
   final bool refreshing;
-  final int cooldownSec;
   final VoidCallback onRefresh;
 
   @override
@@ -390,7 +386,6 @@ class _MineHeader extends StatelessWidget {
         if (!isGuest)
           _RefreshButton(
             refreshing: refreshing,
-            cooldownSec: cooldownSec,
             onTap: onRefresh,
           ),
       ],
@@ -399,19 +394,18 @@ class _MineHeader extends StatelessWidget {
 }
 
 /// 标题右侧「刷新信息」按钮：刷新中→「刷新中…」置灰；冷却中→「刷新信息 Ns」置灰；正常→品牌色可点。
-class _RefreshButton extends StatelessWidget {
+class _RefreshButton extends ConsumerWidget {
   const _RefreshButton({
     required this.refreshing,
-    required this.cooldownSec,
     required this.onTap,
   });
 
   final bool refreshing;
-  final int cooldownSec;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final cooldownSec = ref.watch(accountCooldownProvider);
     final scheme = Theme.of(context).colorScheme;
     final coolingDown = cooldownSec > 0;
     final color = coolingDown
@@ -1231,36 +1225,72 @@ class _OfficialSiteRow extends ConsumerStatefulWidget {
 }
 
 class _OfficialSiteRowState extends ConsumerState<_OfficialSiteRow> with XbSubmitGuard<_OfficialSiteRow> {
+  DialogRoute<void>? _dialog;
+
+  void _dismiss() {
+    final route = _dialog;
+    if (route == null) return;
+    _dialog = null;
+    scheduleMicrotask(() {
+      if (route.isActive) route.navigator?.removeRoute(route);
+    });
+  }
+
+  @override
+  void dispose() {
+    _dismiss();
+    super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!TickerMode.valuesOf(context).enabled) _dismiss();
+  }
+
   Future<void> _open() async {
     final auth = ref.read(authStateProvider);
     final revision = ref.read(authStateProvider.notifier).sessionRevision;
-    bool current() => mounted && ref.read(authStateProvider) == auth &&
-        ref.read(authStateProvider.notifier).sessionRevision == revision &&
-        TickerMode.valuesOf(context).enabled && ModalRoute.of(context)?.isCurrent != false;
+    final parent = ModalRoute.of(context);
+    if (parent?.isCurrent == false) return;
     try {
       final service = ref.read(xboardServiceProvider);
-      bool owns() => current() && identical(service, ref.read(xboardServiceProvider));
-      final result = await service.getOfficialSiteUrl(quickLogin: auth == AuthState.authenticated, isActive: owns);
-      if (!owns()) return;
-      final uri = result.dataOrNull;
-      if (uri == null) {
-        if (!mounted) return;
-        xbToast(context, '暂时无法获取官网地址，请稍后重试');
-        return;
-      }
-      final opened = await ref.read(officialSiteLauncherProvider)(uri);
-      if (!opened && mounted && owns()) xbToast(context, '未能打开系统浏览器，请重试');
+      final navigator = Navigator.of(context, rootNavigator: true);
+      late final DialogRoute<void> route;
+      bool current() => mounted && identical(_dialog, route) && route.isCurrent &&
+          parent?.isActive != false && (parent?.navigator == navigator || parent?.isCurrent != false) &&
+          ref.read(authStateProvider) == auth &&
+          ref.read(authStateProvider.notifier).sessionRevision == revision &&
+          identical(service, ref.read(xboardServiceProvider));
+      final launch = ref.read(officialSiteLauncherProvider);
+      route = xbDialogRoute<void>(
+        context: context,
+        brandColor: xbBrandColor(),
+        barrierDismissible: false,
+        builder: (_) => OfficialSiteDialog(
+          service: service, quickLogin: auth == AuthState.authenticated,
+          current: current, launch: launch,
+        ),
+      );
+      _dialog = route;
+      await navigator.push(route);
     } catch (_) {
-      if (mounted && current()) xbToast(context, '官网暂时无法打开，请稍后重试');
+      if (mounted) xbToast(context, '官网暂时无法打开，请稍后重试');
+    } finally {
+      _dialog = null;
     }
   }
 
   @override
-  Widget build(BuildContext context) => XbListRow(
-    plainIcon: true,
-    icon: Icons.language, label: submitting ? '正在打开官网…' : '打开官网', large: widget.large,
-    showChevron: !submitting, onTap: submitting ? null : () => runSubmit(_open),
-  );
+  Widget build(BuildContext context) {
+    ref.listen(authStateProvider, (_, _) => _dismiss());
+    if (submitting) ref.listen(xboardServiceProvider, (_, _) => _dismiss());
+    return XbListRow(
+      plainIcon: true,
+      icon: Icons.language, label: submitting ? '正在打开官网…' : '打开官网', large: widget.large,
+      showChevron: !submitting, onTap: submitting ? null : () => runSubmit(_open),
+    );
+  }
 }
 
 final _resumeChatProvider = NotifierProvider<_ResumeChat, bool>(_ResumeChat.new);

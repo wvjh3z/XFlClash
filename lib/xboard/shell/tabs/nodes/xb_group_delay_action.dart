@@ -9,6 +9,7 @@ import '../../../widgets/xb_components.dart' show XbSpinner;
 import '../../../widgets/xb_theme.dart' show XbTokens;
 import '../../../widgets/xb_feedback.dart' show xbToast;
 import '../../adapters/xb_group_tabs.dart' show xbGroupCoreConnected;
+import '../../adapters/xb_layout_adapter.dart' show xbWindowVisibleProvider;
 import '../../adapters/xb_nodes_adapter.dart';
 import 'xb_node_capsule_action.dart';
 
@@ -98,27 +99,27 @@ class XbGroupDelayAction extends ConsumerStatefulWidget {
 class _XbGroupDelayActionState extends ConsumerState<XbGroupDelayAction> {
   Timer? _ticker;
   int _seconds = 0;
+  bool _visible = false;
 
   @override
   void initState() {
     super.initState();
     _cooldown.addListener(_cooldownChanged);
-    _seconds = _remaining();
-    _startTicker();
   }
 
   void _cooldownChanged() {
-    if (!mounted) return;
+    if (!mounted || !_visible) return;
     setState(() => _seconds = _remaining());
     _startTicker();
   }
 
   void _startTicker() {
     _ticker?.cancel();
-    if (_seconds == 0) return;
+    if (!_visible || _seconds == 0) return;
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
-      setState(() => _seconds = _remaining());
+      final next = _remaining();
+      if (next != _seconds) setState(() => _seconds = next);
       if (_seconds == 0) _ticker?.cancel();
     });
   }
@@ -154,6 +155,12 @@ class _XbGroupDelayActionState extends ConsumerState<XbGroupDelayAction> {
 
   @override
   Widget build(BuildContext context) {
+    final visible = TickerMode.valuesOf(context).enabled && ref.watch(xbWindowVisibleProvider);
+    if (_visible != visible) {
+      _visible = visible;
+      _seconds = _remaining();
+      _startTicker();
+    }
     final scheme = Theme.of(context).colorScheme;
     final progress = ref.watch(_groupDelay(widget.group.name));
     final testing = progress != null;

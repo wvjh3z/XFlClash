@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/shape.dart' show AppShape;
 
 import 'xb_theme.dart';
 import 'xb_ui_kit.dart' show XbGradientAction, XbSecondaryAction;
@@ -16,12 +17,14 @@ class XbCopyAction extends StatefulWidget {
     required this.text,
     required this.builder,
     this.primary = false,
+    this.showCaption = false,
   });
 
   final String label;
   final String text;
   final Widget Function(Widget button) builder;
   final bool primary;
+  final bool showCaption;
 
   @override
   State<XbCopyAction> createState() => _XbCopyActionState();
@@ -94,9 +97,9 @@ class _XbCopyActionState extends State<XbCopyAction> {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (icon != null) Icon(icon, size: 15),
-        if (icon != null && (_phase != _Phase.idle || widget.primary))
+        if (icon != null && (_phase != _Phase.idle || widget.primary || widget.showCaption))
           const SizedBox(width: 5),
-        if (_phase != _Phase.idle || widget.primary) Text(caption),
+        if (_phase != _Phase.idle || widget.primary || widget.showCaption) Text(caption),
       ],
     );
     final button = Semantics(
@@ -108,6 +111,17 @@ class _XbCopyActionState extends State<XbCopyAction> {
               radius: 12,
               padding: const EdgeInsets.symmetric(horizontal: 15),
               keepMaterialDisabled: true,
+              onPressed: onPressed,
+              child: content,
+            )
+          : widget.showCaption
+          ? TextButton(
+              style: TextButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.primary.withValues(alpha: .09),
+                minimumSize: const Size(44, 40),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                shape: AppShape.sm,
+              ),
               onPressed: onPressed,
               child: content,
             )

@@ -8,6 +8,7 @@
 library;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/icons/icons.dart' show Glyph, GlyphIcon;
 import 'package:fl_clash/xboard/widgets/xb_text_input.dart';
 
 import '../config/xboard_config.dart';
@@ -380,20 +381,23 @@ class XbBrandBadge extends StatelessWidget {
 class XbIconBadge extends StatelessWidget {
   const XbIconBadge({
     super.key,
-    required this.icon,
+    this.icon,
+    this.glyph,
     this.size = 42,
     this.radius = XbTokens.rMd,
     this.background,
     this.gradient,
     this.iconColor,
     this.iconSize,
-  }) : assert(
+  }) : assert((icon == null) != (glyph == null)),
+       assert(
          background == null || gradient == null,
          'background 与 gradient 互斥',
        );
 
   /// 图标。
-  final IconData icon;
+  final IconData? icon;
+  final Glyph? glyph;
 
   /// 正方形边长。
   final double size;
@@ -424,7 +428,9 @@ class XbIconBadge extends StatelessWidget {
         gradient: gradient,
         borderRadius: BorderRadius.circular(radius),
       ),
-      child: Icon(icon, size: iconSize ?? size * 0.5, color: iconColor),
+      child: glyph == null
+          ? Icon(icon, size: iconSize ?? size * 0.5, color: iconColor)
+          : GlyphIcon(glyph!, size: iconSize ?? size * 0.5, color: iconColor),
     );
   }
 }

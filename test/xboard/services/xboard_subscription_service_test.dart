@@ -348,6 +348,7 @@ void main() {
   XboardSubscriptionService sut(
     EncryptedSubscriptionService enc, {
     List<String> candidates = const [],
+    List<BootstrapEndpoint> Function()? endpoints,
     void Function(String)? onWinnerHost,
     void Function(String)? Function()? captureWinnerRecorder,
     bool Function()? vpnActive,
@@ -376,6 +377,7 @@ void main() {
       onOutcome: onOutcome,
       retryDelays: retryDelays,
       subscriptionCandidates: () => candidates,
+      subscriptionEndpoints: endpoints,
       onWinnerHost: onWinnerHost,
       captureWinnerRecorder: captureWinnerRecorder,
       vpnActive: vpnActive,
@@ -1567,6 +1569,33 @@ void main() {
     );
   }
 
+  test('a malformed mirror cannot disable a valid peer retry or duplicate writes', () async {
+    final success = Completer<void>();
+    var requests = 0;
+    final adapter = _StubAdapter((options) async {
+      if (++requests == 1) {
+        throw DioException(requestOptions: options, type: DioExceptionType.receiveTimeout);
+      }
+      return _plain(cipher);
+    });
+    final s = sut(
+      encWith(adapter),
+      endpoints: () => const [
+        BootstrapEndpoint(url: 'https://bad.test/%FF'),
+        BootstrapEndpoint(url: 'https://good.test/ds'),
+      ],
+      retryDelays: const [Duration(milliseconds: 10)],
+      onOutcome: (outcome, _) {
+        if (outcome == XbSyncOutcome.ok && !success.isCompleted) success.complete();
+      },
+    );
+    expect(await s.sync(), XbSyncOutcome.failed);
+    await success.future.timeout(const Duration(seconds: 3));
+    expect(adapter.hits, ['good.test', 'good.test']);
+    expect(port.fileCalls, 1);
+    expect(port.profiles, hasLength(1));
+  });
+
   test('网络失败自动恢复且仅写一次 Profile，成功后停止重试', () async {
     var requests = 0;
     final adapter = _StubAdapter((o) async {
@@ -1746,6 +1775,72 @@ void main() {
     expect(r, XbSyncOutcome.ok);
     expect(adapter.hits, ['1.1.1.1', '2.2.2.2']);
   });
+
+  for (final base in ['https://mirror.test', 'https://[::1]:8443']) {
+    test('subscription remembers the actual configured path under $base', () async {
+      final race = EndpointRaceController(probe: (url) async => url == base);
+      addTearDown(race.dispose);
+      final entries = [base, '$base/ds', '$base/tenant/ds'];
+      final pool = [for (final e in entries) BootstrapEndpoint(url: e)];
+      race.seedEndpoints([], pool);
+      await race.raceSubscription(pool);
+      expect(race.currentSubscriptionEndpoint, base);
+      final paths = <String>[];
+      var preferredPath = '/tenant/ds/';
+      final adapter = _StubAdapter((opts) async {
+        paths.add(opts.uri.path);
+        if (!opts.uri.path.startsWith(preferredPath)) {
+          throw DioException(requestOptions: opts);
+        }
+        return _plain(cipher);
+      });
+      final s = sut(
+        encWith(adapter),
+        endpoints: race.subscriptionEndpoints,
+        captureWinnerRecorder: race.captureSubscriptionWinnerRecorder,
+      );
+      expect(await s.sync(force: true), XbSyncOutcome.ok);
+      expect(race.currentSubscriptionEndpoint, entries.last);
+      expect(race.subscriptionCandidates().first, entries.last);
+      final downloadCount = paths.length;
+      await race.raceSubscription(pool);
+      expect(paths, hasLength(downloadCount), reason: 'probing must not download a subscription');
+      expect(race.currentSubscriptionEndpoint, entries.last);
+      preferredPath = '/ds/';
+      expect(await s.sync(force: true), XbSyncOutcome.ok);
+      expect(paths[downloadCount], startsWith('/tenant/ds/'));
+      expect(race.currentSubscriptionEndpoint, entries[1]);
+      expect(race.subscriptionCandidates().first, entries[1]);
+      expect(port.fileCalls, 2);
+    });
+  }
+  for (final vpn in [false, true]) {
+    test('removed mirror is skipped before dispatch, VPN=$vpn', () async {
+      const live = BootstrapEndpoint(url: 'https://live.test/ds');
+      var pool = [
+        for (final name in ['a', 'b'])
+          BootstrapEndpoint(url: 'https://$name.test', region: BootstrapRegion.overseas),
+        const BootstrapEndpoint(url: 'https://retired.test/ds'),
+        live,
+      ];
+      final started = Completer<void>();
+      final release = Completer<void>();
+      var waiting = 0;
+      final adapter = _StubAdapter((opts) async {
+        if (opts.uri.host == 'live.test') return _plain(cipher);
+        if (++waiting == 2) started.complete();
+        await release.future;
+        throw DioException(requestOptions: opts);
+      });
+      final s = sut(encWith(adapter), endpoints: () => pool, vpnActive: () => vpn);
+      final pending = s.sync(force: true);
+      await started.future.timeout(const Duration(seconds: 3));
+      pool = [live];
+      release.complete();
+      expect(await pending, XbSyncOutcome.ok);
+      expect(adapter.hits, ['a.test', 'b.test', 'live.test']);
+    });
+  }
 
   test('onWinnerHost 回调命中 host', () async {
     final adapter = _StubAdapter((_) async => _plain(cipher));

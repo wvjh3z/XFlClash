@@ -3,7 +3,7 @@
 /// 从「我的」Tab → 账户组「邀请返佣」push 进入（需登录）。
 /// 内容：佣金/账户余额卡（划转 / 提现）· 数据统计 · 分享链接 · 邀请码 · 返佣流程 · 返佣记录入口。
 ///
-/// **数据**：`inviteInfoProvider`（无码自动生成）+ `shareLinkProvider`（分享地址）。永不抛（XbResult）。
+/// **数据**：邀请信息、官网注册入口与客户端下载地址分别加载。
 /// **复用框架**：XbBrandScaffold / XbAsyncView(骨架) / XbCard / XbListCard / xbShowDialog / xbToast。
 library;
 
@@ -12,7 +12,9 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:fl_clash/xboard/widgets/xb_text_input.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:prism_ui/typography.dart' show AppTextStyle;
 
+import '../../ui/icons/icons.dart' show AppGlyphs, GlyphIcon;
 import '../models/xb_invite.dart';
 import '../models/xb_result.dart';
 import '../providers/auth_state_provider.dart';
@@ -59,6 +61,7 @@ class _InviteBody extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final async = ref.watch(inviteInfoProvider);
+    final sites = ref.watch(officialSitesProvider);
     // Keep the balance snapshot during refresh, but never offer an old code
     // for copying while its current status is unknown.
     final code = async.isLoading || async.hasError ? null : async.asData?.value.code;
@@ -66,8 +69,9 @@ class _InviteBody extends ConsumerWidget {
       key: ValueKey(ref.watch(commissionReadOwnerProvider)),
       data: async, errorText: '加载邀请信息失败', skeleton: XbSkeletonKind.invite,
       refreshOnResume: code != null,
-      content: (context, info) => _content(context, info, code),
+      content: (context, info) => _content(context, info, code, sites),
       onPull: () {
+        if (!ref.read(officialSitesProvider).isLoading) ref.invalidate(officialSitesProvider);
         if (!ref.read(shareLinkProvider).isLoading) ref.invalidate(shareLinkProvider);
         if (!ref.read(commissionRecordsProvider).isLoading) ref.invalidate(commissionRecordsProvider);
       },
@@ -81,10 +85,10 @@ class _InviteBody extends ConsumerWidget {
     );
   }
 
-  Widget _content(BuildContext context, XbInviteInfo info, String? code) {
+  Widget _content(BuildContext context, XbInviteInfo info, String? code, AsyncValue<List<XbOfficialSite>> sites) {
     return LayoutBuilder(
       builder: (context, c) {
-        // 桌面双栏（原型屏29）：左=余额卡+统计+确认中提示+返佣记录入口；右=分享链接+邀请码+返佣流程。
+        // 桌面屏 29：左栏佣金与流程，右栏邀请码、官网与下载。
         // 窄窗 / 移动端单列（原顺序）。
         if (c.maxWidth >= 760) {
           return SingleChildScrollView(
@@ -104,6 +108,8 @@ class _InviteBody extends ConsumerWidget {
                       const SizedBox(height: 14),
                       const XbGroupLabel('返佣记录'),
                       const _RecordsEntry(),
+                      const SizedBox(height: 4),
+                      _FlowSection(rate: info.commissionRate),
                     ],
                   ),
                 ),
@@ -112,11 +118,10 @@ class _InviteBody extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _ShareLinksSection(code: code),
-                      const SizedBox(height: 4),
                       _InviteCodeCard(code: code),
+                      _OfficialInvites(sites: sites, code: code),
                       const SizedBox(height: 4),
-                      _FlowSection(rate: info.commissionRate),
+                      _ShareLinksSection(code: code),
                     ],
                   ),
                 ),
@@ -132,6 +137,7 @@ class _InviteBody extends ConsumerWidget {
             const SizedBox(height: 13),
             _StatsGrid(info: info),
             const _PendingTip(),
+            _OfficialInvites(sites: sites, code: code),
             const SizedBox(height: 4),
             _ShareLinksSection(code: code),
             const SizedBox(height: 4),
@@ -625,6 +631,129 @@ class _PendingTip extends StatelessWidget {
 
 // ───────────────────────── 分享链接 ─────────────────────────
 
+class _OfficialInvites extends ConsumerWidget {
+  const _OfficialInvites({required this.sites, required this.code});
+
+  final AsyncValue<List<XbOfficialSite>> sites;
+  final String? code;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    void retry() {
+      if (!ref.read(officialSitesProvider).isLoading) ref.invalidate(officialSitesProvider);
+    }
+
+    xbListenForPendingReadRecovery(
+      context, ref,
+      state: () => ref.read(officialSitesProvider),
+      future: () => ref.read(officialSitesProvider.future),
+      retry: retry,
+    );
+    final entries = sites.asData?.value ?? const <XbOfficialSite>[];
+    if (!sites.isLoading && !sites.hasError && entries.isEmpty) return const SizedBox.shrink();
+    final tokens = XbTokens.of(context);
+    final small = AppTextStyle.caption1.of(context).copyWith(color: tokens.onv);
+    final grouped = <XbSiteRegion, List<XbOfficialSite>>{};
+    for (final site in entries) {
+      (grouped[site.region] ??= []).add(site);
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: XbCard(
+        padding: const EdgeInsets.fromLTRB(16, 15, 16, 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(children: [
+              GlyphIcon(AppGlyphs.language, size: 19, color: Theme.of(context).colorScheme.primary),
+              const SizedBox(width: 7),
+              Expanded(child: Text('官网邀请链接', style: AppTextStyle.subheadline.of(context, emphasized: true))),
+            ]),
+            const SizedBox(height: 6),
+            if (sites.isLoading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: LinearProgressIndicator(minHeight: 2),
+              )
+            else if (sites.hasError)
+              TextButton(onPressed: retry, child: const Text('官网邀请链接加载失败 · 重试'))
+            else if (entries.first.invitationText(code).isEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Text('取得有效邀请码后，才可复制官网邀请链接。', style: small),
+              )
+            else ...[
+              Text('好友通过链接注册，自动填入你的邀请码。', style: small),
+              const SizedBox(height: 11),
+              for (final region in XbSiteRegion.values)
+                if (grouped[region] case final group?) ...[
+                  Divider(height: 1, color: tokens.hair),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12, right: 14),
+                        child: Text(region.label, style: small),
+                      ),
+                      Expanded(
+                        child: Column(children: [
+                          for (final (index, site) in group.indexed) ...[
+                            if (index > 0) Divider(height: 1, color: tokens.hair),
+                            _OfficialSiteRow(site: site, text: site.invitationText(code)),
+                          ],
+                        ]),
+                      ),
+                    ],
+                  ),
+                ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OfficialSiteRow extends StatelessWidget {
+  const _OfficialSiteRow({required this.site, required this.text});
+  final XbOfficialSite site;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = AppTextStyle.footnote.of(context, emphasized: true);
+    final details = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(site.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: title),
+        const SizedBox(height: 3),
+        Text(
+          '${site.base.authority}${site.base.path}',
+          style: AppTextStyle.caption1.of(context).copyWith(color: XbTokens.of(context).onv),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 9),
+      child: XbCopyAction(
+        label: '${site.name}邀请链接和邀请语',
+        text: text,
+        showCaption: true,
+        builder: (button) => LayoutBuilder(builder: (context, constraints) {
+          if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(175)) {
+            return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              details, const SizedBox(height: 6), button,
+            ]);
+          }
+          return Row(children: [Expanded(child: details), const SizedBox(width: 6), button]);
+        }),
+      ),
+    );
+  }
+}
+
 class _ShareLinksSection extends ConsumerStatefulWidget {
   const _ShareLinksSection({this.code});
 
@@ -677,7 +806,7 @@ class _ShareLinksState extends ConsumerState<_ShareLinksSection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const XbGroupLabel('分享链接 · 复制下载各种平台的客户端'),
+        const XbGroupLabel('客户端下载链接'),
         if (async.isLoading) const LinearProgressIndicator(minHeight: 2),
         if (async.error is ShareServicePreparing) const Text('分享服务准备中…')
         else if (async.hasError) TextButton(onPressed: retry, child: const Text('分享链接加载失败 · 重试')),
@@ -849,7 +978,7 @@ class _InviteCodeCard extends ConsumerWidget {
   }
 }
 
-// ───────────────────────── 返佣流程 5 步 ─────────────────────────
+// ───────────────────────── 返佣流程 ─────────────────────────
 
 class _FlowSection extends StatelessWidget {
   const _FlowSection({required this.rate});
@@ -857,7 +986,6 @@ class _FlowSection extends StatelessWidget {
 
   static const _steps = [
     (Icons.share, '分享'),
-    (Icons.download, '下载'),
     (Icons.person_add_alt, '注册'),
     (Icons.shopping_cart_outlined, '购买'),
     (Icons.redeem, '返佣'),
@@ -904,15 +1032,7 @@ class _FlowSection extends StatelessWidget {
                 TextSpan(
                   style: TextStyle(fontSize: 12, height: 1.7, color: t.onv),
                   children: [
-                    const TextSpan(text: '好友通过你的链接'),
-                    TextSpan(
-                      text: '下载',
-                      style: TextStyle(
-                        color: t.on,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const TextSpan(text: '客户端、'),
+                    const TextSpan(text: '好友通过官网邀请链接注册，或在客户端填写你的邀请码'),
                     TextSpan(
                       text: '注册',
                       style: TextStyle(
@@ -920,7 +1040,7 @@ class _FlowSection extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    const TextSpan(text: '时填写你的邀请码并成功'),
+                    const TextSpan(text: '，并成功'),
                     TextSpan(
                       text: '购买',
                       style: TextStyle(

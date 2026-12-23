@@ -25,6 +25,105 @@ class _Auth extends AuthStateNotifier {
 }
 
 void main() {
+  for (final uncertain in [false, true]) {
+    testWidgets('首次无码只创建一次，确认有效后才开放官网分享：结果待确认=$uncertain', (tester) async {
+      final service = _Service();
+      var reads = 0, saves = 0;
+      var used = false;
+      when(service.getInviteInfo).thenAnswer((_) async => XbSuccess(XbInviteInfo(
+        code: ++reads == 1 || used ? null : saves == 2 ? 'NextCode' : 'NewCode8',
+        registeredCount: 0, pendingYuan: 0, totalYuan: 0,
+        commissionRate: 10, commissionBalanceYuan: 0, accountBalanceYuan: 0,
+      )));
+      when(service.generateInviteCode).thenAnswer((_) async {
+        saves++;
+        if (uncertain && saves == 1) {
+          return const XbFailure(XbUnconfirmed('generateInviteCode', '结果待确认'));
+        }
+        used = false;
+        return XbSuccess(saves == 2 ? 'NextCode' : 'NewCode8');
+      });
+      final writes = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') writes.add(call.arguments['text'] as String);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      tester.view.physicalSize = const Size(1100, 1150);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          authStateProvider.overrideWith(_Auth.new),
+          xboardServiceProvider.overrideWithValue(service),
+          commissionRecordsProvider.overrideWith((_) async => []),
+          shareLinkProvider.overrideWith((_) async => const XbShareLink(enabled: false, primaryUrl: '', backupUrl: '')),
+          officialSitesProvider.overrideWith((_) async => [
+            XbOfficialSite(region: XbSiteRegion.china, name: '国内站', base: Uri.parse('https://site.test/sub/')),
+          ]),
+        ],
+        child: const MaterialApp(home: InviteCommissionPage()),
+      ));
+      await tester.pumpAndSettle();
+      if (uncertain) {
+        expect(find.text('国内站'), findsNothing);
+        expect(find.text('取得有效邀请码后，才可复制官网邀请链接。'), findsOneWidget);
+        await tester.tap(find.text('生成结果未确认，查询邀请码'));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('国内站'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, '复制'));
+      await tester.pump();
+      expect(writes, ['https://site.test/sub/account/create/?code=NewCode8\n\n邀您使用，登录注册，然后下载APP即可用']);
+      expect(saves, 1);
+      expect(reads, 2);
+      used = true;
+      await tester.tap(find.text('刷新邀请码'));
+      await tester.pumpAndSettle();
+      expect(find.text('国内站'), findsNothing);
+      expect(saves, 1);
+      expect(find.text('重新获取邀请码'), findsOneWidget);
+      await tester.tap(find.text('重新获取邀请码'));
+      await tester.pumpAndSettle();
+      expect(saves, 2);
+      expect(find.text('NextCode'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, '复制'));
+      await tester.pump();
+      expect(writes.last, 'https://site.test/sub/account/create/?code=NextCode\n\n邀您使用，登录注册，然后下载APP即可用');
+    });
+  }
+
+  test('官网列表丢弃前一会话的在途请求和迟到结果', () async {
+    final service = _Service();
+    final session = Provider((_) => CommissionSession(1));
+    final pending = Completer<XbResult<List<XbOfficialSite>>>();
+    final active = <bool Function()>[];
+    final latest = XbOfficialSite(region: XbSiteRegion.overseas, name: '新站', base: Uri.parse('https://new.test'));
+    when(() => service.getOfficialSites(isActive: any(named: 'isActive'))).thenAnswer((call) async {
+      active.add(call.namedArguments[#isActive] as bool Function());
+      if (active.length == 1) return pending.future;
+      return XbSuccess([latest]);
+    });
+    final scope = ProviderContainer(overrides: [
+      bootstrapReadyProvider.overrideWithBuild((_, _) => true),
+      xboardServiceProvider.overrideWithValue(service),
+      commissionSessionProvider.overrideWith((ref) => ref.watch(session)),
+    ]);
+    addTearDown(scope.dispose);
+    final subscription = scope.listen(officialSitesProvider, (_, _) {}, fireImmediately: true);
+    expect(active.single(), isTrue);
+    scope.invalidate(session);
+    expect(await scope.read(officialSitesProvider.future), [latest]);
+    expect(active.first(), isFalse);
+    pending.complete(const XbSuccess([]));
+    await scope.pump();
+    expect(subscription.read().requireValue, [latest]);
+    subscription.close();
+    await scope.pump();
+    expect(active.last(), isFalse);
+  });
+
   testWidgets('320 宽双倍字号下两种余额与操作均可见', (tester) async {
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;
@@ -36,6 +135,9 @@ void main() {
           commissionRate: 10, commissionBalanceYuan: 200, accountBalanceYuan: 75,
         )),
         commissionRecordsProvider.overrideWith((_) async => []),
+        officialSitesProvider.overrideWith((_) async => [
+          XbOfficialSite(region: XbSiteRegion.hongKong, name: '香港官网长名称示例', base: Uri.parse('https://hk.example.org/long/path')),
+        ]),
         shareLinkProvider.overrideWith((_) async =>
             const XbShareLink(enabled: false, primaryUrl: '', backupUrl: '')),
       ],
@@ -52,6 +154,9 @@ void main() {
     for (final label in ['佣金余额', '账户余额', '佣金提现', '划转到余额']) {
       expect(find.text(label).hitTestable(), findsOneWidget);
     }
+    await tester.scrollUntilVisible(find.text('香港官网长名称示例'), 180, scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    expect(find.text('香港官网长名称示例').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -219,6 +324,9 @@ void main() {
         authStateProvider.overrideWith(_Auth.new),
         xboardServiceProvider.overrideWithValue(service),
         commissionRecordsProvider.overrideWith((_) async => []),
+        officialSitesProvider.overrideWith((_) async => [
+          XbOfficialSite(region: XbSiteRegion.china, name: '国内站', base: Uri.parse('https://cn.test/')),
+        ]),
         shareLinkProvider.overrideWith((_) async => const XbShareLink(
           enabled: true, primaryUrl: 'https://download.example/', backupUrl: 'https://backup.example/',
         )),
@@ -229,7 +337,8 @@ void main() {
     expect(find.textContaining('无限次'), findsNothing);
     expect(find.textContaining('再次分享前请刷新'), findsOneWidget);
     expect(find.text('主要地址'), findsOneWidget);
-    await tester.tap(find.text('复制'));
+    expect(find.text('国内站'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '复制'));
     await tester.pump();
     expect(writes, ['SingleUse']);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -242,6 +351,7 @@ void main() {
       expect(find.text('已生效'), findsNothing);
       expect(find.text('主要地址'), findsNothing);
       expect(find.text('备用地址'), findsNothing);
+      expect(find.text('国内站'), findsNothing);
       expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '复制')).onPressed, isNull);
     }
     expectBlocked();

@@ -284,14 +284,17 @@ void main() {
       final pending = Completer<bool>();
       var calls = 0;
       final race = EndpointRaceController(
-        probe: (_) => ++calls == 1 ? Future.value(false) : pending.future,
+        probe: (_) => ++calls <= 2 ? Future.value(false) : pending.future,
       );
       addTearDown(race.dispose);
       scope.read(injectedRaceControllerProvider.notifier).set(race);
       await race.raceApi(const [BootstrapEndpoint(url: 'https://panel.invalid')]);
       await tester.pump();
       expect(positions(), normal);
-      await tester.tap(find.text('面板异常'));
+      expect(find.text('服务连接异常'), findsNothing);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      await tester.tap(find.text('服务连接异常'));
       await tester.pump();
       expect(find.text('检测中'), findsOneWidget);
       expect(positions(), normal);

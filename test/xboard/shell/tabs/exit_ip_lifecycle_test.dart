@@ -47,6 +47,71 @@ Future<void> flushProbe(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('inactive home defers probes without exposing an old route to chat', (tester) async {
+    final probes = <_Probe>[];
+    final c = ProviderContainer(overrides: [
+      routeTrackerProvider.overrideWith(_Route.new),
+      isStartProvider.overrideWith((ref) => false),
+      suspendProvider.overrideWith((ref) => false),
+      patchClashConfigProvider.overrideWithBuild((ref, _) => const PatchClashConfig()),
+      selectedMapProvider.overrideWith((ref) => {}),
+      xbExitIpProbeFactoryProvider.overrideWithValue(() {
+        final probe = _Probe();
+        probes.add(probe);
+        return probe;
+      }),
+    ]);
+    addTearDown(c.dispose);
+    Future<void> home(bool enabled) async {
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: c,
+        child: MaterialApp(home: Scaffold(
+          body: TickerMode(enabled: enabled, child: const XbIpCard()),
+        )),
+      ));
+      await tester.pump();
+    }
+    await home(true);
+    await tester.pump(const Duration(milliseconds: 300));
+    probes.single.answer.complete(const XbExitIpResult('1.2.3.4', 'HK'));
+    await flushProbe(tester);
+    final chat = c.read(supportExitIpProvider);
+    expect(chat.value, '1.2.3.4');
+    await home(false);
+    final route = c.read(routeTrackerProvider.notifier) as _Route;
+    for (var i = 0; i < 3; i++) {
+      route.hostChanged();
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(chat.value, isNull);
+    expect(probes, hasLength(1));
+    await home(true);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(probes, hasLength(2));
+    probes.last.answer.complete(const XbExitIpResult('1.2.3.5', 'JP'));
+    await flushProbe(tester);
+    expect(chat.value, '1.2.3.5');
+    await home(false);
+    await home(true);
+    await tester.pump(const Duration(seconds: 1));
+    expect(probes, hasLength(2), reason: 'unchanged tabs reuse the current IP');
+    route.hostChanged();
+    await tester.pump(const Duration(milliseconds: 300));
+    final old = probes.last;
+    expect(probes, hasLength(3));
+    await home(false);
+    expect(old.cancelled, isTrue);
+    old.answer.complete(const XbExitIpResult('1.2.3.6', 'JP'));
+    await flushProbe(tester);
+    expect(chat.value, isNull);
+    await home(true);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(probes, hasLength(4));
+    probes.last.answer.complete(const XbExitIpResult('1.2.3.7', 'HK'));
+    await flushProbe(tester);
+    expect(chat.value, '1.2.3.7');
+    await tester.pumpWidget(const SizedBox());
+  });
   testWidgets('unchanged foreground resumes reuse a successful IP', (tester) async {
     final visible = StateProvider<bool>((ref) => true);
     final probes = <_Probe>[];
@@ -121,10 +186,15 @@ void main() {
     await tester.pump();
     expect(ipForChat.value, '1.2.3.4');
     final route = container.read(routeTrackerProvider.notifier) as _Route;
+    var updates = 0;
+    final sub = container.listen(xbExitIpProvider, (_, _) => updates++);
     route.hostChanged();
-    route.advanceRoute();
-    route.advanceRoute();
+    for (var i = 0; i < 100; i++) {
+      route.advanceRoute();
+    }
     await tester.pump(const Duration(seconds: 2));
+    sub.close();
+    expect(updates, 1, reason: 'publish the hidden invalidation just once');
     expect(ipForChat.value, isNull, reason: 'never send previous-route data to chat');
     expect(probes, hasLength(1), reason: 'background must not send probes');
     container.read(visible.notifier).state = true;

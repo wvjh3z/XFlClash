@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fl_clash/xboard/config/bootstrap_constants.dart';
 import 'package:fl_clash/xboard/services/bootstrap_decryptor.dart';
 import 'package:fl_clash/xboard/services/encrypted_subscription_service.dart';
+import 'package:fl_clash/xboard/services/endpoint_race_controller.dart';
 import 'package:fl_clash/xboard/services/xboard_release_dio.dart';
 
 import '_bootstrap_crypto_helper.dart';
@@ -59,6 +60,61 @@ void main() {
     final dio = Dio()..httpClientAdapter = adapter ?? _StubAdapter(handler);
     return EncryptedSubscriptionService(decryptor: decryptor, dio: dio);
   }
+
+  test('malformed mirror cannot consume the original URL or block a valid peer', () async {
+    final cipher = await encryptPayloadRaw(_sampleYaml, aad: kEncryptedSubscriptionAad);
+    final hits = <String>[];
+    final svc = serviceWith((opts) async {
+      hits.add(opts.uri.host);
+      return ResponseBody.fromString(cipher, 200);
+    });
+    final result = await svc.fetchWithFailOver(
+      'https://origin.test:9443/sub/token?flag=clash',
+      candidateHosts: ['bad', 'https://bad.test/%FF', 'https://good.test/ds/'],
+    );
+    expect(hits, ['good.test']);
+    expect(result.winnerEndpoint, 'https://good.test/ds');
+  });
+
+  for (final bad in ['bad', 'https://mirror.test/%FF', 'https://mirror.test?query=1']) {
+    test('invalid mirror does not mask a peer timeout: $bad', () async {
+      final hits = <String>[];
+      final svc = serviceWith((options) async {
+        hits.add(options.uri.host);
+        throw DioException(requestOptions: options, type: DioExceptionType.receiveTimeout);
+      });
+      final result = await svc.fetchWithFailOver(
+        'https://origin.test/sub/token',
+        candidateHosts: [bad, 'https://live.test/ds'],
+      );
+      expect(hits, ['live.test']);
+      expect(result.failure, EncryptedSubscriptionFailure.network);
+    });
+  }
+
+  test('invalid mirrors never use the original URL; missing subscription remains distinct', () async {
+    var hits = 0;
+    final svc = serviceWith((_) async {
+      hits++;
+      return ResponseBody.fromString('{}', 500);
+    });
+    final bad = await svc.fetchWithFailOver(
+      'https://origin.test/sub/token', candidateHosts: ['bad', 'https://test.invalid/%FF'],
+    );
+    expect(bad.failure, EncryptedSubscriptionFailure.unknown);
+    final race = EndpointRaceController(probe: (_) async => true);
+    addTearDown(race.dispose);
+    race.seedEndpoints([], [const BootstrapEndpoint(url: 'https://test.invalid/#fragment')]);
+    final blocked = await svc.fetchWithFailOver(
+      'https://origin.test/sub/token',
+      candidateHosts: race.subscriptionCandidates(),
+      endpoints: race.subscriptionEndpoints(),
+    );
+    expect(blocked.failure, EncryptedSubscriptionFailure.unknown);
+    final missing = await svc.fetchWithFailOver('', candidateHosts: ['https://live.test']);
+    expect(missing.failure, EncryptedSubscriptionFailure.noSubscribeUrl);
+    expect(hits, 0);
+  });
 
   test('慢首地址不阻塞备用地址，赢家取消其他请求', () async {
     final cipher = await encryptPayloadRaw(
@@ -241,7 +297,37 @@ void main() {
   });
 
   group('buildEncryptedUrl（方案 b：/{token} 前插 /encrypted/）', () {
-    for (final prefix in ['/omo', '/omoapi', '/ds', '/dsapi']) {
+    for (final path in [
+      '/tenant//sub/tok', '/tenant/../sub/tok', '/tenant/./tok',
+      '/tenant/%2e%2E/sub/tok', '/tenant/%/tok', '/tenant/tok%2',
+      '/tenant/%GG/tok', '/tenant/%FF/tok', r'/tenant\sub/tok',
+      '/tenant/sub/',
+    ]) {
+      test('reject malformed original path before dispatch: $path', () async {
+        var sent = 0;
+        final svc = serviceWith((_) async {
+          sent++;
+          return ResponseBody.fromString('{}', 500);
+        });
+        for (final mirrors in [<String>[], ['http://mirror.test/ds']]) {
+          final result = await svc.fetchWithFailOver(
+            'https://origin.test$path?flag=clash', candidateHosts: mirrors,
+          );
+          expect(result.failure, EncryptedSubscriptionFailure.noSubscribeUrl);
+        }
+        expect(sent, 0);
+      });
+    }
+
+    test('valid HTTP original keeps escaped path and query separate', () {
+      expect(
+        EncryptedSubscriptionService.buildEncryptedUrl(
+          'http://origin.test:8080/a%3Ab/t%2Fk?target=https://test.invalid/a//b&v=%2B',
+        ),
+        'http://origin.test:8080/a%3Ab/encrypted/t%2Fk?target=https://test.invalid/a//b&v=%2B',
+      );
+    });
+    for (final prefix in ['/omo', '/omoapi', '/ds', '/dsapi', '/tenant%3Aone/ds', '/tenant%2Fone/omo']) {
       test('candidate prefix $prefix is retained', () {
         expect(
           EncryptedSubscriptionService.buildEncryptedUrl(
@@ -272,6 +358,34 @@ void main() {
         expect(utf8.decode(result.yamlBytes!), _sampleYaml);
         expect(requested, hasLength(1));
         expect(requested.single.queryParameters['flag'], 'clash');
+      });
+    }
+
+    test('mirror spelling wins for an equivalent existing prefix; token and query stay escaped', () {
+      expect(
+        EncryptedSubscriptionService.buildEncryptedUrl(
+          'https://origin.test/tenant:one/ds/a%3Ab/tok%3Aen%2Fpart?flag=a%2Bb',
+          overrideHost: 'http://[::1]:8080/tenant%3Aone/ds/',
+        ),
+        'http://[::1]:8080/tenant%3Aone/ds/a%3Ab/encrypted/tok%3Aen%2Fpart?flag=a%2Bb',
+      );
+    });
+
+    test('original escaped path remains intact without a mirror', () {
+      expect(
+        EncryptedSubscriptionService.buildEncryptedUrl('https://origin.test/p%3Aq/t%2Bz'),
+        'https://origin.test/p%3Aq/encrypted/t%2Bz',
+      );
+    });
+
+    for (final invalid in ['/x/../ds', '/x/%2e%2e/ds', '/x//ds', '/x/%FF', '/x/%']) {
+      test('reject malformed mirror prefix $invalid instead of rewriting it', () {
+        expect(
+          EncryptedSubscriptionService.buildEncryptedUrl(
+            'https://origin.test/sub/token', overrideHost: 'https://mirror.test$invalid',
+          ),
+          isNull,
+        );
       });
     }
 
@@ -333,6 +447,26 @@ void main() {
         overrideHost: 'https://5.6.7.8',
       );
       expect(r, 'https://5.6.7.8/thunder/encrypted/b012ef');
+    });
+
+    test('default HTTPS mirror does not inherit the original custom port or credentials', () {
+      expect(
+        EncryptedSubscriptionService.buildEncryptedUrl(
+          'https://fixture@origin.test:9443/app/token?flag=clash',
+          overrideHost: 'https://mirror.test/ds',
+        ),
+        'https://mirror.test/ds/app/encrypted/token?flag=clash',
+      );
+    });
+
+    test('an invalid configured mirror must not silently request the original URL', () {
+      expect(
+        EncryptedSubscriptionService.buildEncryptedUrl(
+          'https://origin.test/app/token',
+          overrideHost: 'not-an-endpoint',
+        ),
+        isNull,
+      );
     });
 
     test('overrideHost 带端口', () {

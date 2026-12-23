@@ -1,4 +1,5 @@
 /// W5.1.9 — BootstrapDecryptor：合法密文 PASS / nonce·tag·AAD·schema·empty 全归 failure。
+library;
 
 import 'dart:convert';
 
@@ -13,6 +14,25 @@ import '_bootstrap_crypto_helper.dart';
 void main() {
   late BootstrapDecryptor decryptor;
   setUp(() => decryptor = BootstrapDecryptor(aesKey: testAesKey));
+
+  test('only valid API prefixes reach the initial SDK selection', () async {
+    const invalid = [
+      'https://mirror.test/dsapi?tenant=1',
+      'https://mirror.test/omoapi#frag',
+      'https://mirror.test/a/%2E%2E/b',
+      'https://mirror.test/a//b',
+      'https://mirror.test/%FF',
+      'https://mirror.test/%',
+      'https://fixture@mirror.test/dsapi',
+    ];
+    final empty = await decryptor.decryptAndValidate(await validEnvelope(api: invalid));
+    expect(empty.failure, BootstrapDecryptFailure.payloadEmpty);
+    const good = 'https://[::1]:8443/tenant%3Aone/dsapi';
+    final mixed = await decryptor.decryptAndValidate(
+      await validEnvelope(api: [...invalid, ' $good/// ']),
+    );
+    expect(mixed.payload!.apiUrls, [good]);
+  });
 
   test('合法密文 → success + 正确 endpoints', () async {
     final env = await validEnvelope(

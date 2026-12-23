@@ -67,7 +67,9 @@ abstract interface class SentryBootstrapRuntime {
     String? message,
     SentryLevel? level,
   });
-  Future<void> captureMessage(String message, SentryLevel level, {int skipped = 0});
+  Future<void> captureMessage(String message, SentryLevel level, {
+    int skipped = 0, Map<String, dynamic>? recovery,
+  });
 }
 
 /// Saved preference is durable, but this process cannot confirm that every
@@ -90,13 +92,19 @@ abstract interface class SentryCoreStartupRuntime {
   Future<void> captureCoreStartup(SentryEvent event);
 }
 
-/// Only the event ending a suppression window carries this context.
-ScopeCallback? sdkWarningScope(int skipped) => skipped == 0
-    ? null
-    : (scope) => scope.setContexts('sdk_warning_budget', {
+/// Attach request data to this event only, never the global scope.
+ScopeCallback? sdkWarningScope(int skipped, [Map<String, dynamic>? recovery]) {
+  if (skipped == 0 && recovery == null) return null;
+  return (scope) async {
+    if (recovery != null) await scope.setContexts('sdk_api_recovery', recovery);
+    if (skipped > 0) {
+      await scope.setContexts('sdk_warning_budget', {
         'suppressed_count': skipped,
         'window_seconds': SdkWarningBudget.window.inSeconds,
       });
+    }
+  };
+}
 
 class _SdkRuntime
     implements
@@ -170,11 +178,13 @@ class _SdkRuntime
   }
 
   @override
-  Future<void> captureMessage(String message, SentryLevel level, {int skipped = 0}) async {
+  Future<void> captureMessage(String message, SentryLevel level, {
+    int skipped = 0, Map<String, dynamic>? recovery,
+  }) async {
     await Sentry.captureMessage(
       message,
       level: level,
-      withScope: sdkWarningScope(skipped),
+      withScope: sdkWarningScope(skipped, recovery),
     );
   }
 
@@ -253,6 +263,7 @@ class SentryBootstrap {
   static FlutterExceptionHandler? _chainedHandler;
   static FlutterExceptionHandler? _sdkHandler;
   static final Map<String, String> _tags = {};
+  static final _failedTags = <String>{};
 
   /// Whether application capture is allowed now; this is separate from the
   /// saved preference and cannot prove that native crash handlers are stopped.
@@ -651,11 +662,17 @@ class SentryBootstrap {
 
   /// 设 tag（DD-23）。dsn null 时仅记内存快照（no-op 不发）；启用后同步推 Sentry scope。
   static void setTag(String key, String value) {
+    if (_tags[key] == value && !_failedTags.contains(key)) return;
     _tags[key] = value;
+    _failedTags.remove(key);
     if (_enabled) {
-      _bestEffort(
-        () => _runtime.configureScope((scope) => scope.setTag(key, value)),
-      );
+      _bestEffort(() async {
+        try {
+          await _runtime.configureScope((scope) => scope.setTag(key, value));
+        } catch (_) {
+          if (_tags[key] == value) _failedTags.add(key);
+        }
+      });
     }
   }
 
@@ -702,10 +719,22 @@ class SentryBootstrap {
   static void captureFromSdk(
     String levelStr,
     String message, {
+    bool? proxyActive,
     Object? error,
     StackTrace? stackTrace,
   }) {
     if (!_enabled) return;
+    final round = Zone.current[#xboardApiRecoveryV1];
+    final recovery = round is (int, int, List<String>) &&
+            message.startsWith('[HttpService] API ')
+        ? <String, dynamic>{
+            'eligible': round.$1,
+            'attempts': round.$2,
+            'tried_alternate': round.$2 > 1,
+            'failure_labels': round.$3,
+            'proxy_policy_active': ?proxyActive,
+          }
+        : null;
     if (levelStr == 'info' &&
         message == '[HttpService] API recovered: retry succeeded') {
       _bestEffort(
@@ -717,6 +746,7 @@ class SentryBootstrap {
                 type: 'http',
                 level: SentryLevel.info,
                 message: 'API recovered after a retry',
+                data: recovery,
               ),
             ),
           );
@@ -745,7 +775,9 @@ class SentryBootstrap {
           ? _sdkWarnings.admit(message)
           : 0;
       if (skipped == null) return;
-      _bestEffort(() => _runtime.captureMessage(message, level, skipped: skipped));
+      _bestEffort(() => _runtime.captureMessage(
+        message, level, skipped: skipped, recovery: recovery,
+      ));
     }
   }
 
@@ -853,5 +885,6 @@ class SentryBootstrap {
     _chainedHandler = null;
     _sdkHandler = null;
     _tags.clear();
+    _failedTags.clear();
   }
 }

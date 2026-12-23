@@ -57,6 +57,10 @@ class XboardNetworkObserver {
           return;
         }
         final key = physical.map((v) => v.name).join(',');
+        // An intervening AsyncError can enable VPN-triggered probes without
+        // changing the last physical key. Repeated offline must cancel those.
+        _online = physical.isNotEmpty;
+        if (!_online) _timer?.cancel();
         if (key == _physical) {
           return;
         }
@@ -64,7 +68,6 @@ class XboardNetworkObserver {
         // Startup may already have account, catalog and notice reads in flight.
         final initialOnline = _physical == null && physical.isNotEmpty;
         _physical = key;
-        _online = physical.isNotEmpty;
         if (!initialOnline) {
           _race.networkChanged(rerace: false);
         }

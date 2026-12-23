@@ -11,8 +11,14 @@ import 'package:fl_clash/xboard/models/xb_result.dart';
 import 'package:fl_clash/xboard/models/xb_domain_error.dart';
 
 void main() {
+  test('unavailable invite adapter fails without submitting a write', () async {
+    final service = XboardServiceImpl(sdk: sdk.XBoardSDK.instance);
+    final result = await service.generateInviteCode();
+    expect(result.errorOrNull, isA<XbUnexpected>());
+  });
+
   for (final brand in ['omo', 'ds']) {
-    for (final phase in ['empty', 'queued', 'dispatched']) {
+    for (final phase in ['empty', 'queued', 'dispatched', 'confirmedThenUsed']) {
       test('$brand invite recovery boundary $phase', () async {
         SharedPreferences.setMockInitialValues({});
         var saves = 0;
@@ -24,16 +30,16 @@ void main() {
           final save = r.uri.path.endsWith('/save');
           if (save) {
             saves++;
-            if (phase != 'dispatched') visible = true;
+            if (phase != 'dispatched' && (phase != 'confirmedThenUsed' || saves > 1)) visible = true;
           }
           r.response.headers.contentType = ContentType.json;
-          if (save && phase == 'dispatched') {
+          if (save && (phase == 'dispatched' || (phase == 'confirmedThenUsed' && saves == 1))) {
             r.response.statusCode = 405;
             r.response.write('<html>fixture</html>');
           } else {
             final code = {
               'user_id': 1,
-              'code': 'UNUSED',
+              'code': saves > 1 ? 'NEWCODE' : 'UNUSED',
               'pv': 0,
               'status': false,
               'created_at': 1,
@@ -94,6 +100,18 @@ void main() {
           release.complete();
         }
         final error = (await first as XbFailure).error;
+        if (phase == 'confirmedThenUsed') {
+          expect(error, isA<XbUnconfirmed>());
+          visible = true;
+          expect((await instance.invite.getInviteInfo()).codes.single.code, 'UNUSED');
+          expect((await service.generateInviteCode()).dataOrNull, 'UNUSED');
+          expect(saves, 1, reason: 'confirmation alone is not permission to save again');
+          visible = false;
+          expect((await instance.invite.getInviteInfo()).codes, isEmpty);
+          expect((await service.generateInviteCode()).dataOrNull, 'NEWCODE');
+          expect(saves, 2);
+          return;
+        }
         if (phase == 'dispatched') {
           expect(error, isA<XbUnconfirmed>());
           expect(saves, 1);

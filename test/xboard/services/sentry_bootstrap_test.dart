@@ -237,6 +237,22 @@ void main() {
   });
 
   group('DD-23 8 类 tag', () {
+    test('repeated connectivity signals coalesce but failures can retry', () async {
+      await SentryBootstrap.installEarly(dsn: 'https://x@sentry.invalid/1', release: '1');
+      final before = runtime.scopeWrites;
+      for (var i = 0; i < 100; i++) {
+        SentryBootstrap.tagConnectivity(online: true);
+      }
+      await pumpEventQueue();
+      expect(runtime.scopeWrites - before, 1);
+      runtime.failReporting = true;
+      SentryBootstrap.tagConnectivity(online: false);
+      await pumpEventQueue();
+      runtime.failReporting = false;
+      SentryBootstrap.tagConnectivity(online: false);
+      await pumpEventQueue();
+      expect(runtime.scope.tags[SentryTagKeys.connectivityOnline], 'false');
+    });
     test('tag 原值写入快照及 SDK scope，保留完整 URL 和字段', () async {
       const endpoint =
           'https://user:pass@example.com/api?custom=secret#details';
@@ -616,16 +632,30 @@ void main() {
         release: 'fixture',
       );
       const recovered = '[HttpService] API recovered: retry succeeded';
-      SentryBootstrap.captureFromSdk('info', recovered);
+      runZoned(
+        () => SentryBootstrap.captureFromSdk('info', recovered, proxyActive: true),
+        zoneValues: {#xboardApiRecoveryV1: (3, 2, ['tlsHandshakeClosed'])},
+      );
       SentryBootstrap.captureFromSdk('info', '$recovered extra text');
       await pumpEventQueue();
       expect(runtime.scope.breadcrumbs.single.category, 'sdk.http.recovered');
+      expect(runtime.scope.breadcrumbs.single.data, {
+        'eligible': 3, 'attempts': 2, 'tried_alternate': true,
+        'failure_labels': ['tlsHandshakeClosed'], 'proxy_policy_active': true,
+      });
       expect(runtime.messages, isEmpty);
       expect(runtime.errors, isEmpty);
 
       const failure = '[HttpService] API request failed: GET /api/v1/guest/app/version (HTTP 307)';
-      SentryBootstrap.captureFromSdk('warning', failure);
+      runZoned(
+        () => SentryBootstrap.captureFromSdk('warning', failure, proxyActive: false),
+        zoneValues: {#xboardApiRecoveryV1: (2, 2, ['tlsHandshakeClosed', 'http307'])},
+      );
       expect(runtime.messages, [failure]);
+      expect(runtime.lastRecovery, {
+        'eligible': 2, 'attempts': 2, 'tried_alternate': true,
+        'failure_labels': ['tlsHandshakeClosed', 'http307'], 'proxy_policy_active': false,
+      });
       await SentryBootstrap.setUserOptOut(true);
       SentryBootstrap.captureFromSdk('info', recovered);
       SentryBootstrap.captureFromSdk('warning', failure);
@@ -757,7 +787,7 @@ void main() {
         ..sendClientReports = false
         ..transport = transport);
       addTearDown(hub.close);
-      await hub.captureMessage('merged', level: SentryLevel.warning, withScope: sdkWarningScope(3));
+      await hub.captureMessage('merged', level: SentryLevel.warning, withScope: sdkWarningScope(3, {'attempts': 2}));
       await hub.captureMessage('unrelated', level: SentryLevel.error, withScope: sdkWarningScope(0));
       expect(transport.events, hasLength(2));
       expect(transport.events.first['contexts']['sdk_warning_budget'], {
@@ -765,6 +795,8 @@ void main() {
         'window_seconds': 600,
       });
       expect(transport.events.last['contexts']?['sdk_warning_budget'], isNull);
+      expect(transport.events.first['contexts']['sdk_api_recovery'], {'attempts': 2});
+      expect(transport.events.last['contexts']?['sdk_api_recovery'], isNull);
     });
     test('未安装过滤器，事件、面包屑、身份字段和调试 ID 原值进入传输', () async {
       await SentryBootstrap.installEarly(
@@ -861,6 +893,7 @@ class CapturedException {
 }
 
 class FakeSentryRuntime implements SentryBootstrapRuntime {
+  int scopeWrites = 0;
   int initializations = 0;
   int closes = 0;
   bool failInitialize = false;
@@ -897,6 +930,7 @@ class FakeSentryRuntime implements SentryBootstrapRuntime {
       _configureScope(configure);
 
   void _configureScope(void Function(Scope) configure) {
+    scopeWrites++;
     _checkReporting();
     configure(scope);
   }
@@ -920,9 +954,12 @@ class FakeSentryRuntime implements SentryBootstrapRuntime {
     errors.add(CapturedException(error, stackTrace, message, level));
   }
 
+  Map<String, dynamic>? lastRecovery;
+
   @override
-  Future<void> captureMessage(String message, SentryLevel level, {int skipped = 0}) async {
+  Future<void> captureMessage(String message, SentryLevel level, {int skipped = 0, Map<String, dynamic>? recovery}) async {
     _checkReporting();
+    lastRecovery = recovery;
     skippedCounts.add(skipped);
     messages.add(message);
   }

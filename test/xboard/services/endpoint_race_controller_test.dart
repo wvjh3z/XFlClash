@@ -21,6 +21,555 @@ List<BootstrapEndpoint> _mixed(Map<String, BootstrapRegion> m) => m.entries
     .toList();
 
 void main() {
+  for (final cancelDuringApi in [true, false]) {
+    test('cancelled startup retries only unfinished pools: api=$cancelDuringApi', () async {
+      const a = 'https://test.invalid/api';
+      const s = 'https://test.invalid/sub';
+      final blocked = Completer<bool>();
+      final hits = <String>[];
+      var active = true;
+      final c = EndpointRaceController(probe: (url) {
+        hits.add(url);
+        if (active && url == (cancelDuringApi ? a : s)) return blocked.future;
+        return Future.value(true);
+      });
+      addTearDown(c.dispose);
+      c.seedEndpoints(_eps([a]), _eps([s]));
+      final old = c.raceStartup(current: () => active, parallel: false);
+      await pumpEventQueue();
+      active = false;
+      blocked.complete(true);
+      await old;
+      expect(c.currentSubscriptionEndpoint, isNull);
+      expect(c.currentApiEndpoint, cancelDuringApi ? isNull : a);
+      hits.clear();
+      c.seedEndpoints(_eps([a]), _eps([s]));
+      await c.raceStartup(current: () => true, parallel: false);
+      expect(hits, [if (cancelDuringApi) a, s]);
+      expect(c.currentSubscriptionEndpoint, s);
+      expect(c.currentApiEndpoint, a);
+    });
+  }
+
+  for (final change in ['same', 'api', 'subscription', 'both']) {
+    test('configuration only retires the affected races: $change', () async {
+      const a = 'https://same.test/api';
+      const s = 'https://same.test/sub';
+      final changeApi = change == 'api' || change == 'both';
+      final changeSub = change == 'subscription' || change == 'both';
+      final old = Completer<bool>();
+      final hits = <String>[];
+      var apiChanges = 0, subNotices = 0;
+      final c = EndpointRaceController(
+        probe: (url) {
+          hits.add(url);
+          return url == a || url == s ? old.future : Future.value(true);
+        },
+        onSubscriptionAvailable: () => subNotices++,
+      )..onApiCandidatesChanged = () => apiChanges++;
+      addTearDown(c.dispose);
+      c.seedEndpoints(_eps([a]), _eps([s]));
+      final origin = c.captureApiRead();
+      final pending = c.raceStartup(current: () => true, parallel: true);
+      final newApi = changeApi ? '$a-new' : a;
+      final newSub = changeSub ? '$s-new' : s;
+      c.seedEndpoints(_eps([' $newApi/ ', newApi]), _eps([' $newSub/ ', newSub]));
+      expect(origin.current, !changeApi);
+      final next = c.raceStartup(current: () => true, parallel: false);
+      await pumpEventQueue();
+      old.complete(true);
+      await Future.wait([pending, next]);
+      expect(hits, [a, s, if (changeApi) newApi, if (changeSub) newSub]);
+      expect(apiChanges, changeApi ? 2 : 1);
+      expect(subNotices, 1);
+      expect(c.currentApiEndpoint, newApi);
+      expect(c.currentSubscriptionEndpoint, newSub);
+    });
+  }
+
+  test('API-only seed does not discard an in-flight subscription probe or download recorder', () async {
+    final pending = Completer<bool>();
+    var notices = 0;
+    final c = EndpointRaceController(
+      probe: (_) => pending.future,
+      onSubscriptionAvailable: () => notices++,
+    );
+    addTearDown(c.dispose);
+    final pool = _eps(['https://sub.test/a', 'https://sub.test/b']);
+    c.seedEndpoints(_eps(['https://api.test/a']), pool);
+    final record = c.captureSubscriptionWinnerRecorder();
+    final work = c.raceSubscription(pool);
+    c.seedEndpoints(_eps(['https://api.test/b']), pool);
+    pending.complete(true);
+    await work;
+    expect(c.currentSubscriptionEndpoint, pool.first.url);
+    expect(notices, 1);
+    record(pool.last.url);
+    expect(c.currentSubscriptionEndpoint, pool.last.url);
+  });
+
+  test('SDK initial selection, same address and expired switches are not counted', () async {
+    final pool = _eps(['https://m.test/api1', 'https://m.test/api2']);
+    final hits = <String>[];
+    var now = DateTime.utc(2026);
+    final c = EndpointRaceController(probe: (url) async {
+      hits.add(url);
+      return false;
+    })..debugSetClock(() => now);
+    addTearDown(c.dispose);
+    c.seedEndpoints(pool, _eps(['https://m.test/sub']));
+    c.acceptRecoveredApi(pool.first.url);
+    for (var i = 0; i < 4; i++) {
+      final url = pool[(i + 1) % 2].url;
+      c.acceptRecoveredApi(url);
+      c.acceptRecoveredApi(url);
+    }
+    await pumpEventQueue();
+    expect(hits, isEmpty);
+    now = now.add(const Duration(minutes: 31));
+    c.acceptRecoveredApi(pool.last.url);
+    await pumpEventQueue();
+    expect(hits, isEmpty);
+    for (var i = 0; i < 4; i++) {
+      c.acceptRecoveredApi(pool[i % 2].url);
+    }
+    await pumpEventQueue();
+    expect(hits, pool.map((e) => e.url).toList());
+  });
+
+  for (final subscription in [false, true]) {
+    test('only the edited pool loses its four accumulated switches: sub=$subscription', () async {
+      final hits = <String>[];
+      final c = EndpointRaceController(probe: (url) async {
+        hits.add(url);
+        return true;
+      });
+      addTearDown(c.dispose);
+      final api = _eps(['https://same.test/api1', 'https://same.test/api2']);
+      final sub = _eps(['https://same.test/sub1', 'https://same.test/sub2']);
+      c.seedEndpoints(api, sub);
+      await c.raceStartup(current: () => true, parallel: true);
+      for (var i = 0; i < 4; i++) {
+        await c.failOverApi();
+        await c.failOverSubscription();
+      }
+      hits.clear();
+      c.seedEndpoints(
+        subscription ? api : api.reversed.toList(),
+        subscription ? sub.reversed.toList() : sub,
+      );
+      if (subscription) {
+        await c.failOverSubscription(); // First selection after reset.
+        hits.clear();
+      }
+      await c.failOverApi();
+      await c.failOverSubscription();
+      await pumpEventQueue();
+      expect(hits.where((url) => url.contains('/api')), hasLength(subscription ? 3 : 1));
+      expect(hits.where((url) => url.contains('/sub')), hasLength(subscription ? 1 : 3));
+    });
+
+    test('first legacy selection is free; changing the other pool preserves the window: sub=$subscription', () async {
+      final hits = <String>[];
+      final c = EndpointRaceController(probe: (url) async {
+        hits.add(url);
+        return true;
+      });
+      addTearDown(c.dispose);
+      final api = _eps(['https://m.test/api1', 'https://m.test/api2']);
+      final sub = _eps(['https://m.test/sub1', 'https://m.test/sub2']);
+      final pool = subscription ? sub : api;
+      final failover = subscription ? c.failOverSubscription : c.failOverApi;
+      c.seedEndpoints(api, sub);
+      for (var i = 0; i < 5; i++) {
+        await failover();
+      }
+      await pumpEventQueue();
+      expect(hits, hasLength(5));
+      hits.clear();
+      c.seedEndpoints(subscription ? api.reversed.toList() : api, subscription ? sub : sub.reversed.toList());
+      await failover();
+      await pumpEventQueue();
+      expect(hits, [pool.last.url, pool.first.url, pool.last.url]);
+    });
+  }
+
+  test('a later guest probe cannot replace a validated download in the same pool', () async {
+    final api = _eps(['https://panel.test/api']);
+    final sub = _eps(['https://panel.test/sub1', 'https://panel.test/sub2']);
+    final selected = <String>[];
+    var available = 0;
+    final c = EndpointRaceController(
+      probe: (url) async => url == sub.first.url,
+      onSubscriptionSwitch: selected.add,
+      onSubscriptionAvailable: () => available++,
+    );
+    addTearDown(c.dispose);
+    c.seedEndpoints(api, sub);
+    await c.raceSubscription(sub);
+    expect(c.currentSubscriptionEndpoint, sub.first.url);
+    c.rememberSubscriptionWinner(sub.last.url);
+    await c.raceSubscription(sub);
+    expect(c.currentSubscriptionEndpoint, sub.last.url);
+    expect(c.subscriptionCandidates().first, sub.last.url);
+    expect(selected, [sub.first.url, sub.last.url]);
+    expect(available, 2, reason: 'successful probes can still wake a pending retry');
+    c.seedEndpoints(_eps(['https://new.test/api']), sub);
+    expect(c.currentSubscriptionEndpoint, sub.last.url);
+    await c.failOverSubscription();
+    expect(c.currentSubscriptionEndpoint, sub.last.url);
+    c.rememberSubscriptionWinner(sub.first.url);
+    expect(c.currentSubscriptionEndpoint, sub.first.url);
+    expect(available, 2, reason: 'download success must not trigger another sync');
+  });
+
+  for (final change in ['network', 'VPN', 'pool', 'region']) {
+    test('a verified subscription preference expires on $change', () async {
+      final sub = _eps(['https://s.test/a', 'https://s.test/b']);
+      final c = EndpointRaceController(probe: (url) async => url == sub.first.url);
+      addTearDown(c.dispose);
+      c.seedEndpoints([], sub);
+      final old = c.captureSubscriptionWinnerRecorder();
+      old(sub.last.url);
+      switch (change) {
+        case 'network':
+          c.networkChanged(rerace: false);
+        case 'VPN':
+          c.setVpnActive(true, rerace: false);
+        case 'pool':
+          sub.add(const BootstrapEndpoint(url: 'https://s.test/c'));
+          c.seedEndpoints([], sub);
+        case 'region':
+          sub[0] = sub.first.copyWith(region: BootstrapRegion.overseas);
+          c.seedEndpoints([], sub);
+      }
+      expect(c.currentSubscriptionEndpoint, isNull);
+      await c.raceSubscription(sub);
+      old(sub.last.url);
+      expect(c.currentSubscriptionEndpoint, sub.first.url);
+    });
+  }
+
+  test('each failover threshold probes only its own pool', () async {
+    final api = _eps(['https://same.test/api1', 'https://same.test/api2']);
+    final sub = _eps(['https://same.test/sub1', 'https://same.test/sub2']);
+    final hits = <String>[];
+    final c = EndpointRaceController(probe: (url) async {
+      hits.add(url);
+      return true;
+    });
+    addTearDown(c.dispose);
+    c.seedEndpoints(api, sub);
+    // Both initial selections are free. Count only changes from here.
+    await c.failOverApi();
+    await c.failOverSubscription();
+    hits.clear();
+    for (var i = 0; i < 4; i++) {
+      await c.failOverSubscription();
+    }
+    expect(hits, hasLength(4));
+    hits.clear();
+    await c.failOverApi();
+    await pumpEventQueue();
+    expect(hits, [api.last.url], reason: 'four subscription switches cannot count as API switches');
+    hits.clear();
+    await c.failOverSubscription();
+    await pumpEventQueue();
+    expect(hits, [sub.last.url, sub.first.url, sub.last.url]);
+    hits.clear();
+    for (var i = 0; i < 4; i++) {
+      await c.failOverApi();
+    }
+    await pumpEventQueue();
+    expect(hits, hasLength(6));
+    expect(hits.every((url) => api.any((e) => e.url == url)), isTrue);
+  });
+
+  test('identical URLs have independent probes, cooldowns and winners', () async {
+    final pool = _eps(['https://same.test/a', 'https://same.test/b']);
+    final hits = <String>[];
+    final c = EndpointRaceController(probe: (url) async {
+      hits.add(url);
+      return true;
+    });
+    addTearDown(c.dispose);
+    c.apiEndpointAvailable = (url) => url != pool.first.url;
+    c.seedEndpoints(pool, pool);
+    await c.raceStartup(current: () => true, parallel: true);
+    expect(hits.where((url) => url == pool.last.url), hasLength(2));
+    expect(c.currentApiEndpoint, pool.last.url);
+    expect(c.currentSubscriptionEndpoint, pool.first.url);
+    c.rememberSubscriptionWinner(pool.last.url);
+    c.acceptRecoveredApi(pool.first.url);
+    expect(c.currentSubscriptionEndpoint, pool.last.url);
+    expect(c.currentApiEndpoint, pool.first.url);
+  });
+
+  test('a verification probe cannot undo a later SDK failover quarantine', () async {
+    const a = 'https://panel.test/a';
+    const b = 'https://panel.test/b';
+    final oldProbe = Completer<bool>();
+    var verified = 0;
+    final cleared = <String>[];
+    final c = EndpointRaceController(
+      probe: (url) => url == a ? oldProbe.future : Future.value(false),
+      onVerifiedNetwork: () => verified++,
+    );
+    addTearDown(c.dispose);
+    final pool = _eps([a, b]);
+    c.seedEndpoints(pool, []);
+    c.acceptRecoveredApi(a);
+    c.onManualApiReachable = cleared.add;
+    c.armExplicitRecovery();
+    final pending = c.raceApi(pool);
+    c.apiEndpointAvailable = (url) => url != a;
+    c.acceptRecoveredApi(b);
+    oldProbe.complete(true);
+    await pending;
+    expect(c.currentApiEndpoint, b);
+    expect(verified, 1);
+    expect(cleared, isEmpty);
+    c.armExplicitRecovery();
+    await c.raceApi(pool);
+    expect(cleared, [a], reason: 'a fresh explicit check may clear cooldown');
+    expect(c.currentApiEndpoint, a);
+  });
+
+  for (final parallel in [false, true]) {
+    test('cancelled startup cannot enter the next tier or publish a winner: parallel=$parallel', () async {
+      final pending = Completer<bool>();
+      final hits = <String>[];
+      var current = true;
+      final c = EndpointRaceController(
+        vpnActive: true,
+        probe: (url) {
+          hits.add(url);
+          return pending.future;
+        },
+      );
+      addTearDown(c.dispose);
+      c.seedEndpoints([
+        ..._eps(['https://first.test'], region: BootstrapRegion.overseas),
+        ..._eps(['https://fallback.test']),
+      ], _eps(['https://sub.test']));
+      final round = c.raceStartup(current: () => current, parallel: parallel);
+      current = false;
+      pending.complete(false);
+      await round;
+      expect(hits, ['https://first.test', if (parallel) 'https://sub.test']);
+      expect(c.panelCheck.value, isNull);
+    });
+  }
+
+  test('a newer network owns subscription selection while startup waits for API', () async {
+    final pending = Completer<bool>();
+    final hits = <String>[];
+    final c = EndpointRaceController(probe: (url) {
+      hits.add(url);
+      return pending.future;
+    });
+    addTearDown(c.dispose);
+    c.seedEndpoints(_eps(['https://api.test']), _eps(['https://sub.test']));
+    final round = c.raceStartup(current: () => true, parallel: false);
+    c.networkChanged(rerace: false);
+    c.rememberSubscriptionWinner('https://sub.test');
+    pending.complete(true);
+    await round;
+    expect(hits, ['https://api.test']);
+    expect(c.currentApiEndpoint, isNull);
+    expect(c.currentSubscriptionEndpoint, 'https://sub.test');
+  });
+  test('manual and SDK selection share normalized first-region ownership', () async {
+    final hits = <String>[];
+    final c = EndpointRaceController(vpnActive: true, probe: (url) async {
+      hits.add(url);
+      return false;
+    });
+    addTearDown(c.dispose);
+    const base = 'https://mirror.test';
+    final pool = [
+      ..._eps([' $base/ds/ ']),
+      ..._eps(['$base/ds', '$base/omo'], region: BootstrapRegion.overseas),
+    ];
+    c.seedEndpoints(pool, pool);
+    const ordered = ['$base/omo', '$base/ds'];
+    expect(c.recoveryCandidates(), ordered);
+    expect(c.subscriptionCandidates(), ordered);
+    expect(await c.recheckApi(current: () => true), isFalse);
+    expect(hits, ordered);
+  });
+  for (final replace in [false, true]) {
+    test('download preference is bound to the candidate pool: replace=$replace', () async {
+      final c = EndpointRaceController(probe: (url) async => url == 'https://other.test');
+      addTearDown(c.dispose);
+      final pool = _eps(['https://first.test/ds', 'https://other.test']);
+      c.seedEndpoints([], pool);
+      final remember = c.captureSubscriptionWinnerRecorder();
+      if (replace) c.seedEndpoints([], [pool.last]);
+      await c.raceSubscription(pool);
+      remember(pool.first.url);
+      expect(c.currentSubscriptionEndpoint, replace ? pool.last.url : pool.first.url);
+    });
+  }
+  for (final subscription in [false, true]) {
+    test('duplicate entries run once across region tiers: subscription=$subscription', () async {
+      final hits = <String>[];
+      final c = EndpointRaceController(vpnActive: true, probe: (url) async {
+        hits.add(url);
+        return false;
+      });
+      addTearDown(c.dispose);
+      const url = 'https://mirror.test/tenant';
+      final endpoints = [
+        ..._eps([url, url], region: BootstrapRegion.overseas),
+        ..._eps([url, '$url/other']),
+      ];
+      await (subscription ? c.raceSubscription(endpoints) : c.raceApi(endpoints));
+      expect(hits, [url, '$url/other']);
+    });
+  }
+  for (final subscription in [false, true]) {
+    test('concurrent callers join the fallback race: subscription=$subscription', () async {
+      final entered = Completer<void>();
+      final release = Completer<bool>();
+      var probes = 0;
+      final c = EndpointRaceController(probe: (_) {
+        if (++probes == 1) return Future.value(false);
+        if (!entered.isCompleted) entered.complete();
+        return release.future;
+      });
+      addTearDown(c.dispose);
+      final pool = _eps(['https://a.test']);
+      c.seedEndpoints(pool, pool);
+      final switchHost = subscription ? c.failOverSubscription : c.failOverApi;
+      final first = switchHost();
+      await entered.future.timeout(const Duration(seconds: 2));
+      final second = switchHost();
+      release.complete(true);
+      await Future.wait([first, second]);
+      expect(probes, 2);
+    });
+  }
+  for (final verify in [false, true]) {
+    test('cooldown starts during a race: explicit verification=$verify', () async {
+      final a = Completer<bool>();
+      final b = Completer<bool>();
+      var cooled = false;
+      final cleared = <String>[];
+      final c = EndpointRaceController(probe: (url) =>
+          url == 'https://a.test' ? a.future : b.future);
+      addTearDown(c.dispose);
+      c.apiEndpointAvailable = (url) => !cooled || url != 'https://a.test';
+      c.onManualApiReachable = cleared.add;
+      if (verify) c.armExplicitRecovery();
+      final work = c.raceApi(_eps(['https://a.test', 'https://b.test']));
+      cooled = true;
+      a.complete(true);
+      await Future<void>.delayed(Duration.zero);
+      b.complete(true);
+      await work;
+      expect(c.currentApiEndpoint, verify ? 'https://a.test' : 'https://b.test');
+      expect(cleared, verify ? ['https://a.test'] : isEmpty);
+    });
+  }
+
+  test('a mid-race cooldown alone cannot mark the entire panel down', () async {
+    final reply = Completer<bool>();
+    var cooled = false;
+    final c = EndpointRaceController(probe: (_) => reply.future);
+    addTearDown(c.dispose);
+    c.apiEndpointAvailable = (_) => !cooled;
+    final work = c.raceApi(_eps(['https://a.test']));
+    cooled = true;
+    reply.complete(true);
+    await work;
+    expect(c.currentApiEndpoint, isNull);
+    expect(c.panelCheck.value, isNull);
+  });
+  for (final subscription in [false, true]) {
+    test('new network does not join an old failover: subscription=$subscription', () async {
+      final blocked = Completer<bool>();
+      final fresh = Completer<bool>();
+      final hits = <String>[];
+      final c = EndpointRaceController(probe: (url) {
+        hits.add(url);
+        return hits.length == 1 ? blocked.future : fresh.future;
+      });
+      addTearDown(c.dispose);
+      final pool = _eps(['https://a.test']);
+      c.seedEndpoints(pool, pool);
+      final switchHost = subscription ? c.failOverSubscription : c.failOverApi;
+      final old = switchHost();
+      c.networkChanged(rerace: false);
+      final next = switchHost();
+      final startedBeforeRelease = hits.length;
+      blocked.complete(true);
+      await old;
+      final joined = switchHost();
+      fresh.complete(true);
+      await Future.wait([next, joined]);
+      expect(startedBeforeRelease, 2);
+      expect(hits, hasLength(2));
+      expect(subscription ? c.currentSubscriptionEndpoint : c.currentApiEndpoint, 'https://a.test');
+    });
+  }
+  for (final subscription in [false, true]) {
+    test('retired regional round cannot start fallback: subscription=$subscription', () async {
+      final pending = Completer<bool>();
+      final hits = <String>[];
+      final c = EndpointRaceController(vpnActive: true, probe: (url) {
+        hits.add(url);
+        return pending.future;
+      });
+      addTearDown(c.dispose);
+      final old = _mixed({
+        'https://old.test': BootstrapRegion.overseas,
+        'https://retired.test': BootstrapRegion.unknown,
+      });
+      final work = subscription ? c.raceSubscription(old) : c.raceApi(old);
+      c.seedEndpoints(_eps(['https://new.test']), _eps(['https://new.test']));
+      pending.complete(false);
+      await work;
+      expect(hits, ['https://old.test']);
+    });
+  }
+
+  for (final replace in [false, true]) {
+    test('late subscription failover respects newer winner or replacement: $replace', () async {
+      final pending = Completer<bool>();
+      final selected = <String>[];
+      final c = EndpointRaceController(
+        probe: (_) => pending.future,
+        onSubscriptionSwitch: selected.add,
+      );
+      addTearDown(c.dispose);
+      c.seedEndpoints([], _eps(['https://old.test', 'https://good.test']));
+      final work = c.failOverSubscription();
+      if (replace) c.seedEndpoints([], _eps(['https://good.test']));
+      c.rememberSubscriptionWinner('https://good.test');
+      pending.complete(true);
+      await work;
+      expect(c.currentSubscriptionEndpoint, 'https://good.test');
+      expect(selected, ['https://good.test']);
+    });
+  }
+
+  test('legacy API failover rechecks cooldown before committing a probe', () async {
+    final pending = Completer<bool>();
+    var cooling = false;
+    final c = EndpointRaceController(probe: (url) =>
+        url == 'https://b.test' ? pending.future : Future.value(true));
+    addTearDown(c.dispose);
+    c.apiEndpointAvailable = (url) => !cooling || url != 'https://b.test';
+    c.seedEndpoints(_eps(['https://a.test', 'https://b.test', 'https://c.test']), []);
+    c.acceptRecoveredApi('https://a.test');
+    final work = c.failOverApi();
+    cooling = true;
+    pending.complete(true);
+    await work;
+    expect(c.currentApiEndpoint, 'https://c.test');
+  });
+
   for (final timeout in [false, true]) {
     test('same-origin SDK success supersedes manual failure: timeout=$timeout', () async {
       final reply = Completer<bool>();

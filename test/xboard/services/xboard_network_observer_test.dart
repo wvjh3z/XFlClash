@@ -54,6 +54,121 @@ class _NetworkStream extends FakeConnectivity {
 }
 
 void main() {
+  testWidgets('initial interface refresh cannot shorten the five-second warning buffer', (tester) async {
+    final hardware = FakeConnectivity();
+    final container = ProviderContainer(overrides: [
+      isStartProvider.overrideWith((_) => false),
+      suspendProvider.overrideWith((_) => false),
+      xboardConnectivityClientProvider.overrideWithValue(hardware),
+    ]);
+    var calls = 0;
+    final race = EndpointRaceController(probe: (_) async {
+      calls++;
+      return false;
+    })..debugSetClock(tester.binding.clock.now);
+    final observer = XboardNetworkObserver(container, race);
+    final stop = race.watchPanelRecovery();
+    try {
+      await tester.pump();
+      race.beginApiInitialization();
+      race.seedEndpoints([const BootstrapEndpoint(url: 'https://a.test')], []);
+      await race.raceStartup(current: () => true, parallel: false);
+      race.finishApiInitialization();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(calls, 2);
+      expect(race.showPanelWarning, isFalse);
+      await tester.pump(const Duration(milliseconds: 4699));
+      expect(calls, 2);
+      expect(race.showPanelWarning, isFalse);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(calls, 3);
+      expect(race.showPanelWarning, isTrue);
+    } finally {
+      stop();
+      observer.dispose();
+      race.dispose();
+      container.dispose();
+      await hardware.close();
+    }
+  });
+
+  testWidgets('an old first probe cannot release readiness during the network debounce', (tester) async {
+    final hardware = FakeConnectivity();
+    final container = ProviderContainer(overrides: [
+      isStartProvider.overrideWith((_) => false),
+      suspendProvider.overrideWith((_) => false),
+      xboardConnectivityClientProvider.overrideWithValue(hardware),
+    ]);
+    final old = Completer<bool>(), extra = Completer<bool>(), latest = Completer<bool>();
+    var probes = 0;
+    final race = EndpointRaceController(probe: (_) => [old, extra, latest][probes++].future);
+    final observer = XboardNetworkObserver(container, race);
+    try {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 301));
+      race.beginApiInitialization();
+      race.seedEndpoints([const BootstrapEndpoint(url: 'https://a.test')], []);
+      bool? ready;
+      final wait = race.waitForApiReady().then((value) => ready = value);
+      final cancel = Completer<void>();
+      final checking = race.recheckApi(current: () => true, cancelled: cancel.future);
+      race.finishApiInitialization();
+      cancel.complete();
+      await tester.pump();
+      expect(await checking, isNull);
+      hardware.goMobile();
+      await tester.pump();
+      extra.complete(true);
+      await tester.pump(const Duration(milliseconds: 299));
+      expect(ready, isNull);
+      expect(probes, 2);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(probes, 3);
+      old.complete(true);
+      await tester.pump();
+      expect(ready, isNull);
+      latest.complete(true);
+      await tester.pump();
+      expect(ready, isTrue);
+      await wait;
+    } finally {
+      observer.dispose();
+      race.dispose();
+      container.dispose();
+      await hardware.close();
+    }
+  });
+  testWidgets('confirmed offline again after a stream error cancels pending VPN probes', (tester) async {
+    final stream = StreamController<List<ConnectivityResult>>.broadcast();
+    var running = false;
+    final c = ProviderContainer(overrides: [
+      isStartProvider.overrideWith((_) => running),
+      suspendProvider.overrideWith((_) => false),
+      xboardConnectivityProvider.overrideWith((_) => stream.stream),
+    ]);
+    final race = _Race();
+    final observer = XboardNetworkObserver(c, race);
+    try {
+      stream.add(const [ConnectivityResult.none]);
+      await tester.pump();
+      stream.addError(StateError('unknown'));
+      await tester.pump();
+      running = true;
+      c.invalidate(isStartProvider);
+      await tester.pump();
+      stream.add(const [ConnectivityResult.none]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 301));
+      expect(c.read(interfaceUnavailableProvider), isTrue);
+      expect(race.refreshes, 0);
+    } finally {
+      observer.dispose();
+      race.dispose();
+      c.dispose();
+      unawaited(stream.close());
+      await tester.pump();
+    }
+  });
   testWidgets('Windows: failed EventChannel activation recovers without stream error or done', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);

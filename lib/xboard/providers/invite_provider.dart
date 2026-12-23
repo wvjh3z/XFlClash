@@ -119,6 +119,9 @@ final inviteInfoProvider = FutureProvider.autoDispose<XbInviteInfo>((
       XbFailure(:final error) => throw error,
     };
     if (!active) return info;
+    // A positive read resolves uncertainty, not permission to create again.
+    // A later empty read still needs an explicit action from the user.
+    if (info.hasCode) session.codeUnconfirmed = false;
     if (!info.hasCode && mayCreate && !session.busy && session.pendingOperation == null) {
       XbResult<String> gen;
       try {
@@ -145,7 +148,7 @@ final inviteInfoProvider = FutureProvider.autoDispose<XbInviteInfo>((
         } catch (_) {
           // Generation succeeded. Show the valid stats, retry by reading only.
         }
-        session.codeUnconfirmed = !info.hasCode;
+        if (active) session.codeUnconfirmed = !info.hasCode;
       } else if (gen case XbFailure(error: XbUnconfirmed())) {
         session.codeUnconfirmed = true;
       }

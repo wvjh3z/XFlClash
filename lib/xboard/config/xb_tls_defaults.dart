@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fl_clash/common/constant.dart';
 import 'package:fl_clash/enum/enum.dart' show GeneralOverrideKey;
@@ -40,9 +41,15 @@ Future<Config> xbMigrateWithInitialTlsDefault({
   // Share the durable first-install boundary. An existing configuration,
   // even without the legacy marker, may contain an explicit user choice.
   final applyIpv6 = prefs.getBool(kXbIpv6DefaultAppliedKey) != true;
+  // The upstream runtime ticker also runs while hidden if the menu bar
+  // displays speed. Only seed this choice inside the fresh-install boundary.
+  final mac = defaultTargetPlatform == TargetPlatform.macOS;
   final patch = config.patchClashConfig;
   final initial = config.copyWith(
-    appSettingProps: config.appSettingProps.copyWith(checkCertificate: false),
+    appSettingProps: config.appSettingProps.copyWith(
+      checkCertificate: false,
+      showTrayTitle: mac ? false : config.appSettingProps.showTrayTitle,
+    ),
     patchClashConfig: applyIpv6
         ? patch.copyWith(
             ipv6: true,
@@ -60,6 +67,9 @@ Future<Config> xbMigrateWithInitialTlsDefault({
       stored['appSettingProps'] is! Map ||
       (stored['appSettingProps'] as Map)['checkCertificate'] != false) {
     throw StateError('Initial brand TLS preference was not persisted');
+  }
+  if (mac && (stored['appSettingProps'] as Map)['showTrayTitle'] != false) {
+    throw StateError('Initial menu bar speed preference was not persisted');
   }
   if (applyIpv6) {
     final saved = stored['patchClashConfig'];

@@ -7,6 +7,35 @@
 /// 手写不可变类（无 freezed / 无 codegen）：类型简单、无 copyWith / json 需求，避免 build_runner 依赖。
 library;
 
+enum XbSiteRegion {
+  china('国内'),
+  hongKong('香港'),
+  overseas('海外');
+
+  const XbSiteRegion(this.label);
+  final String label;
+}
+
+/// Public information only. Build the clipboard text from the current code.
+class XbOfficialSite {
+  const XbOfficialSite({required this.region, required this.name, required this.base});
+
+  final XbSiteRegion region;
+  final String name;
+  final Uri base;
+
+  String invitationText(String? code) {
+    final value = code?.trim() ?? '';
+    if (!RegExp(r'^[A-Za-z0-9]{1,32}$').hasMatch(value)) return '';
+    final prefix = base.path.replaceFirst(RegExp(r'/+$'), '');
+    final url = base.removeFragment().replace(
+      path: '$prefix/account/create/',
+      queryParameters: {'code': value},
+    );
+    return '$url\n\n邀您使用，登录注册，然后下载APP即可用';
+  }
+}
+
 /// 邀请返佣汇总（数据源：SDK `invite.getInviteInfo()` 统计 + `user.getUserInfo()` 余额）。
 class XbInviteInfo {
   /// 当前邀请码（null = 尚未生成，UI 进页面自动调 generateInviteCode 生成）。
@@ -41,7 +70,7 @@ class XbInviteInfo {
   });
 
   /// 是否已有邀请码。
-  bool get hasCode => code != null && code!.isNotEmpty;
+  bool get hasCode => code?.trim().isNotEmpty ?? false;
 }
 
 /// 单条返佣记录（数据源：`invite/details`；只含已发放成功的流水）。

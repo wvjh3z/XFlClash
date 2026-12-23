@@ -71,7 +71,6 @@
       "Icons.check_circle,",
       "Icons.lightbulb_outline,",
       "(Icons.share, '分享'),",
-      "(Icons.download, '下载'),",
       "(Icons.person_add_alt, '注册'),",
       "(Icons.shopping_cart_outlined, '购买'),",
       "(Icons.redeem, '返佣'),",
@@ -267,8 +266,6 @@
       "icon: Icons.support_agent,"
     ],
     "lib/xboard/shell/tabs/mine/xb_settings_page.dart": [
-      "prefixIcon: const Icon(Icons.search, size: 19),",
-      "icon: const Icon(Icons.close, size: 18),",
       "icon: Icons.content_copy_rounded,",
       "icon: Icons.view_timeline_outlined,",
       "icon: Icons.ballot_outlined,",
@@ -286,11 +283,9 @@
     ],
     "lib/xboard/shell/tabs/nodes/nodes_tab.dart": [
       "return const XbEmptyState(icon: Icons.lock_outline, title: '登录已过期', description: '请重新登录后同步线路。');",
-      "icon: Icons.link_off,",
       "icon: Icons.hourglass_empty,",
       "icon: Icons.hourglass_empty,",
       "icon: Icons.hourglass_empty,",
-      "icon: loading ? Icons.sync : Icons.cloud_off,",
       "icon: Icons.hourglass_empty,",
       "return _emptyShell(const XbEmptyState(icon: Icons.hourglass_empty,",
       "actionIcon: Icons.shopping_cart,",
@@ -321,11 +316,6 @@
       "Icon(Icons.error_outline, size: 48, color: scheme.error),"
     ],
     "lib/xboard/shell/widgets/xb_login_progress.dart": [
-      "var icon = Icons.lan_outlined;",
-      "icon = Icons.wifi_off;",
-      "icon = Icons.cloud_off_rounded;",
-      "icon = Icons.sync;",
-      "icon = Icons.schedule;",
       "? Icons.check_circle_rounded",
       "? Icons.error_rounded",
       ": Icons.schedule,"
@@ -419,9 +409,6 @@
     "lib/xboard/shell/adapters/xb_group_tabs.dart": [
       "final _scroll = ScrollController();",
       "late final _scroll = ScrollController(initialScrollOffset: _initialOffset());"
-    ],
-    "lib/xboard/shell/tabs/mine/xb_settings_page.dart": [
-      "final _scroll = ScrollController();"
     ],
     "lib/xboard/shell/tabs/nodes/xb_node_group.dart": [
       "final ScrollController _scrollCtrl = ScrollController();"
@@ -700,7 +687,6 @@
       "fontWeight: FontWeight.w800,",
       "fontSize: 11.5,",
       "style: TextStyle(fontSize: 12, height: 1.7, color: t.onv),",
-      "fontWeight: FontWeight.w600,",
       "fontWeight: FontWeight.w600,",
       "fontWeight: FontWeight.w600,",
       "style: TextStyle(color: brand, fontWeight: FontWeight.w700),",
@@ -997,7 +983,6 @@
       "fontWeight: FontWeight.w600,"
     ],
     "lib/xboard/shell/tabs/mine/xb_settings_page.dart": [
-      "style: TextStyle(fontSize: 13, color: t.on),",
       "style: Theme.of(context).textTheme.bodySmall,"
     ],
     "lib/xboard/shell/tabs/nodes/nodes_tab.dart": [

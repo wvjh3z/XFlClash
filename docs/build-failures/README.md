@@ -2,6 +2,22 @@
 
 ## 构建与验收事件复盘
 
+### v0.9.5 · 打开官网检测与登录态回环
+
+补充回归首轮 307 文件中 `during signing` 在 HTTPS 回调调用 `expect` 时与 `WidgetTester.pump` 重叠，Flutter 报 `Guarded function conflict`。将回调改为仅记录请求头和签发正文，由测试主流程在帧结束后按路径断言；保留认证头、Cookie 和请求参数检查，加验失效后显示失败提示。官网专项 116 项与 307 文件并发清单复跑通过。此结果限本地回环与模拟启动器。
+
+首轮页面检查误向无参品牌颜色函数传入上下文；改用 `xbBrandColor()` 与已有 `ActivityIndicator`。SDK 测试夹具修正匿名函数与级联赋值的绑定和非 const 配置构造。登录态「我的」会独立读取返佣比例，不能把整页除快捷登录外的访问都断言为匿名。`mine_tab_test.dart` 按完整请求路径区分原有账户读取和签发 POST，并对官网列表、公共配置和站点探针分别断言无认证头、无 Cookie。补充 TLS 受信、拒绝无效证书、HTTP 和重定向负控。回环检查到浏览器启动调用为止，未在生产系统兑换临时码。
+
+### v0.9.5 · 官网邀请复制按钮圆角检查
+
+新增官网邀请按钮首轮使用 `RoundedRectangleBorder`，`superellipse_corners_test.dart` 命中 `xb_copy_action.dart`。改用现有 `AppShape.sm`，未新增豁免。真实检出 22 个纯 Dart 规范文件和隔离客户端 Flutter 规范测试通过，邀请组件覆盖双端复制、失败回退及窄屏双倍字号。SDK 首轮严格分析另报正则字符串、异常捕获和测试级联写法，改为预检路径转义并校验 URI 路径段，修正测试写法后严格分析及离线回归通过。本地验证不含正式打包。
+
+### v0.9.5 · 品牌后台负载复核：旧版界面检查已修正，编辑器环境待验
+
+补查 `34eced1a` 的完整规范测试：设置页搜索移除后，`sheet_scroll_controller` 仍登记了一条已删除的控制器；`internal_marks` 在签名复盘和依赖复算命令中命中四处独立的内部路径前缀。删除该过期登记，签名复盘改链正式索引，复算命令显式使用 Docs 根相对路径和 `report_dir`。未修改检查器或放宽豁免。在真实 Git 根用隔离环境的 package_config 运行 `sheet_scroll_controller_test.dart` 和 `internal_marks_test.dart`，分别 1、3 项通过。无 Git 的导出副本会因 `git ls-files` 退出 128 而遮住真实命中；使用 [DEVELOPMENT 的规范测试入口](https://github.com/wvjh3z/proxy-suite-docs/blob/main/DEVELOPMENT.md#选择验证)，不将导出副本内的历史实验文件计入正式测试。
+
+隔离导出 `34eced1a` 的 `lib` 与 `test/lint` 复现：节点页 4 处、登录进度 3 处 Material 图标未登记；设置页撤掉搜索后残留图标 2 条、字号 1 条。工作区改用已有 `AppGlyphs`，移除被替换图标及设置搜索的过期登记，未改扫描器、未扩大豁免。`material_icons_test.dart`、`typography_test.dart`、登记正负控及登录与节点组件回归通过。`editor_shortcuts_test.dart` 初始化缺 `librust_api.so`，本机已有旧夹具的 Rust 和 Dart 桥接均有差异，未混用或触发编译；按 DEVELOPMENT 使用匹配的编辑器库后另验。本次未打包。
+
 ### v0.9.5 · #247 / #248：Windows 误调用 WSL、Android 连续 429
 
 `7c75be6f` 的 [A65](https://github.com/wvjh3z/XFlClash/actions/runs/51154144623) 已失败结束，[B65](https://github.com/wvjh3z/XFlClash/actions/runs/51154170470) 在收尾时按要求取消。分别保留 6、8 份草稿资产。两品牌 macOS ARM64 均未获托管机（零步骤、`runner_id=0`，有容量注释）；实际执行失败与未接单并存，自动恢复检查没有重跑整批。新源码重新派发，不复用旧号。
@@ -80,7 +96,7 @@
 
 ### v0.9.5 · 发行复核：证书、镜像和首错（2026-12-22）
 
-- **签名**：APK 和本次密钥库一起换错时，两者互比仍可能通过。以 Docs 中 `evidence/upgrade-v0.9.5/release-a62-b63.json` 已登记的四份历史 APK 为独立证据，核大小、摘要、包名、安装编号和 `apksigner` 验签。CI 与本地 release 均要求密钥库 DER 证书匹配对应品牌历史指纹，再比对最终 APK。首次专项 125 项中 3 项失败：独立协调器子进程未继承测试证书替身，另有负控先于成功报告断言执行。仅在测试子进程注入合成基准，先读成功记录，再证明同换密钥与 APK 会拒绝并清除成功标志；复跑 125 项通过。不可从当前 keystore 自动生成信任基准。
+- **签名**：APK 和本次密钥库一起换错时，两者互比仍可能通过。以 [Docs 历史 APK 索引](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/upgrade-v0.9.5/release-a62-b63.json) 已登记的四份历史 APK 为独立证据，核大小、摘要、包名、安装编号和 `apksigner` 验签。CI 与本地 release 均要求密钥库 DER 证书匹配对应品牌历史指纹，再比对最终 APK。首次专项 125 项中 3 项失败：独立协调器子进程未继承测试证书替身，另有负控先于成功报告断言执行。仅在测试子进程注入合成基准，先读成功记录，再证明同换密钥与 APK 会拒绝并清除成功标志；复跑 125 项通过。不可从当前 keystore 自动生成信任基准。
 - **镜像**：旧 init 脚本会把整个显式 Central 地址替换掉，隐式插件仓库另有宽泛放行。现保留原地址，只对 429 明确命中的完整版本做排除与镜像包含。前文 Gson 固定名单是首轮排障历史，已移除；父 POM 或传递依赖若再限流，保留失败，不推定其也有镜像权限。用 `android_brand_identity_gradle_test.py` 对照显式 Central 与隐式插件门户，`release_dependency_recovery_test.py` 检查二次失败仍返回首次退出码、保留两次诊断，启动异常不泄露路径。
 - **DMG**：原 `finally` 的卸载错误会遮蔽验包错误。`verify_macos_dmg_test.py` 用内容变化与卸载失败叠加，要求主错误与清理错误分别写入报告、只卸载一次；单独卸载失败同样拦截。合成挂载不能替代真实 macOS 环境验证。上述修订未触发正式构建、签名或上传。
 

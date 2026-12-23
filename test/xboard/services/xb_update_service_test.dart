@@ -463,6 +463,104 @@ void main() {
       },
     );
 
+    for (final change in ['network', 'pool']) {
+      for (final latestWins in [true, false]) {
+        test('only latest $change probe releases first readiness: success=$latestWins', () async {
+          race.dispose();
+          base = 'https://placeholder.test';
+          const a = BootstrapEndpoint(url: 'https://same.test/a');
+          const b = BootstrapEndpoint(url: 'https://same.test/b');
+          final current = change == 'pool' ? b : a;
+          final old = Completer<bool>(), extra = Completer<bool>(), latest = Completer<bool>();
+          final cancel = Completer<void>();
+          final hits = <String>[];
+          final selected = <String>[];
+          race = EndpointRaceController(
+            probe: (url) {
+              hits.add(url);
+              return [old, extra, latest][hits.length - 1].future;
+            },
+            onApiSwitch: (url) {
+              base = url;
+              selected.add(url);
+            },
+          );
+          race.beginApiInitialization();
+          race.seedEndpoints([a], []);
+          bool? ready;
+          final wait = race.waitForApiReady().then((value) => ready = value);
+          final check = XbUpdateService.check(sdk, endpoints: race);
+          final manual = race.recheckApi(current: () => true, cancelled: cancel.future);
+          race.finishApiInitialization();
+          cancel.complete();
+          expect(await manual, isNull);
+          expect(hits, [a.url, a.url]);
+          if (change == 'network') {
+            race.networkChanged(rerace: false);
+          } else {
+            race.seedEndpoints([b], []);
+          }
+          // Old success arrives during the gap before the next dispatch.
+          extra.complete(true);
+          await pumpEventQueue();
+          expect(ready, isNull);
+          expect(selected, isEmpty);
+          expect(requests, 0);
+          final pending = race.raceApi([current]);
+          old.complete(true);
+          await pumpEventQueue();
+          expect(ready, isNull);
+          expect(requests, 0);
+          latest.complete(latestWins);
+          await pending;
+          await wait.timeout(const Duration(seconds: 2));
+          expect(ready, latestWins);
+          final result = await check.timeout(const Duration(seconds: 2));
+          expect(result, latestWins ? isA<UpdateNotAvailable>() : isA<UpdateCheckFailed>());
+          expect(requests, latestWins ? 1 : 0);
+          expect(selected, [if (latestWins) current.url]);
+          expect(hits, [a.url, a.url, current.url]);
+        });
+      }
+    }
+
+    test('cancelled manual probe holds early update checks until a fresh API wins', () async {
+      race.dispose();
+      base = 'https://placeholder.test';
+      final manual = Completer<bool>();
+      final replacement = Completer<bool>();
+      final cancelled = Completer<void>();
+      var probes = 0;
+      race = EndpointRaceController(
+        probe: (_) => ++probes == 1 ? manual.future : replacement.future,
+        onApiSwitch: (url) => base = url,
+      );
+      race.beginApiInitialization();
+      race.seedEndpoints([const BootstrapEndpoint(url: 'https://api.test')], []);
+      final container = makeContainer();
+      final cold = XbUpdateService.autoCheck(container);
+      final resumed = XbUpdateService.autoCheckThrottled(container);
+      final checking = race.recheckApi(current: () => true, cancelled: cancelled.future);
+      await race.raceStartup(current: () => true, parallel: true);
+      race.finishApiInitialization();
+      cancelled.complete();
+      expect(await checking, isNull);
+      await pumpEventQueue();
+      expect(probes, 2);
+      expect(requests, 0);
+      expect(clocks, 0);
+      expect(base, 'https://placeholder.test');
+      replacement.complete(true);
+      await Future.wait([cold, resumed]).timeout(const Duration(seconds: 3));
+      expect(base, 'https://api.test');
+      expect(requests, 1);
+      expect(clocks, 1);
+      manual.complete(false);
+      await pumpEventQueue();
+      expect(requests, 1);
+      expect(race.panelCheck.value?.reachable, isTrue);
+    });
+
     test(
       'startup without any valid API ends without HTTP or consuming throttle',
       () async {

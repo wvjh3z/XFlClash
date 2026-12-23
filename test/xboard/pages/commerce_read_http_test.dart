@@ -18,7 +18,9 @@ import 'package:fl_clash/xboard/providers/xboard_connectivity_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service_impl.dart';
 import 'package:fl_clash/xboard/widgets/xb_components.dart' show XbErrorRetry;
+import 'package:fl_clash/xboard/widgets/xb_copy_action.dart';
 import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbGradientAction;
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
@@ -47,6 +49,10 @@ class _Service extends XboardServiceImpl {
   _Service(this.io, sdk.XBoardSDK instance) : super(sdk: instance);
   final Zone io;
   int active = 0;
+
+  @override
+  Future<XbResult<List<XbOfficialSite>>> getOfficialSites({required bool Function() isActive}) =>
+      bridge(() => super.getOfficialSites(isActive: isActive));
 
   Future<T> bridge<T>(Future<T> Function() body) {
     active++;
@@ -93,6 +99,8 @@ enum _Reply {
   bool get rejected => this == failed || this == conflict || this == httpError;
 }
 
+const _official = '/api/v1/guest/official-sites';
+
 class _Panel {
   _Panel(this.target, this.reply, {this.cents = 850});
   final String target;
@@ -102,6 +110,7 @@ class _Panel {
   late final HttpServer server;
   late final _Service service;
   final calls = <String>[];
+  final siteHeaders = <String?>[];
   final posts = <String, List<Map<String, dynamic>>>{};
   int hits(String path) => calls.where((v) => v == path).length;
 
@@ -125,6 +134,7 @@ class _Panel {
     final path = req.uri.path.replaceFirst('/api/v1/user/', '');
     final raw = await utf8.decoder.bind(req).join();
     calls.add(path);
+    if (path == _official) siteHeaders.add(req.headers.value(HttpHeaders.authorizationHeader));
     if (req.method == 'POST') {
       (posts[path] ??= []).add(jsonDecode(raw) as Map<String, dynamic>);
     }
@@ -141,6 +151,18 @@ class _Panel {
       'plan': {'id': 7, 'name': 'Fixture plan'},
     };
     final data = switch (path) {
+      _official => {
+        'enabled': true,
+        'sites': {
+          'china': [
+            {'name': '国内站', 'url': 'https://site.test/daishu///'},
+          ],
+          'hong_kong': [],
+          'overseas': [
+            {'name': '全球站', 'url': 'https://world.test'},
+          ],
+        },
+      },
       _orders => [if (!first) order],
       'order/detail' => order,
       _payment => [
@@ -225,6 +247,7 @@ Future<void> _ui(
         overrides: [
           authStateProvider.overrideWith(_SignedIn.new),
           isOfflineProvider.overrideWith((_) => false),
+          if (p.target == _official) bootstrapReadyProvider.overrideWithBuild((_, _) => true),
           xboardServiceProvider.overrideWithValue(p.service),
           // Only seed the landing page. Eligibility and methods use real HTTP.
           inviteInfoProvider.overrideWith(
@@ -258,6 +281,38 @@ Future<void> _ui(
 
 void main() {
   for (final brand in ['brand_a', 'brand_b']) {
+    testWidgets('$brand official site retry through SDK to clipboard', (t) async {
+      final panel = _Panel(_official, _Reply.conflict);
+      final writes = <String>[];
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          writes.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await _ui(t, brand, panel, const InviteCommissionPage(), () async {
+        final retry = find.text('官网邀请链接加载失败 · 重试');
+        expect(retry, findsOneWidget);
+        expect(find.text('国内站'), findsNothing);
+        await t.ensureVisible(retry);
+        await t.tap(retry);
+        await panel.settle(t);
+        for (final (name, root) in [('国内站', 'site.test/daishu'), ('全球站', 'world.test')]) {
+          final row = find.byWidgetPredicate((w) => w is XbCopyAction && w.label == '$name邀请链接和邀请语');
+          final button = find.descendant(of: row, matching: find.byType(Icon)).first;
+          await t.ensureVisible(button);
+          await t.tap(button);
+          await t.pump();
+          expect(writes.last, 'https://$root/account/create/?code=FIXTURE\n\n邀您使用，登录注册，然后下载APP即可用');
+        }
+        expect(writes, hasLength(2));
+        expect(panel.siteHeaders, [null, null]);
+        expect(panel.posts, isEmpty);
+      });
+    });
+
     for (final reply in _Reply.values) {
       if (reply == _Reply.ok || reply.rejected) {
         testWidgets('$brand orders $reply: only a successful empty list is cached', (t) async {

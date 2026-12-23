@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' show PlanModel;
 
+import '../models/bootstrap_payload.dart';
 import '../models/plan_item.dart';
 import '../models/xb_domain_error.dart';
 import '../models/xb_result.dart';
@@ -40,7 +41,7 @@ class _CatalogAdapter implements HttpClientAdapter {
   void close({bool force = false}) => _inner.close(force: force);
 }
 
-const _guestPath = ['api', 'v1', 'guest', 'plan', 'fetch'];
+const _guestPath = '/api/v1/guest/plan/fetch';
 const _maxCatalogBytes = 1024 * 1024;
 const _priceFields = [
   'month_price',
@@ -62,9 +63,9 @@ Future<XbResult<List<PlanItem>>> loadGuestCatalog(
   HttpClientAdapter? testTransport,
   Duration timeout = const Duration(seconds: 5),
 }) async {
-  final url = _catalogUrl(brandApiBase);
   bool current() => isApiCandidate == null || brandApiBase != null && isApiCandidate(brandApiBase);
-  if (url == null || !current()) {
+  final url = _catalogUrl(brandApiBase);
+  if (url == null || (url.isScheme('http') && isApiCandidate == null) || !current()) {
     return const XbFailure(XbUnexpected('guestCatalog', '商店服务地址不可用'));
   }
   final dio = buildReleasedIsolatedDio(timeout: timeout);
@@ -118,22 +119,10 @@ Future<XbResult<List<PlanItem>>> loadGuestCatalog(
 }
 
 Uri? _catalogUrl(String? base) {
-  final uri = Uri.tryParse(base?.trim() ?? '');
-  if (uri == null ||
-      !uri.isScheme('https') ||
-      uri.host.isEmpty ||
-      uri.authority.contains('@') ||
-      uri.hasQuery ||
-      uri.hasFragment ||
-      uri.port <= 0 ||
-      uri.port > 65535) {
-    return null;
-  }
-  final prefix = uri.pathSegments.toList();
-  while (prefix.isNotEmpty && prefix.last.isEmpty) {
-    prefix.removeLast();
-  }
-  return uri.replace(pathSegments: [...prefix, ..._guestPath]);
+  final prefix = BootstrapPayload.normalizeEndpoint(base ?? '');
+  if (!BootstrapPayload.isApiBase(prefix)) return null;
+  // Match the SDK and probe byte-for-byte, including escaped reserved chars.
+  return Uri.tryParse('$prefix$_guestPath');
 }
 
 List<PlanItem> _decodeCatalog(

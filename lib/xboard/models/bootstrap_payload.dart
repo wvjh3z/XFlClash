@@ -81,7 +81,7 @@ abstract class BootstrapPayload with _$BootstrapPayload {
   factory BootstrapPayload.fromJson(Map<String, dynamic> json) =>
       _$BootstrapPayloadFromJson(json);
 
-  /// 有效性（R15.B.7：两个 endpoint 列表各 ≥1 个非空 url）。
+  /// Validate after normalization, before selecting the first SDK base.
   bool get isValid =>
       apiEndpoints.any((e) => e.url.isNotEmpty) &&
       subscriptionEndpoints.any((e) => e.url.isNotEmpty);
@@ -101,7 +101,9 @@ abstract class BootstrapPayload with _$BootstrapPayload {
   /// 规范化（[normalizeEndpoint]）：trim + 去末尾 `/`（避免 `/omo/` + `/api/v1` 双斜杠），
   /// 保留 scheme `://` 与路径前缀（`/omo`）；丢弃 url 为空的 endpoint；nextBootstrapUrls 同样 trim。
   BootstrapPayload normalized() => BootstrapPayload(
-        apiEndpoints: _normalizeEndpoints(apiEndpoints),
+        apiEndpoints: _normalizeEndpoints(apiEndpoints)
+            .where((e) => isApiBase(e.url))
+            .toList(growable: false),
         subscriptionEndpoints: _normalizeEndpoints(subscriptionEndpoints),
         nextBootstrapUrls: nextBootstrapUrls
             .map((e) => e.trim())
@@ -115,6 +117,44 @@ abstract class BootstrapPayload with _$BootstrapPayload {
           .map((e) => e.normalized())
           .where((e) => e.url.isNotEmpty)
           .toList(growable: false);
+
+  /// Validate a normalized API base without rebuilding its escaped prefix.
+  /// Dio joins relative paths differently from an absolute guest probe if
+  /// the base has an internal double slash, query, fragment or dot segment.
+  static bool isApiBase(String base) {
+    final uri = Uri.tryParse(base);
+    if (uri == null ||
+        !(uri.isScheme('https') || uri.isScheme('http')) ||
+        uri.host.isEmpty ||
+        uri.authority.contains('@') ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        uri.port < 1 ||
+        uri.port > 65535) {
+      return false;
+    }
+    return hasValidRawPath(base);
+  }
+
+  /// Check before Uri parsing removes dot segments or escapes a broken `%`.
+  /// The input is an absolute URL up to (but excluding) query and fragment.
+  static bool hasValidRawPath(String base) {
+    final scheme = base.indexOf('://');
+    if (scheme <= 0 || base.contains('\\')) return false;
+    final start = base.indexOf('/', scheme + 3);
+    if (start < 0) return true;
+    try {
+      for (final raw in base.substring(start + 1).split('/')) {
+        final segment = Uri.decodeComponent(raw);
+        if (segment.isEmpty || segment == '.' || segment == '..') return false;
+      }
+    } on FormatException {
+      return false;
+    } on ArgumentError {
+      return false;
+    }
+    return true;
+  }
 
   /// 单个 endpoint url 规范化：trim + 去末尾斜杠（保留 `scheme://`）。
   ///

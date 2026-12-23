@@ -13,7 +13,8 @@ import 'package:fl_clash/xboard/shell/adapters/xb_traffic_adapter.dart';
 class _FakeTraffic extends XbTrafficAdapter {
   const _FakeTraffic();
   @override
-  XbTraffic currentTraffic(WidgetRef ref) => (down: 0, up: 0);
+  T selectTraffic<T>(WidgetRef ref, T Function(XbTraffic) project, {bool listen = true}) =>
+      project((down: 0, up: 0));
 }
 
 void main() {

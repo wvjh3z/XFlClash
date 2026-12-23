@@ -42,6 +42,53 @@ Future<void> pumpCard(
 }
 
 void main() {
+  testWidgets('a retained speed card reads the latest sample when its tab resumes', (tester) async {
+    final c = ProviderContainer();
+    addTearDown(c.dispose);
+    final source = c.read(trafficsProvider.notifier);
+    source.addTraffic(const Traffic(up: 125000, down: 250000));
+    Future<void> mount(bool active) => tester.pumpWidget(UncontrolledProviderScope(
+      container: c,
+      child: MaterialApp(home: Scaffold(
+        body: TickerMode(enabled: active, child: const XbSpeedCard()),
+      )),
+    ));
+    await mount(true);
+    expect(find.text('2.0 Mbps', findRichText: true), findsOneWidget);
+    await mount(false);
+    source.addTraffic(const Traffic(up: 125000, down: 500000));
+    await tester.pump();
+    expect(find.text('4.0 Mbps', findRichText: true), findsNothing);
+    await mount(true);
+    expect(find.text('4.0 Mbps', findRichText: true), findsOneWidget);
+  });
+  testWidgets('only changed displayed speeds rebuild and hidden windows catch up', (tester) async {
+    await pumpCard(tester, up: 500000, down: 1000000, latencyMs: 36);
+    final c = ProviderScope.containerOf(tester.element(find.byType(XbSpeedCard)), listen: false);
+    final source = c.read(trafficsProvider.notifier);
+    Widget text(String value) => tester.widget(find.text(value, findRichText: true));
+    var download = text('8.0 Mbps');
+    final latency = text('9 ms');
+    var rebuilds = 0;
+    for (var i = 1; i <= 60; i++) {
+      source.addTraffic(Traffic(up: 1250000 + i * 125000, down: 1000000 + i));
+      await tester.pump();
+      final next = text('8.0 Mbps');
+      if (!identical(download, next)) rebuilds++;
+      download = next;
+    }
+    expect(rebuilds, 0);
+    expect(text('9 ms'), same(latency));
+    expect(find.text('70.0 Mbps', findRichText: true), findsOneWidget);
+    c.read(appVisibleProvider.notifier).shown = false;
+    await tester.pump();
+    source.addTraffic(const Traffic(up: 125000, down: 250000));
+    await tester.pump();
+    expect(find.text('2.0 Mbps', findRichText: true), findsNothing);
+    c.read(appVisibleProvider.notifier).shown = true;
+    await tester.pump();
+    expect(find.text('2.0 Mbps', findRichText: true), findsOneWidget);
+  });
   // 新布局：每张卡 = 图标 + RichText(数值 + 内联单位)，无独立标签行。
   // findRichText:true → 在 RichText 内匹配拼接文本（如「8.0 Mbps」「9 ms」）。
   testWidgets('字节/秒 → Mbps（×8/1e6，1 位小数）', (tester) async {

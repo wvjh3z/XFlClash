@@ -23,6 +23,7 @@ FlClash 上游自身的安全策略见上游仓库。
 **原因**：config.json 下发的 endpoint 可能是**裸 IP**（无匹配证书），标准 TLS 校验必失败 → 连不上；可用性优先于 TLS 身份保护。
 
 **当前实现**：
+- **2026-12-24 工作区例外：打开官网**。用户允许传递快捷登录临时码的新增目的地仅限本次经正常 HTTPS 证书校验的面板下发的 HTTPS 官网。SDK `getLoginSites()` 独立匿名读取名单，覆盖宿主可能放行无效证书的回调；名单验证失败时不采用其中任意地址，沿用默认 HTTPS 官网。网站探测也独立校验证书，不携带凭据、不接受重定向。默认官网配置和快捷登录签发仍使用原有 SDK 策略，原有管理通道风险仍在。运营方必须控制全部候选域名、部署目录与其页面脚本；任何一个获准站点都可能接收一次性登录码。详见[打开官网与快捷登录](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONTRACTS.md#打开官网与快捷登录)。
 - 宿主 `FlClashHttpOverrides` 通过 `allowBadCertificateForReader` 读取 `appSettingProvider.checkCertificate`，返回 `!checkCertificate`：开启“校验TLS证书”时拒绝无效证书，关闭时放行。品牌出口IP等继承该回调的请求随此开关；下列Xboard独立业务通道另有明确放行策略，不能由宿主开关推断它们恢复严格验证。代理路由是独立策略：业务请求继承全局连接状态，不再强制直连。见[实际实现](lib/common/http.dart)。
 - 客户端 `XboardReleaseHttp`（`lib/xboard/services/xboard_release_dio.dart`）集中 UA 与证书策略：
   - **release dio**（config.json / 加密订阅 / 软件更新下载）：`badCertificateCallback => true`。

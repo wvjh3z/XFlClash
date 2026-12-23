@@ -8,7 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/shell/adapters/xb_group_tabs.dart';
 import 'package:fl_clash/xboard/shell/adapters/xb_nodes_adapter.dart';
-import 'package:fl_clash/providers/app.dart' show coreStatusProvider;
+import 'package:fl_clash/providers/app.dart' show appVisibleProvider, coreStatusProvider;
 import 'package:fl_clash/enum/enum.dart' show CoreStatus;
 import 'package:fl_clash/xboard/shell/tabs/nodes/xb_group_delay_action.dart';
 import 'package:fl_clash/xboard/widgets/xb_theme.dart';
@@ -182,6 +182,7 @@ void main() {
     final b = group('B', 120);
     var selected = a;
     var visible = true;
+    var activeTab = true;
     late StateSetter update;
     await tester.pumpWidget(ProviderScope(
       overrides: [
@@ -194,7 +195,10 @@ void main() {
           update = setState;
           return Row(children: [
             if (visible) XbGroupDelayAction(group: selected, compact: true),
-            XbGroupDelayAction(key: const ValueKey('desktop'), group: group('desktop', 2)),
+            TickerMode(
+              enabled: activeTab,
+              child: XbGroupDelayAction(key: const ValueKey('desktop'), group: group('desktop', 2)),
+            ),
           ]);
         })),
       ),
@@ -288,6 +292,20 @@ void main() {
     update(() { visible = true; selected = a; });
     await tester.pump();
     expect(find.text('60s'), findsOneWidget);
+    final window = ProviderScope.containerOf(tester.element(desktop), listen: false)
+        .read(appVisibleProvider.notifier);
+    final label = find.descendant(of: desktop, matching: find.byType(Text));
+    for (final hiddenWindow in [false, true]) {
+      update(() => activeTab = hiddenWindow);
+      window.shown = !hiddenWindow;
+      await tester.pump();
+      final before = tester.widget<Text>(label);
+      await tester.pump(const Duration(seconds: 3));
+      expect(tester.widget<Text>(label), same(before));
+    }
+    window.shown = true;
+    await tester.pump();
+    expect(find.textContaining('测延迟 '), findsOneWidget);
     await tester.pumpWidget(const SizedBox()); // No live timer/listener after disposal.
     await tester.pump(const Duration(seconds: 2));
     expect(tester.takeException(), isNull);

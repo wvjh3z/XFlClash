@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../../ui/icons/icons.dart' show AppGlyphs, Glyph, GlyphIcon;
 
 import '../../providers/auth_state_provider.dart';
 import '../../providers/subscription_expiry.dart';
@@ -30,7 +31,7 @@ typedef _ProgressDetail = ({
   XbLoginCorePhase core,
   _Step line,
   String message,
-  IconData icon,
+  Glyph glyph,
 });
 
 /// One session owns the overlay and all three tab presentations.
@@ -251,7 +252,7 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
     var lineStatus = '';
     var message = '';
     var line = _Step.waiting;
-    var icon = Icons.lan_outlined;
+    var glyph = AppGlyphs.connections;
     if (revision != null && _current(revision)) {
       final phase = ref.watch(nodeReadPhaseProvider);
       final status = ref.watch(subscriptionSyncStatusProvider);
@@ -282,12 +283,12 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
         final waiting = phase == NodeReadPhase.waitingForCore;
         core = ref.watch(xbLoginCorePhaseProvider);
         if (core == XbLoginCorePhase.restarting) {
-          icon = Icons.sync;
+          glyph = AppGlyphs.sync;
           lineStatus = '等待中';
           message = '请稍候，恢复后即可刷新线路。';
           info = (title: '正在重启代理内核', detail: message, busy: true, retry: null);
         } else if (offline) {
-          icon = Icons.wifi_off;
+          glyph = AppGlyphs.wifiOff;
           lineStatus = '等待联网';
           info = (
             title: '网络已断开',
@@ -309,7 +310,7 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
           final failed = phase == NodeReadPhase.failed;
           line = _Step.failed;
           if (phase == NodeReadPhase.storageFull) {
-            icon = Icons.storage;
+            glyph = AppGlyphs.dns;
             lineStatus = '保存失败';
             message = '请释放空间后重试。若仍失败，请完全退出客户端后重新打开。';
             info = (
@@ -328,7 +329,7 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
               retry: () => _retry(revision),
             );
           } else {
-            icon = Icons.cloud_off_rounded;
+            glyph = AppGlyphs.cloudSync;
             lineStatus = failed ? '获取失败' : '暂无线路';
             info = (
               title: failed ? '未能获取线路' : '暂未获取到线路',
@@ -370,13 +371,13 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
             title = '正在同步套餐';
             lineStatus = '等待中';
             line = _Step.waiting;
-            icon = Icons.sync;
+            glyph = AppGlyphs.sync;
             detail = '已登录，正在获取套餐信息';
             message = '已登录，正在获取你的套餐信息。';
           } else if (_slow) {
             title = '线路获取较慢';
             lineStatus = '仍在获取';
-            icon = Icons.schedule;
+            glyph = AppGlyphs.clock;
             detail = '后台仍在获取，可先浏览其他页面';
             message = '可以先浏览其他页面，后台会继续获取。';
           } else {
@@ -408,7 +409,7 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
       core: core,
       line: line,
       message: message,
-      icon: icon,
+      glyph: glyph,
     );
     return XbLoginProgress._(
       info: info,
@@ -481,7 +482,7 @@ class XbCoreRestartAction extends ConsumerWidget {
         ),
         icon: busy
             ? const XbSpinner(color: Colors.white)
-            : const Icon(Icons.refresh_rounded, size: 19),
+            : const GlyphIcon(AppGlyphs.refresh, size: 19, color: Colors.white, fill: 1),
         label: Text(busy ? '重启中…' : '重启内核'),
       );
     }
@@ -505,7 +506,7 @@ class _ProgressPanel extends StatelessWidget {
     final t = XbTokens.of(context);
     final failed = info.retry != null;
     final embedded = onFold == null;
-    final (:lineStatus, :package, :core, :line, :message, :icon) = detail;
+    final (:lineStatus, :package, :core, :line, :message, :glyph) = detail;
     final (coreLabel, coreStep) = switch (core) {
       XbLoginCorePhase.starting => ('启动中', _Step.busy),
       XbLoginCorePhase.ready => ('已就绪', _Step.done),
@@ -540,7 +541,7 @@ class _ProgressPanel extends StatelessWidget {
             Row(
               children: [
                 XbIconBadge(
-                  icon: icon,
+                  glyph: glyph,
                   size: XbTokens.progressBadgeSize,
                   radius: XbTokens.progressBadgeRadius,
                   background: XbTokens.loginBadgeFill(accent),

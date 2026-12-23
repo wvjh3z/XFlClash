@@ -5,10 +5,12 @@ import 'dart:io';
 import 'package:fl_clash/xboard/models/bootstrap_payload.dart';
 import 'package:fl_clash/xboard/models/plan_item.dart';
 import 'package:fl_clash/xboard/models/xb_domain_types.dart';
+import 'package:fl_clash/xboard/models/xb_notice.dart';
 import 'package:fl_clash/xboard/models/xb_result.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/catalog_read_cache.dart';
 import 'package:fl_clash/xboard/providers/display_snapshot.dart';
+import 'package:fl_clash/xboard/providers/notice_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_connectivity_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/guest_catalog.dart';
@@ -16,6 +18,7 @@ import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/services/endpoint_race_controller.dart';
 import 'package:fl_clash/xboard/services/xboard_release_dio.dart';
 import 'package:fl_clash/xboard/shell/tabs/shop/shop_tab.dart';
+import 'package:fl_clash/xboard/util/subscription_cache.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
@@ -82,6 +85,190 @@ class _ShopService extends Mock
     implements XboardService, XboardGuestCatalogControl {}
 
 void main() {
+  test('failed notice reads preserve cached notices; successful empty reads clear them', () async {
+    const invalid = [
+      '{"status":"fail","data":[]}',
+      '{"status":"success"}',
+      '{"status":"success","data":"unexpected"}',
+      '{"status":"success","data":{"total":0}}',
+      '{"status":"success","data":{"success":false,"data":[]}}',
+      '{"status":"success","data":{"status":"fail","data":[]}}',
+    ];
+    var body = invalid.first;
+    await _panel((request) {
+      request.response.write(body);
+    }, (instance, origin, hits) async {
+      await instance.saveToken('fixture');
+      const key = 'fixture-account';
+      final c = ProviderContainer(overrides: [displaySnapshotKeyProvider.overrideWithValue(key)]);
+      addTearDown(c.dispose);
+      c.read(xboardSdkProvider.notifier).set(instance);
+      c.read(bootstrapReadyProvider.notifier).set(true);
+      c.read(authStateProvider.notifier).markAuthenticated();
+      c.read(noticeReadGateProvider).setVisible(Object(), true);
+      final store = c.read(noticeReadStoreProvider);
+      await store.saveSnapshot(key, [
+        XbNotice(id: 7, title: 'fixture', content: 'cached', createdAt: DateTime(2026), updatedAt: 1),
+      ], 'owner');
+      c.listen(noticeStateProvider, (_, _) {});
+      for (final (index, reply) in invalid.indexed) {
+        body = reply;
+        if (index != 0) c.invalidate(noticeStateProvider);
+        await expectLater(c.read(noticeStateProvider.future), throwsA(isNotNull));
+        expect((await store.loadSnapshot(key))!.notices.single.id, 7);
+      }
+      body = '{"status":"success","data":[]}';
+      expect((await c.refresh(noticeStateProvider.future)).notices, isEmpty);
+      expect(await store.loadSnapshot(key), isNull);
+      expect(hits, List.filled(invalid.length + 1, 'GET /a/api/v1/user/notice/fetch'));
+    });
+  });
+
+  test('failed and empty subscription replies cannot supply a link or overwrite a plan', () async {
+    var body = '{"status":"success","data":{"plan_id":7,"transfer_enable":1024}}';
+    await _panel((request) => request.response.write(body), (instance, origin, hits) async {
+      await instance.saveToken('fixture');
+      final c = ProviderContainer();
+      addTearDown(c.dispose);
+      c.read(xboardSdkProvider.notifier).set(instance);
+      final service = c.read(xboardServiceProvider);
+      final cache = SubscriptionCache();
+      expect((await service.getSubscription()).dataOrNull?.planId, 7);
+      const failures = [
+        '{"status":"fail","data":{"plan_id":19,"subscribe_url":"https://fixture.invalid/sub/test"}}',
+        '{"status":"success","data":{}}',
+        '{"status":"success","data":{"extra":"fixture"}}',
+        '{"status":"success","data":{"status":"fail","data":{}}}',
+        '{"status":"success","data":{"success":false,"plan_id":19}}',
+      ];
+      for (final invalid in failures) {
+        body = invalid;
+        expect((await service.getSubscription()).errorOrNull, isNotNull);
+        expect((await service.getSubscribeUrl()).errorOrNull, isNotNull);
+        expect((await cache.read(token: 'fixture'))?.planId, 7);
+      }
+      body = '{"status":"success","data":{"plan_id":null,"transfer_enable":0}}';
+      expect((await service.getSubscription()).dataOrNull?.hasNoPlan, isTrue);
+      expect(hits, List.filled(2 * failures.length + 2, 'GET /a/api/v1/user/getSubscribe'));
+    });
+  });
+
+  test('login switches between same-host API paths without sending a prior bearer', () async {
+    const login = '/api/v1/passport/auth/login';
+    final hasAuth = <bool>[];
+    await _panel((request) {
+      hasAuth.add(request.headers.value(HttpHeaders.authorizationHeader) != null);
+      if (request.uri.path == '/dsapi$login') {
+        request.response.statusCode = 503;
+        request.response.write('{}');
+      } else {
+        request.response.write('{"status":"success","data":{"auth_data":"login-receipt"}}');
+      }
+    }, (instance, origin, hits) async {
+      final a = '$origin/dsapi', b = '$origin/tenant/dsapi';
+      final race = EndpointRaceController(onApiSwitch: instance.switchBaseUrl);
+      addTearDown(race.dispose);
+      race.seedEndpoints([BootstrapEndpoint(url: a), BootstrapEndpoint(url: b)], []);
+      instance.switchBaseUrl(a);
+      instance.httpService.configureEndpointRecovery(
+        candidates: race.recoveryCandidates,
+        onSuccess: race.acceptRecoveredApi,
+      );
+      await instance.saveToken('test-session');
+      final result = await instance.auth.loginResult('fixture@example.invalid', 'test-only');
+      expect(result, isA<sdk.Success<String>>());
+      expect(hits, ['POST /dsapi$login', 'POST /tenant/dsapi$login']);
+      expect(hasAuth, [false, false]);
+      expect(race.currentApiEndpoint, b);
+      expect(instance.baseUrl, b);
+    });
+  });
+  for (final prefix in ['/dsapi', '/omoapi', '/tenant%20one/dsapi', '/tenant%3Aone/omoapi']) {
+    test('same-origin HTTPS switch preserves API prefix and auth: $prefix', () async {
+      const login = '/api/v1/passport/auth/login';
+      const subscription = '/api/v1/user/getSubscribe';
+      const version = '/api/v1/guest/app/version';
+      const notice = '/api/v1/user/notice/fetch';
+      const order = '/api/v1/user/order/save';
+      final backup = '$prefix-backup';
+      final authenticated = <bool>[];
+      final queries = <Map<String, String>>[];
+      await _panel((request) {
+        final path = request.uri.path;
+        final auth = request.headers.value(HttpHeaders.authorizationHeader);
+        authenticated.add(auth != null);
+        if (auth != null) expect(auth, 'Bearer test-session');
+        queries.add(request.uri.queryParameters);
+        if (path == '$prefix$subscription' || path.endsWith(order)) {
+          request.response.statusCode = 503;
+          request.response.write('{}');
+        } else {
+          final data = path.endsWith(login)
+              ? '{"auth_data":"login-receipt"}'
+              : path.endsWith(version)
+                  ? 'null'
+                  : path.endsWith(_catalog) || path.endsWith(notice)
+                      ? '[]'
+                      : '{"plan_id":7}';
+          request.response.write('{"status":"success","data":$data}');
+        }
+      }, (instance, origin, hits) async {
+        final a = '$origin$prefix';
+        final b = '$origin$backup';
+        final race = EndpointRaceController(onApiSwitch: instance.switchBaseUrl);
+        addTearDown(race.dispose);
+        final http = instance.httpService;
+        http.configureEndpointRecovery(
+          candidates: race.recoveryCandidates, onSuccess: race.acceptRecoveredApi,
+        );
+        race.apiEndpointAvailable = http.isEndpointAvailable;
+        await instance.saveToken('test-session');
+        await race.raceApi([BootstrapEndpoint(url: '$a///')]);
+        expect(instance.baseUrl, a);
+        race.seedEndpoints([BootstrapEndpoint(url: a), BootstrapEndpoint(url: '$b/')], []);
+        await instance.auth.loginResult('fixture@example.invalid', 'test-only');
+        await instance.subscription.getSubscription();
+        expect(instance.baseUrl, b);
+        expect(http.isEndpointAvailable(a), isFalse);
+        expect(http.isEndpointAvailable(b), isTrue);
+        await instance.notice.getNoticesPaged(current: 3);
+        await instance.appUpdate.checkUpdate(platform: 'android', abi: 'arm64-v8a', currentVersionCode: 63);
+        final catalog = await loadGuestCatalog(instance.baseUrl, (_) => throw StateError('empty'));
+        expect(catalog, isA<XbSuccess<List<PlanItem>>>());
+        await expectLater(http.postRequest(order, {'plan_id': 7}), throwsA(isA<sdk.EndpointException>()));
+        expect(hits, [
+          'GET $prefix$_config', 'POST $prefix$login',
+          'GET $prefix$subscription', 'GET $backup$subscription',
+          'GET $backup$notice', 'GET $backup$version',
+          'GET $backup$_catalog', 'POST $backup$order',
+        ]);
+        expect(authenticated, [false, false, true, true, true, false, false, true]);
+        expect(queries[4]['current'], '3');
+        expect(queries[5]['current'], '63');
+      });
+    });
+  }
+
+  test('malformed catalog prefix fails without throwing or sending', () async {
+    final result = await loadGuestCatalog('https://127.0.0.1/%FF', (_) => throw StateError('empty'));
+    expect(result, isA<XbFailure<List<PlanItem>>>());
+  });
+
+  test('misconfigured prefixes cannot pass a guest probe at the wrong route', () async {
+    await _panel((request) => request.response.write('{"data":{}}'), (instance, origin, hits) async {
+      final race = EndpointRaceController(onApiSwitch: instance.switchBaseUrl);
+      addTearDown(race.dispose);
+      final invalid = [
+        '$origin/dsapi?tenant=1', '$origin/omoapi#fragment',
+        '$origin/prefix/../wrong', '$origin/a//b', '$origin/%FF',
+      ];
+      await race.raceApi([for (final url in invalid) BootstrapEndpoint(url: url)]);
+      expect(hits, isEmpty);
+      expect(race.currentApiEndpoint, isNull);
+      expect(race.recoveryCandidates(), isEmpty);
+    });
+  });
+
   for (final manual in [true, false]) {
     for (final redirect in [true, false]) {
       test(

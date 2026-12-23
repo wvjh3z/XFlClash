@@ -243,7 +243,8 @@ class XboardServiceImpl
     'transferCommissionToBalance',
   };
   final Set<String> _writesInFlight = {};
-  bool _inviteCreationUnconfirmed = false;
+  // Only for adapters without the SDK's session-wide creation status.
+  Object? _pendingInviteRead;
 
   // Service instances can be rebuilt without a new authenticated session.
   // Keep the order lock and uncertainty across those replacements, not across
@@ -293,8 +294,21 @@ class XboardServiceImpl
         if (!current()) return _stale<T>(ready.errorOrNull);
         if (ready case XbFailure<void>(:final error)) return XbFailure(error);
       }
-      var result =
-          operation == 'generateInviteCode' && _inviteCreationUnconfirmed
+      var legacyInvite = false;
+      var queryOnly = false;
+      if (operation == 'generateInviteCode') {
+        try {
+          if (_sdk.invite case final InviteCreationStatus status) {
+            queryOnly = status.inviteQueryOnly;
+          } else {
+            legacyInvite = true;
+            queryOnly = _pendingInviteRead != null;
+          }
+        } catch (_) {
+          return XbFailure(XbDomainError.unexpected(operation, '邀请服务未就绪'));
+        }
+      }
+      var result = queryOnly
           ? XbResult<T>.failure(
               const XbUnconfirmed('generateInviteCode', '正在核对邀请码'),
             )
@@ -308,7 +322,7 @@ class XboardServiceImpl
           (!_uncertain(result.error) && result.error is! XbUnconfirmed)) {
         return result;
       }
-      if (operation == 'generateInviteCode') _inviteCreationUnconfirmed = true;
+      if (legacyInvite) _pendingInviteRead ??= Object();
       String advice;
       switch (operation) {
         case 'createOrder':
@@ -344,7 +358,6 @@ class XboardServiceImpl
               (c) => c.isActive && c.code.trim().isNotEmpty,
             );
             if (usable.isNotEmpty) {
-              _inviteCreationUnconfirmed = false;
               return XbSuccess(usable.first.code as T);
             }
           }
@@ -1083,60 +1096,135 @@ class XboardServiceImpl
       _guard('getInviteInfo', () async => (await _sdk.invite.getInviteInfo()).commissionRate);
 
   @override
-  Future<XbResult<XbInviteInfo>> getInviteInfo() async =>
-      // throw 形态（_guard 归一）。合并两数据源：invite 统计（注册数/佣金/比例/可用佣金 + 邀请码）
-      // + user 余额（账户余额 balance）。并发拉取，任一失败 → _guard 捕获归一为 XbFailure。
-      _guard('getInviteInfo', () async {
-        final results = await Future.wait([
-          _sdk.invite.getInviteInfo(),
-          _sdk.user.getUserInfo(),
-        ]);
-        final info = results[0] as InviteInfoModel;
-        final user = results[1] as UserModel;
-        // Never display used/blank codes as a fallback.
-        final active = info.codes.where(
-          (c) => c.isActive && c.code.trim().isNotEmpty,
-        );
-        final code = active.isNotEmpty ? active.first.code : null;
-        return XbInviteInfo(
-          code: code,
-          registeredCount: info.totalInvites,
-          pendingYuan: info.pendingCommission / 100, // stat[2] cents → yuan
-          totalYuan: info.totalCommission / 100, // stat[1] cents → yuan
-          commissionRate: info.commissionRate, // stat[3] 百分比整数
-          commissionBalanceYuan:
-              user.commissionBalanceInYuan, // user.commission_balance/100
-          accountBalanceYuan: user.balanceInYuan, // user.balance/100
-        );
-      });
+  Future<XbResult<XbInviteInfo>> getInviteInfo() async {
+    final pending = _pendingInviteRead;
+    // Both reads must succeed before a separate refresh can settle a pending write.
+    final result = await _guard('getInviteInfo', () async {
+      final results = await Future.wait([
+        _sdk.invite.getInviteInfo(),
+        _sdk.user.getUserInfo(),
+      ]);
+      final info = results[0] as InviteInfoModel;
+      final user = results[1] as UserModel;
+      final active = info.codes.where((c) => c.isActive && c.code.trim().isNotEmpty);
+      return XbInviteInfo(
+        code: active.firstOrNull?.code,
+        registeredCount: info.totalInvites,
+        pendingYuan: info.pendingCommission / 100,
+        totalYuan: info.totalCommission / 100,
+        commissionRate: info.commissionRate,
+        commissionBalanceYuan: user.commissionBalanceInYuan,
+        accountBalanceYuan: user.balanceInYuan,
+      );
+    });
+    if (pending != null && identical(pending, _pendingInviteRead) &&
+        result.dataOrNull?.hasCode == true) {
+      _pendingInviteRead = null;
+    }
+    return result;
+  }
 
   @override
-  Future<XbResult<Uri>> getOfficialSiteUrl({required bool quickLogin, required bool Function() isActive}) {
+  Object get officialSiteContext {
+    try {
+      final http = _sdk.httpService;
+      return (http, http.currentBaseUrl, http.endpointRevision, _operationEpoch, _sdkRevision);
+    } on ConfigException {
+      // Disposal may race the final frame. Never match a prior operation.
+      return Object();
+    }
+  }
+
+  @override
+  Future<XbResult<Uri>> getOfficialSiteUrl({
+    required bool quickLogin,
+    required bool Function() isActive,
+    Future<XbOfficialSite?> Function(List<XbOfficialSite>)? select,
+  }) {
     final epoch = _operationEpoch;
     final revision = _sdkRevision;
+    Object? panel;
     bool current() => isActive() && _isCurrent(epoch, revision) &&
+        (panel == null || panel == officialSiteContext) &&
         (!quickLogin || _sdk.authSession.state == AuthState.authenticated);
     return _guard('getOfficialSiteUrl', () async {
-      final config = await _sdk.config.getConfig();
+      // Capture before the initial config GET. The same predicate also runs
+      // in the SDK's final dispatch guard after asynchronous interceptors.
+      panel = officialSiteContext;
       Uri? webUrl(String value) {
         final uri = Uri.tryParse(value.trim());
         return uri != null && uri.isScheme('https') && uri.host.isNotEmpty &&
-            !uri.authority.contains('@') && !value.contains('\\') ? uri : null;
+            !uri.authority.contains('@') && !value.contains('\\') &&
+            uri.port > 0 && uri.port <= 65535 ? uri : null;
       }
-      final site = webUrl(config.appUrl);
-      if (site == null) throw const FormatException('官网地址未配置或无效');
-      if (!quickLogin) return site;
+      Uri directory(Uri base) => base.replace(path: '${base.path.replaceFirst(RegExp(r'/+$'), '')}/');
+      Uri? site;
+      if (quickLogin || select == null) {
+        site = webUrl((await _sdk.config.getConfig()).appUrl);
+        if (site == null || site.hasQuery || site.hasFragment) {
+          throw const FormatException('官网地址未配置或无效');
+        }
+      }
       if (!current()) throw RequestNotDispatchedException('登录状态已变化');
-      final response = await _sdk.httpService.postRequest('/api/v1/user/getQuickLoginUrl', {'redirect':'dashboard'});
+      Uri? target;
+      if (select != null) {
+        List<OfficialSiteModel> entries;
+        try {
+          entries = quickLogin
+              ? await _sdk.shareLink.getLoginSites()
+              : await _sdk.shareLink.getOfficialSites();
+        } on Exception {
+          entries = const [];
+        }
+        if (!current()) throw RequestNotDispatchedException('官网配置已变化');
+        final seen = <Uri>{};
+        final candidates = <XbOfficialSite>[
+          for (final entry in entries)
+            if ((!quickLogin || entry.base.isScheme('https')) && seen.add(directory(entry.base)))
+              _officialSite(entry, base: directory(entry.base)),
+        ];
+        if (candidates.isEmpty) {
+          site ??= webUrl((await _sdk.config.getConfig()).appUrl);
+          if (site == null || site.hasQuery || site.hasFragment || !current()) {
+            throw const FormatException('官网地址未配置或无效');
+          }
+          candidates.add(XbOfficialSite(region: XbSiteRegion.overseas, name: '默认官网', base: directory(site)));
+        }
+        final chosen = await select(List.unmodifiable(candidates));
+        if (!current()) throw RequestNotDispatchedException('官网检测已结束');
+        if (chosen == null || !candidates.any((entry) => identical(entry, chosen))) {
+          throw const FormatException('未找到可用官网');
+        }
+        target = chosen.base;
+      }
+      if (!quickLogin) return target ?? site!;
+      if (!current()) throw RequestNotDispatchedException('登录状态已变化');
+      final response = await _sdk.httpService.postRequest(
+        '/api/v1/user/getQuickLoginUrl', {'redirect': 'dashboard'},
+        extra: const {'_preserve_envelope': true},
+      );
       final raw = response['data'];
       final link = raw is String ? webUrl(raw) : null;
       final route = link == null ? null : Uri.tryParse(link.fragment);
-      if (response['success'] == false || link == null || link.origin != site.origin ||
-          route?.path != '/login' || (route?.queryParameters['verify'] ?? '').isEmpty ||
-          route?.queryParameters['redirect'] != 'dashboard') {
+      if (!current() ||
+          (response.containsKey('success') && response['success'] != true) ||
+          (response.containsKey('status') && response['status'] != 'success') ||
+          link == null || link.origin != site!.origin ||
+          route == null || route.hasScheme || route.hasAuthority || route.path != '/login' ||
+          (route.queryParameters['verify'] ?? '').trim().isEmpty ||
+          route.queryParametersAll['verify']?.length != 1 ||
+          route.queryParametersAll['redirect']?.length != 1 ||
+          route.queryParameters['redirect'] != 'dashboard') {
         throw const FormatException('官网快捷登录链接无效');
       }
-      return link;
+      if (target == null) return link;
+      // Only carry the two validated fields to this tap's trusted HTTPS winner.
+      // Never use a URL from a redirect, the widget or the invitation cache.
+      final fragment = Uri(path: '/login', queryParameters: {
+        'verify': route.queryParameters['verify']!,
+        'redirect': 'dashboard',
+      });
+      return target.replace(fragment: fragment.toString());
     }, isActive: current);
   }
 
@@ -1279,6 +1367,23 @@ class XboardServiceImpl
   Future<XbResult<List<String>>> getWithdrawMethods() async =>
       // throw 形态。后端 /api/v1/user/comm/config 的收款方式白名单；失败 → UI 回退本地默认。
       _guard('getWithdrawMethods', () => _sdk.invite.getWithdrawMethods());
+
+  static XbOfficialSite _officialSite(OfficialSiteModel site, {Uri? base}) => XbOfficialSite(
+    region: switch (site.region) {
+      OfficialSiteRegion.china => XbSiteRegion.china,
+      OfficialSiteRegion.hongKong => XbSiteRegion.hongKong,
+      OfficialSiteRegion.overseas => XbSiteRegion.overseas,
+    },
+    name: site.name,
+    base: base ?? site.base,
+  );
+
+  @override
+  Future<XbResult<List<XbOfficialSite>>> getOfficialSites({required bool Function() isActive}) =>
+      _guard('getOfficialSites', () async {
+        final sites = await _sdk.shareLink.getOfficialSites();
+        return sites.map(_officialSite).toList(growable: false);
+      }, isActive: isActive);
 
   @override
   Future<XbResult<XbShareLink>> getShareLink() async =>

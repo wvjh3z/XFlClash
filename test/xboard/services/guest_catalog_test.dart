@@ -131,7 +131,23 @@ void main() {
     expect(empty.dataOrNull, isEmpty);
   });
 
-  test('refuses userinfo / non-HTTPS and stops at total deadline', () async {
+  test('only an explicitly configured HTTP base can serve anonymous plans', () async {
+    const base = 'http://brand.example.invalid:8080/dsapi';
+    final transport = _Transport((options, _) async {
+      expect(options.uri.toString(), '$base/api/v1/guest/plan/fetch');
+      expect(options.headers.containsKey('Authorization'), isFalse);
+      return _catalog([]);
+    });
+    final ok = await loadGuestCatalog(base, _toClient,
+        isApiCandidate: (url) => url == base, testTransport: transport);
+    expect(ok.dataOrNull, isEmpty);
+    final refused = await loadGuestCatalog(base, _toClient,
+        isApiCandidate: (_) => false, testTransport: transport);
+    expect(refused, isA<XbFailure<List<PlanItem>>>());
+    expect(transport.calls, 1);
+  });
+
+  test('refuses userinfo / unconfigured HTTP and stops at total deadline', () async {
     final transport = _Transport((_, _) async => _catalog([]));
     for (final base in [
       'https://name:password@brand.example.invalid',

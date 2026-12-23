@@ -20,9 +20,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:fl_clash/xboard/util/format.dart' show xbLatencyDisplay;
 import 'package:fl_clash/xboard/widgets/xb_theme.dart' show XbTokens;
 import '../../adapters/xb_traffic_adapter.dart';
+import '../../adapters/xb_layout_adapter.dart' show xbWindowVisibleProvider;
 
 /// 速度卡。
-class XbSpeedCard extends ConsumerWidget {
+class XbSpeedCard extends StatelessWidget {
   const XbSpeedCard({super.key, this.latencyMs, this.desktop = false});
 
   final bool desktop;
@@ -31,13 +32,8 @@ class XbSpeedCard extends ConsumerWidget {
   final int? latencyMs;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final adapter = ref.watch(xbTrafficAdapterProvider);
-    final traffic = adapter.currentTraffic(ref);
-
-    final down = _fmtSpeed(traffic.down);
-    final up = _fmtSpeed(traffic.up);
     final hasLatency = latencyMs != null;
     final t = XbTokens.of(context);
     final separator = SizedBox(
@@ -55,22 +51,20 @@ class XbSpeedCard extends ConsumerWidget {
       child: Row(
         children: [
           Expanded(
-            child: _Metric(
+            child: _SpeedMetric(
               label: desktop ? '下载' : null,
               icon: Icons.south,
               iconColor: scheme.primary,
-              value: down.value,
-              unit: down.unit,
+              download: true,
             ),
           ),
           separator,
           Expanded(
-            child: _Metric(
+            child: _SpeedMetric(
               label: desktop ? '上传' : null,
               icon: Icons.north,
               iconColor: XbTokens.ok,
-              value: up.value,
-              unit: up.unit,
+              download: false,
             ),
           ),
           separator,
@@ -85,6 +79,38 @@ class XbSpeedCard extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+
+}
+
+class _SpeedMetric extends ConsumerWidget {
+  const _SpeedMetric({
+    required this.label,
+    required this.icon,
+    required this.iconColor,
+    required this.download,
+  });
+
+  final String? label;
+  final IconData icon;
+  final Color iconColor;
+  final bool download;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final active = TickerMode.valuesOf(context).enabled && ref.watch(xbWindowVisibleProvider);
+    final speed = ref.watch(xbTrafficAdapterProvider).selectTraffic(
+      ref,
+      (t) => _fmtSpeed(download ? t.down : t.up),
+      listen: active,
+    );
+    return _Metric(
+      label: label,
+      icon: icon,
+      iconColor: iconColor,
+      value: speed.value,
+      unit: speed.unit,
     );
   }
 

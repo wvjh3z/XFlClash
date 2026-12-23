@@ -6,7 +6,6 @@
 /// **类型注意（第一轮检查）**：`Traffic.up` / `Traffic.down` 是 `num`（不是 `int`）。
 library;
 
-import 'package:fl_clash/models/models.dart' show Traffic;
 import 'package:fl_clash/providers/providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -18,13 +17,16 @@ class XbTrafficAdapter {
   const XbTrafficAdapter();
 
   /// 当前实时速率（取 `trafficsProvider` 列表最新一帧，空则 0/0）。
-  XbTraffic currentTraffic(WidgetRef ref) {
-    final traffic = ref.watch(
-      trafficsProvider.select(
-        (s) => s.list.isEmpty ? const Traffic() : s.list.last,
-      ),
-    );
-    return (up: traffic.up, down: traffic.down);
+  XbTraffic currentTraffic(WidgetRef ref) => selectTraffic(ref, (value) => value);
+
+  /// Project the last sample without allocating a snapshot of the history.
+  T selectTraffic<T>(WidgetRef ref, T Function(XbTraffic) project, {bool listen = true}) {
+    final selected = trafficsProvider.select((samples) {
+      if (samples.length == 0) return project((up: 0, down: 0));
+      final last = samples[samples.length - 1];
+      return project((up: last.up, down: last.down));
+    });
+    return listen ? ref.watch(selected) : ref.read(selected);
   }
 }
 

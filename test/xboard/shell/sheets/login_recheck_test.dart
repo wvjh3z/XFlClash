@@ -47,6 +47,8 @@ void main() {
         'barrier',
         'register',
         'forgot',
+        'startup pop',
+        'startup edit',
       ]) {
         testWidgets('$brand $platform recheck $change', (t) async {
           XboardConfig.bind(
@@ -76,18 +78,20 @@ void main() {
             ),
           );
           final probe = Completer<bool>();
+          final automatic = Completer<bool>();
           var calls = 0;
           final selected = <String>[];
           final race = EndpointRaceController(
             probe: (_) {
               calls++;
-              return probe.future;
+              return calls == 1 ? probe.future : automatic.future;
             },
             onApiSwitch: selected.add,
           );
           race.seedEndpoints([
             const BootstrapEndpoint(url: 'https://fixture.test'),
           ], []);
+          if (change.startsWith('startup ')) race.beginApiInitialization();
           addTearDown(race.dispose);
           final c = ProviderContainer(
             overrides: [
@@ -147,6 +151,30 @@ void main() {
             t.widget<FilledButton>(find.byType(FilledButton).last).onPressed,
             isNull,
           );
+          if (change.startsWith('startup ')) {
+            final ready = race.waitForApiReady();
+            if (change == 'startup pop') {
+              Navigator.of(t.element(find.byType(LoginSheet))).pop();
+            } else {
+              await t.enterText(find.byType(TextField).first, 'changed@example.com');
+            }
+            await t.pumpAndSettle();
+            expect(calls, 2, reason: 'replacement starts before the abandoned request returns');
+            expect(selected, isEmpty);
+            race.finishApiInitialization();
+            automatic.complete(true);
+            await t.pumpAndSettle();
+            expect(await ready, isTrue);
+            probe.complete(false);
+            await t.pumpAndSettle();
+            expect(selected, ['https://fixture.test']);
+            expect(race.panelCheck.value?.reachable, isTrue);
+            expect(find.text('已找到可用线路'), findsNothing);
+            verify(() => a.login('demo@example.com', 'password')).called(1);
+            verifyNever(() => b.login(any(), any()));
+            await t.pumpWidget(const SizedBox());
+            return;
+          }
           if (change == 'email') {
             await t.enterText(find.byType(TextField).at(0), 'new@example.com');
           }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 // Exercise failures below the SharedPreferences cache.
@@ -111,6 +112,32 @@ void main() {
           ),
         ),
       );
+      for (final platform in [TargetPlatform.macOS, TargetPlatform.windows, TargetPlatform.linux, TargetPlatform.android]) {
+        test('new install tray speed on $platform and explicit choice on restart', () async {
+          debugDefaultTargetPlatformOverride = platform;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          var store = await reopen();
+          Future<Config> launch() => xbMigrateBrandDefaults(
+            migrate: Migration(store: store).run, save: store.saveConfig,
+          );
+          final initial = await launch();
+          expect(initial.appSettingProps.showTrayTitle, platform != TargetPlatform.macOS);
+          for (final enabled in [true, false]) {
+            await store.saveConfig(initial.copyWith(
+              appSettingProps: initial.appSettingProps.copyWith(showTrayTitle: enabled),
+            ));
+            store = await reopen();
+            expect((await launch()).appSettingProps.showTrayTitle, enabled);
+          }
+        });
+      }
+      test('existing Mac install without a brand marker keeps tray speed', () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        final store = await reopen();
+        await store.saveConfig(const Config(themeProps: defaultThemeProps));
+        expect((await boot(store)).appSettingProps.showTrayTitle, isTrue);
+      });
       for (final initial in [null, ThemeMode.system, ThemeMode.dark, ThemeMode.light]) {
         test('one-time bright theme: $initial then respect user after restart', () async {
           var store = await reopen();

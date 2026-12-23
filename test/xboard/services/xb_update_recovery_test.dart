@@ -132,6 +132,39 @@ void main() {
     );
   });
 
+  test('manual check after a switch does not join the stale request', () async {
+    wire.timeoutA = false;
+    final old = XbUpdateService.check(sdk, endpoints: race);
+    await wire.entered.future;
+    race.acceptRecoveredApi(_b);
+    final fresh = XbUpdateService.check(sdk, endpoints: race);
+    final joined = XbUpdateService.check(sdk, endpoints: race);
+    await Future<void>.delayed(Duration.zero);
+    wire.resume.complete();
+    expect(await old, isA<UpdateCheckFailed>());
+    expect(await fresh, isA<UpdateAvailable>());
+    expect(await joined, isA<UpdateAvailable>());
+    expect(wire.hits, pair);
+  });
+
+  test('late automatic check cannot re-arm recovery after a newer manual success', () async {
+    wire.timeoutA = false;
+    final old = XbUpdateService.autoCheckThrottled(container);
+    await wire.entered.future;
+    race.acceptRecoveredApi(_b);
+    final fresh = XbUpdateService.check(sdk, endpoints: race);
+    try {
+      expect(await fresh.timeout(const Duration(seconds: 2)), isA<UpdateAvailable>());
+    } finally {
+      wire.resume.complete();
+    }
+    await old;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(wire.hits, pair);
+    expect(publications, isEmpty);
+    expect(clocks, isEmpty);
+  });
+
   for (final mode in ['manual', 'foreground', 'joined', 'no update']) {
     test(
       '$mode consumes the first successful SDK failover without a third GET',

@@ -12,6 +12,7 @@ library;
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/icons/icons.dart' show Glyph, GlyphIcon;
 
 import '../shell/widgets/xb_responsive.dart' show xbIsDesktopWidth;
 import 'xb_theme.dart';
@@ -808,7 +809,8 @@ class XbInfoCard extends StatelessWidget {
 class XbEmptyState extends StatelessWidget {
   const XbEmptyState({
     super.key,
-    required this.icon,
+    this.icon,
+    this.glyph,
     required this.title,
     this.description,
     this.action,
@@ -818,12 +820,14 @@ class XbEmptyState extends StatelessWidget {
     this.secondaryLabel,
     this.onSecondary,
     this.secondaryIcon,
-  }) : assert(action == null || (actionLabel == null && secondaryLabel == null));
+  }) : assert((icon == null) != (glyph == null)),
+       assert(action == null || (actionLabel == null && secondaryLabel == null));
 
   /// For actions with their own progress and interaction state.
   final Widget? action;
 
-  final IconData icon;
+  final IconData? icon;
+  final Glyph? glyph;
   final String title;
   final String? description;
   final String? actionLabel;
@@ -860,7 +864,9 @@ class XbEmptyState extends StatelessWidget {
                 color: t.sfc,
                 borderRadius: BorderRadius.circular(26),
               ),
-              child: Icon(icon, size: 36, color: scheme.primary),
+              child: glyph == null
+                  ? Icon(icon, size: 36, color: scheme.primary)
+                  : GlyphIcon(glyph!, size: 36, color: scheme.primary),
             ),
             const SizedBox(height: 16),
             Text(title,

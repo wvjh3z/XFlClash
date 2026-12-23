@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers/auth_state_provider.dart';
@@ -124,10 +126,19 @@ class AuthNetworkHint extends ConsumerStatefulWidget {
 class _AuthNetworkHintState extends ConsumerState<AuthNetworkHint> {
   AuthProbeState _state = AuthProbeState.error;
   int _generation = 0;
+  Completer<void>? _checkCancelled;
 
   void _invalidate() {
     _generation++;
+    _checkCancelled?.complete();
+    _checkCancelled = null;
     setState(() => _state = AuthProbeState.error);
+  }
+
+  @override
+  void dispose() {
+    _checkCancelled?.complete();
+    super.dispose();
   }
 
   Future<void> _check() async {
@@ -156,10 +167,16 @@ class _AuthNetworkHintState extends ConsumerState<AuthNetworkHint> {
     if (!current()) return;
     setState(() => _state = AuthProbeState.checking);
     bool? found;
+    final cancelled = _checkCancelled = Completer<void>();
     try {
-      found = race == null ? false : await race.recheckApi(current: current);
+      found = race == null ? false : await race.recheckApi(
+        current: current,
+        cancelled: cancelled.future,
+      );
     } catch (_) {
       found = false;
+    } finally {
+      if (identical(cancelled, _checkCancelled)) _checkCancelled = null;
     }
     if (!mounted || generation != _generation) return;
     // The controller validates the winner synchronously under our own menu.

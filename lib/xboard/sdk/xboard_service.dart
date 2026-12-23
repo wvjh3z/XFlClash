@@ -197,8 +197,15 @@ abstract interface class XboardService {
   /// 拉邀请返佣汇总（合并 SDK invite 统计 + user 余额，cents→yuan 换算）。
   Future<XbResult<XbInviteInfo>> getInviteInfo();
 
+  /// Opaque identity for one panel and session, including browser handoff.
+  Object get officialSiteContext;
+
   /// Resolve the public site, or mint a fresh browser login link for this tap.
-  Future<XbResult<Uri>> getOfficialSiteUrl({required bool quickLogin, required bool Function() isActive});
+  Future<XbResult<Uri>> getOfficialSiteUrl({
+    required bool quickLogin,
+    required bool Function() isActive,
+    Future<XbOfficialSite?> Function(List<XbOfficialSite>)? select,
+  });
 
   /// 生成邀请码（无码时 UI 进页面自动调）→ 返新邀请码字符串。
   Future<XbResult<String>> generateInviteCode();
@@ -230,6 +237,9 @@ abstract interface class XboardService {
 
   /// 拉分享落地页地址（免登录；ShareLink 插件，主/备地址）。
   Future<XbResult<XbShareLink>> getShareLink();
+
+  /// OfficialSiteList public bases, without account-specific data.
+  Future<XbResult<List<XbOfficialSite>>> getOfficialSites({required bool Function() isActive});
 
   /// 使用教程列表（后端知识库「官方客户端」分类；需登录）。
   /// 失败 → XbFailure；空分类 → 成功返回空列表。

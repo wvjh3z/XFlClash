@@ -262,19 +262,19 @@ class XboardModule {
       }
     }
 
-    // 远端失败 → 退回同步阶段本地 payload（cache / fallback 解出的，R15.B 三级降级）。
-    if (owner.isCancelled || !identical(race, _raceController)) return;
+    bool current() => !owner.isCancelled && identical(race, _raceController);
+    if (!current()) return;
     if (payload == null || !payload.isValid) {
-      // Re-probe the current allowlist. Never reinsert a withdrawn local or
-      // factory endpoint simply because a later remote fetch failed.
-      await Future.wait([race.raceApi(race.apiCandidates), race.raceSubscription(race.subscriptionEndpoints())]);
+      // Start any still-unprobed local pools. Network and foreground retries
+      // already own their refresh; never revive withdrawn factory addresses.
+      await race.raceStartup(current: current, parallel: true);
       return;
     }
 
     // 3. endpoint 竞速 → 最快可达者经 onApiSwitch 回调热替换 SDK baseUrl + 写 provider。
     race.seedEndpoints(payload.apiEndpoints, payload.subscriptionEndpoints);
-    await race.raceApi(payload.apiEndpoints);
-    await race.raceSubscription(payload.subscriptionEndpoints);
+    await race.raceStartup(current: current, parallel: false);
+    if (!current()) return;
 
     SentryBootstrap.tagBootstrap(stage: 'async_done');
   }
@@ -406,8 +406,8 @@ class XboardModule {
     final decryptor = BootstrapDecryptor(
       aesKey: activeConfig.bootstrapAesKeyBytes,
     );
-    String apiEndpoint = activeConfig.devApiEndpoint;
-    String subscriptionEndpoint = activeConfig.devSubscriptionEndpoint;
+    String apiEndpoint = BootstrapPayload.normalizeEndpoint(activeConfig.devApiEndpoint);
+    var subscriptionSeeds = _factorySeed(activeConfig.devSubscriptionEndpoint);
     try {
       final local = await BootstrapLocalLoader(
         decryptor: decryptor,
@@ -416,7 +416,7 @@ class XboardModule {
       if (payload != null && payload.isValid) {
         _localPayload = payload;
         apiEndpoint = payload.apiUrls.first;
-        subscriptionEndpoint = payload.subscriptionUrls.first;
+        subscriptionSeeds = payload.subscriptionEndpoints;
       }
     } catch (e, s) {
       // 本地加载失败不阻塞（DD-2 / Property 1）；沿用 config 出厂 endpoint。
@@ -448,6 +448,7 @@ class XboardModule {
         SentryBootstrap.captureFromSdk(
           level.name,
           message,
+          proxyActive: _raceController?.vpnActive,
           error: error,
           stackTrace: stackTrace,
         );
@@ -491,9 +492,11 @@ class XboardModule {
 
     // step 6：写运行期值（DD-18，非 override）。fallback 兜底即 bootstrapReady=true。
     container.read(apiEndpointProvider.notifier).set(apiEndpoint);
-    container
-        .read(subscriptionEndpointProvider.notifier)
-        .set(subscriptionEndpoint);
+    final initialMirror = subscriptionSeeds
+        .map((e) => e.url)
+        .where(BootstrapPayload.isApiBase)
+        .firstOrNull;
+    container.read(subscriptionEndpointProvider.notifier).set(initialMirror ?? '');
     container.read(xboardSdkProvider.notifier).set(instance);
     _sessionNotifier = container.read(authStateProvider.notifier);
     _sessionNotifier!.bindSdkSessions(instance);
@@ -519,10 +522,15 @@ class XboardModule {
       var verifiedRoute = 0;
       _raceController = EndpointRaceController(
         probe: debugProbe, // 生产 null → 默认真实 Dio 探针；测试注入 fake。
-        onApiSwitch: (ep) {
+        applyApi: (ep) {
           try {
             instance.switchBaseUrl(ep);
-          } catch (_) {}
+            return instance.baseUrl == ep;
+          } catch (_) {
+            return false;
+          }
+        },
+        onApiSwitch: (ep) {
           container.read(apiEndpointProvider.notifier).set(ep);
           SentryBootstrap.tagEndpoint(current: ep); // DD-23 endpoint.current
           XbUpdateService.onApiAvailable(container);
@@ -559,9 +567,15 @@ class XboardModule {
       };
       _raceController!.beginApiInitialization();
       _raceController!.seedEndpoints(
-        _localPayload?.apiEndpoints ?? _factorySeed(activeConfig.devApiEndpoint),
-        _localPayload?.subscriptionEndpoints ?? _factorySeed(activeConfig.devSubscriptionEndpoint),
+        _localPayload?.apiEndpoints ?? [
+          if (BootstrapPayload.isApiBase(apiEndpoint)) BootstrapEndpoint(url: apiEndpoint),
+        ],
+        subscriptionSeeds,
       );
+      // Keep the initial local seed until a winner or a real invalidation.
+      recoveryRace.onSubscriptionReset = () {
+        container.read(subscriptionEndpointProvider.notifier).set('');
+      };
       _lifecycleObserver = XboardLifecycleObserver(
         raceController: _raceController!,
         onRecoverPending: () {
@@ -609,6 +623,7 @@ class XboardModule {
           // 残留上一账号的身份与会话数据（换号 / 退出客服信息不清问题，D9）。
           if (prev == AuthState.authenticated &&
               next != AuthState.authenticated) {
+            recoveryRace.cancelInitialApiProbe();
             if (_bootBusy) {
               _bootFailed = true;
               _bootCancel?.cancel('Session ended');

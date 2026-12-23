@@ -38,6 +38,15 @@ class XbExitIpNotifier extends Notifier<XbExitIpState> {
   int _generation = 0;
   bool _needsRefresh = true;
 
+  // Route changes still invalidate in-flight probes immediately. Repeated
+  // invalidations need not repaint the same pending or hidden state.
+  @override
+  bool updateShouldNotify(XbExitIpState previous, XbExitIpState next) =>
+      previous.loading != next.loading ||
+      previous.failed != next.failed ||
+      previous.networkChanged != next.networkChanged ||
+      previous.result != next.result;
+
   @override
   XbExitIpState build() {
     final supportIp = ref.watch(supportExitIpProvider);
@@ -50,6 +59,19 @@ class XbExitIpNotifier extends Notifier<XbExitIpState> {
       _modeDelay?.cancel();
       _probe?.cancel();
       if (attached) tracker.detach();
+    });
+    // A retained tab can be paused while the desktop window is still visible.
+    // Keep route invalidation active for support, but defer the network work.
+    ref.onCancel(_cancel);
+    ref.onResume(() {
+      scheduleMicrotask(() {
+        if (!ref.mounted || ref.isPaused || !_needsRefresh ||
+            _debounce?.isActive == true || _probe != null ||
+            !ref.read(appVisibleProvider)) {
+          return;
+        }
+        refresh(preserveResult: true);
+      });
     });
     ref.listen(isStartProvider, (_, _) => refresh());
     ref.listen(verifiedRouteEpochProvider, (_, _) => refresh(preserveResult: true));
@@ -127,7 +149,9 @@ class XbExitIpNotifier extends Notifier<XbExitIpState> {
 
   void _tryAutomaticProbe() {
     if (_modeDelay?.isActive == true || _debounce?.isActive == true) return;
-    if (ref.mounted && ref.read(appVisibleProvider)) unawaited(_run(_generation));
+    if (ref.mounted && !ref.isPaused && ref.read(appVisibleProvider)) {
+      unawaited(_run(_generation));
+    }
   }
 
   /// Automatic triggers coalesce. Manual retry is immediate.
@@ -140,7 +164,7 @@ class XbExitIpNotifier extends Notifier<XbExitIpState> {
     // Route changes remain pending while hidden. Visibility alone does not
     // invalidate a successful result; cancelled/failed rounds still need work.
     _cancel();
-    if (!ref.read(appVisibleProvider)) {
+    if (!ref.read(appVisibleProvider) || (!immediate && ref.isPaused)) {
       state = XbExitIpState(result: previousResult, networkChanged: changed);
       return;
     }

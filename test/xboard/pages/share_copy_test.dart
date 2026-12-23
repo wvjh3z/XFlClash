@@ -67,8 +67,75 @@ void _setup(WidgetTester tester, String brand, double width) {
 }
 
 void main() {
+  for (final (base, prefix) in [
+    ('https://site.test', 'https://site.test'),
+    ('https://site.test/', 'https://site.test'),
+    ('https://site.test/daishu', 'https://site.test/daishu'),
+    ('https://site.test/daishu/', 'https://site.test/daishu'),
+    ('https://site.test/daishu///', 'https://site.test/daishu'),
+    ('https://site.test/a%2Bb/v2/?old=1#test', 'https://site.test/a%2Bb/v2'),
+    ('http://[::1]:8080/sub/', 'http://[::1]:8080/sub'),
+  ]) {
+    test('website registration preserves the exact base: $base', () {
+      final site = XbOfficialSite(region: XbSiteRegion.china, name: '站点', base: Uri.parse(base));
+      expect(site.invitationText('AbC98'), '$prefix/account/create/?code=AbC98\n\n邀您使用，登录注册，然后下载APP即可用');
+      for (final invalid in [null, '', 'abc&key=1', 'a b', 'a' * 33]) {
+        expect(site.invitationText(invalid), isEmpty);
+      }
+    });
+  }
+
   for (final brand in ['brand_a', 'brand_b']) {
     for (final width in [390.0, 1100.0]) {
+      testWidgets('$brand $width 官网邀请分组、手动复制、换码与禁用', (tester) async {
+        _setup(tester, brand, width);
+        final writes = <String>[];
+        _clipboard(tester, (text) async {
+          writes.add(text);
+          if (writes.length == 1) throw PlatformException(code: 'denied');
+        });
+        var code = 'aB2';
+        var enabled = true;
+        final scope = ProviderContainer(overrides: [
+          inviteInfoProvider.overrideWith((_) async => XbInviteInfo(
+            code: code, registeredCount: 0, pendingYuan: 0, totalYuan: 0,
+            commissionRate: 10, commissionBalanceYuan: 0, accountBalanceYuan: 0,
+          )),
+          commissionRecordsProvider.overrideWith((_) async => []),
+          shareLinkProvider.overrideWith((_) async => _links),
+          officialSitesProvider.overrideWith((_) async => enabled ? [
+            XbOfficialSite(region: XbSiteRegion.overseas, name: '全球一站', base: Uri.parse('https://global.test')),
+            XbOfficialSite(region: XbSiteRegion.china, name: '国内站', base: Uri.parse('https://cn.test/daishu/')),
+          ] : []),
+        ]);
+        addTearDown(scope.dispose);
+        await tester.pumpWidget(UncontrolledProviderScope(
+          container: scope, child: const MaterialApp(home: InviteCommissionPage()),
+        ));
+        await tester.pumpAndSettle();
+        expect(find.text('官网邀请链接'), findsOneWidget);
+        expect(find.text('香港'), findsNothing);
+        expect(tester.getTopLeft(find.text('国内')).dy, lessThan(tester.getTopLeft(find.text('海外')).dy));
+        const label = '国内站邀请链接和邀请语';
+        await _tap(tester, label);
+        expect(writes.single, 'https://cn.test/daishu/account/create/?code=aB2\n\n邀您使用，登录注册，然后下载APP即可用');
+        expect(tester.widget<SelectableText>(find.byType(SelectableText)).data, writes.single);
+        await _tap(tester, label);
+        expect(writes.last, writes.first);
+        code = 'NewCode9';
+        scope.invalidate(inviteInfoProvider);
+        await tester.pumpAndSettle();
+        expect(find.text('已复制'), findsNothing);
+        await _tap(tester, '全球一站邀请链接和邀请语');
+        expect(writes.last, 'https://global.test/account/create/?code=NewCode9\n\n邀您使用，登录注册，然后下载APP即可用');
+        enabled = false;
+        scope.invalidate(officialSitesProvider);
+        await tester.pumpAndSettle();
+        expect(find.text('官网邀请链接'), findsNothing);
+        expect(_action('主要地址'), findsOneWidget);
+        expect(_action('邀请码'), findsOneWidget);
+      });
+
       testWidgets('$brand $width 邀请码未就绪时不提供普通下载链接', (tester) async {
         _setup(tester, brand, width);
         final writes = <String>[];

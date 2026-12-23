@@ -2,6 +2,13 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:dio/dio.dart' show InterceptorsWrapper;
+import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
+import 'package:flutter_xboard_sdk/src/core/auth/memory_token_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:fl_clash/xboard/sdk/xboard_service_impl.dart';
 import 'package:crisp_chat/crisp_chat.dart';
 import 'package:fl_clash/xboard/services/crisp_chat_driver.dart';
 import 'package:fl_clash/xboard/services/crisp_support_service.dart';
@@ -19,6 +26,7 @@ import 'package:fl_clash/xboard/models/xb_invite.dart';
 import 'package:fl_clash/xboard/models/xb_result.dart';
 import 'package:fl_clash/xboard/pages/legal_pages.dart' show PrivacyPage, TermsPage;
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/providers/account_refresh.dart';
 import 'package:fl_clash/xboard/providers/subscription_expiry.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
@@ -31,10 +39,46 @@ import 'package:fl_clash/xboard/widgets/xb_components.dart'
 import 'package:fl_clash/xboard/widgets/xb_plan_notice_card.dart';
 import '../../golden/golden_environment.dart' show loadGoldenFonts;
 
-class _MockService extends Mock implements XboardService {}
+class _MockService extends Mock implements XboardService {
+  @override
+  final Object officialSiteContext = Object();
+}
 class _DisplayService extends Mock implements XboardService, XboardDisplayReads {}
 
 class _MockCrispDriver extends Mock implements CrispChatDriver {}
+
+class _WebsiteLoopback extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    final roots = SecurityContext()..setTrustedCertificates('test/_fixtures/update_routing/localhost.crt');
+    return super.createHttpClient(roots)..findProxy = (uri) {
+      if (uri.host != '127.0.0.1') throw StateError('Non-loopback website');
+      return 'DIRECT';
+    };
+  }
+}
+
+class _SiteService extends XboardServiceImpl {
+  _SiteService(this.io, sdk.XBoardSDK instance) : super(sdk: instance);
+  final Zone io;
+  void Function()? afterResolve;
+
+  @override
+  Future<XbResult<int>> getCommissionRate() => io.run(super.getCommissionRate);
+
+  @override
+  Future<XbResult<Uri>> getOfficialSiteUrl({
+    required bool quickLogin,
+    required bool Function() isActive,
+    Future<XbOfficialSite?> Function(List<XbOfficialSite>)? select,
+  }) async {
+    final result = await io.run(() => super.getOfficialSiteUrl(
+      quickLogin: quickLogin, isActive: isActive, select: select,
+    ));
+    if (result.dataOrNull != null) afterResolve?.call();
+    return result;
+  }
+}
 
 class _FakeAuth extends AuthStateNotifier {
   _FakeAuth(this._initial);
@@ -98,6 +142,18 @@ Future<void> pumpMine(
 }
 
 void main() {
+  testWidgets('account cooldown changes only the refresh button', (tester) async {
+    await pumpMine(tester, auth: AuthState.authenticated, sub: _sub(total: 100, used: 10));
+    await tester.pumpAndSettle();
+    final title = find.text('我的').first;
+    final before = tester.widget(title);
+    final c = ProviderScope.containerOf(tester.element(title), listen: false);
+    c.read(accountCooldownProvider.notifier).start();
+    await tester.pump();
+    expect(find.text('刷新信息 60s'), findsOneWidget);
+    expect(tester.widget(title), same(before));
+    await tester.pumpWidget(const SizedBox());
+  });
   const gb = 1024 * 1024 * 1024;
   setUpAll(loadGoldenFonts);
   setUpAll(() => registerFallbackValue(() => true));
@@ -142,6 +198,259 @@ void main() {
 
   setUpAll(() => registerFallbackValue(CrispConfig(websiteID: 'test')));
 
+  for (final mode in [
+    'guest', 'signed', 'config', 'list', 'guest switch', 'switch back',
+    'pool', 'network', 'queued', 'during signing', 'handoff',
+  ]) {
+    final guest = mode.startsWith('guest');
+    testWidgets('real HTTPS website selection to external browser: $mode', (t) async {
+      SharedPreferences.setMockInitialValues({});
+      final instance = sdk.XBoardSDK.instance;
+      final requests = <String>[];
+      final headers = <({String path, String? auth, String? cookie})>[];
+      final signingBodies = <String>[];
+      final opened = <Uri>[];
+      final slow = Completer<void>();
+      late HttpServer server;
+      late String base;
+      late _SiteService service;
+      var retired = false;
+      void changePanel() {
+        retired = true;
+        if (mode == 'pool') {
+          instance.httpService.endpointCandidatesChanged();
+          retired = false;
+          instance.httpService.endpointCandidatesChanged();
+        } else if (mode == 'network') {
+          instance.httpService.resetEndpointHealth();
+        } else {
+          instance.switchBaseUrl('$base/backup');
+          instance.switchBaseUrl('$base/panel');
+        }
+      }
+      await t.runAsync(() => HttpOverrides.runWithHttpOverrides(() async {
+        server = await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0,
+          SecurityContext()
+            ..useCertificateChain('test/_fixtures/update_routing/localhost.crt')
+            ..usePrivateKey('test/_fixtures/update_routing/localhost.key'));
+        base = 'https://127.0.0.1:${server.port}';
+        server.listen((r) async {
+          final body = await utf8.decoder.bind(r).join();
+          final path = r.uri.path;
+          final login = path == '/panel/api/v1/user/getQuickLoginUrl';
+          final account = path == '/panel/api/v1/user/invite/fetch';
+          requests.add('${r.method} ${r.uri}');
+          // A socket callback can run during tester.pump. Assert in the test
+          // zone after the operation, never from the HTTP server's zone.
+          headers.add((path: path, auth: r.headers.value('authorization'), cookie: r.headers.value('cookie')));
+          r.response.headers.contentType = ContentType.json;
+          if (account) {
+            r.response.write('{"status":"success","data":{"codes":[],"stat":[0,0,0,10,0]}}');
+          } else if (login) {
+            if (mode == 'during signing') changePanel();
+            signingBodies.add(body);
+            r.response.write(jsonEncode({
+              'status': 'success', 'data': 'https://default.invalid/#/login?verify=oneTime&redirect=dashboard',
+            }));
+          } else if (path.endsWith('/comm/config')) {
+            if (mode == 'config') changePanel();
+            r.response.write('{"status":"success","data":{"app_url":"https://default.invalid/"}}');
+          } else if (path.endsWith('/official-sites')) {
+            if (mode == 'list') changePanel();
+            r.response.write(jsonEncode({
+              'status': 'success',
+              'data': {
+                'enabled': true,
+                'sites': {
+                  'china': [{'name': '慢站', 'url': '$base/slow'}],
+                  'hong_kong': [{'name': '香港站', 'url': '$base/site///'}],
+                  'overseas': [],
+                },
+              },
+            }));
+          } else {
+            if (path == '/slow/') await slow.future;
+            if (path == '/site/' && ['guest switch', 'switch back', 'pool', 'network'].contains(mode)) {
+              changePanel();
+            }
+            r.response.headers.contentType = ContentType.html;
+            r.response.write('<!doctype html><html><head><meta name="site-base-path" content="/">'
+                '<meta name="site-release" content="1234567890abcdef"></head><body>ok</body></html>');
+          }
+          await r.response.close();
+        });
+        await instance.initialize('$base/panel', customStorage: MemoryTokenStorage());
+        instance.httpService.configureEndpointRecovery(
+          candidates: () => [if (!retired || mode != 'pool') '$base/panel', '$base/backup'],
+          onSuccess: instance.switchBaseUrl,
+        );
+        if (!guest) await instance.saveToken('fixture');
+        if (mode == 'queued') {
+          // Interleave after request construction but before the SDK transport guard.
+          // ignore: deprecated_member_use
+          instance.httpService.dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+            if (options.path.endsWith('/getQuickLoginUrl')) changePanel();
+            handler.next(options);
+          }));
+        }
+        service = _SiteService(Zone.current, instance);
+        if (mode == 'handoff') service.afterResolve = changePanel;
+      }, _WebsiteLoopback()));
+      try {
+        await pumpMine(t, auth: guest ? AuthState.unauthenticated : AuthState.authenticated,
+          sub: _sub(total: gb, used: 0), service: service, siteLauncher: (url) async {
+            opened.add(url);
+            return true;
+          });
+        final trigger = find.text('打开官网');
+        await t.ensureVisible(trigger);
+        await t.tap(trigger);
+        var sawSuccess = false;
+        for (var n = 0; n < 300 && opened.isEmpty; n++) {
+          await t.pump(const Duration(milliseconds: 16));
+          if (find.text('探测到快速可达官网').evaluate().isNotEmpty) sawSuccess = true;
+          if (find.text('暂时无法访问官网').evaluate().isNotEmpty ||
+              (requests.contains('GET /site/') && trigger.evaluate().isNotEmpty)) {
+            break;
+          }
+          await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        }
+        for (final header in headers) {
+          final authenticated = header.path == '/panel/api/v1/user/getQuickLoginUrl' ||
+              header.path == '/panel/api/v1/user/invite/fetch';
+          expect(header.auth, authenticated ? 'Bearer fixture' : isNull, reason: header.path);
+          expect(header.cookie, isNull, reason: header.path);
+        }
+        for (final body in signingBodies) {
+          expect(jsonDecode(body), {'redirect': 'dashboard'});
+        }
+        if (mode != 'guest' && mode != 'signed') {
+          await t.pump(const Duration(milliseconds: 500));
+          expect(find.text('暂时无法访问官网'), findsOneWidget);
+          if (mode == 'config' || mode == 'list') {
+            expect(requests, isNot(contains('GET /site/')));
+          } else {
+            expect(requests, contains('GET /site/'));
+          }
+          if (mode != 'pool') expect(retired, isTrue);
+          expect(opened, isEmpty, reason: mode);
+          expect(requests.where((e) => e.startsWith('POST')),
+              hasLength(mode == 'during signing' || mode == 'handoff' ? 1 : 0));
+          return;
+        }
+        expect(opened.map((uri) => uri.toString()), [
+          '$base/site/${guest ? '' : '#/login?verify=oneTime&redirect=dashboard'}',
+        ], reason: '$requests');
+        expect(sawSuccess, isTrue);
+        expect(requests, contains('GET /panel/api/v1/guest/official-sites'));
+        expect(requests, contains('GET /site/'));
+        expect(requests.where((e) => e.contains('verify')), isEmpty);
+        expect(requests.where((e) => e.startsWith('POST')), [
+          if (!guest) 'POST /panel/api/v1/user/getQuickLoginUrl',
+        ]);
+        if (!guest) {
+          expect(requests.indexOf('POST /panel/api/v1/user/getQuickLoginUrl'),
+              greaterThan(requests.indexOf('GET /site/')));
+        }
+        await t.pumpAndSettle();
+      } finally {
+        slow.complete();
+        await t.pumpWidget(const SizedBox());
+        await t.runAsync(() async {
+          instance.dispose();
+          await server.close(force: true);
+        });
+      }
+    });
+  }
+
+  for (final leave in ['covered', 'background']) {
+    testWidgets('官网检测离开时丢弃迟到结果：$leave', (t) async {
+      final service = _MockService();
+      final pending = Completer<XbResult<Uri>>();
+      var opens = 0;
+      when(() => service.getOfficialSiteUrl(quickLogin: false,
+          isActive: any(named: 'isActive'), select: any(named: 'select'))).thenAnswer((_) => pending.future);
+      await pumpMine(t, auth: AuthState.unauthenticated, service: service,
+          siteLauncher: (_) async { opens++; return true; });
+      final trigger = find.text('打开官网');
+      await t.ensureVisible(trigger);
+      await t.tap(trigger);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 350));
+      final nav = Navigator.of(t.element(find.text('正在检测官网')));
+      if (leave == 'covered') {
+        unawaited(nav.push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('另一页')))));
+      } else {
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      }
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      pending.complete(XbSuccess(Uri.parse('https://site.test/')));
+      if (leave == 'covered') {
+        expect(find.text('另一页'), findsOneWidget);
+        nav.pop();
+      } else {
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      }
+      await t.pumpAndSettle();
+      expect(opens, 0);
+      expect(trigger, findsOneWidget);
+    });
+  }
+
+  for (final width in [320.0, 1100.0]) {
+    testWidgets('官网检测取消、失败重试与浏览器拒绝 $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 900);
+      addTearDown(t.view.reset);
+      final service = _MockService();
+      final gate = Completer<XbResult<Uri>>();
+      final url = Uri.parse('https://site.test/');
+      var attempts = 0, launches = 0;
+      late bool Function() active;
+      when(() => service.getOfficialSiteUrl(quickLogin: false,
+          isActive: any(named: 'isActive'), select: any(named: 'select'))).thenAnswer((call) async {
+        active = call.namedArguments[#isActive] as bool Function();
+        attempts++;
+        if (attempts == 1) return gate.future;
+        if (attempts == 2) {
+          final select = call.namedArguments[#select] as Future<XbOfficialSite?> Function(List<XbOfficialSite>);
+          await select([]);
+          return const XbFailure(XbUnexpected('site', 'unavailable'));
+        }
+        return XbSuccess(url);
+      });
+      await pumpMine(t, auth: AuthState.unauthenticated, service: service,
+          siteLauncher: (_) async => ++launches > 1);
+      Future<void> tap(String caption) async {
+        await t.ensureVisible(find.text(caption));
+        await t.tap(find.text(caption));
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 350));
+      }
+      await tap('打开官网');
+      expect(active(), isTrue);
+      await tap('取消');
+      expect(active(), isFalse);
+      gate.complete(XbSuccess(url));
+      await t.pumpAndSettle();
+      expect(launches, 0);
+      await tap('打开官网');
+      await t.pumpAndSettle();
+      expect(find.text('暂时无法访问官网'), findsOneWidget);
+      expect(find.text('手动选站'), findsNothing);
+      await tap('重新检测');
+      await t.pumpAndSettle();
+      expect(find.text('未能打开系统浏览器，请重新检测。'), findsOneWidget);
+      await tap('重新检测');
+      await t.pumpAndSettle();
+      expect(launches, 2);
+      expect(attempts, 4);
+      expect(find.text('打开官网'), findsOneWidget);
+    });
+  }
+
   for (final days in <int?>[5, 0, null, -1]) {
     for (final guest in [true, false]) {
     testWidgets('official site row opens externally once, guest=$guest', (t) async {
@@ -149,13 +458,18 @@ void main() {
       final gate = Completer<XbResult<Uri>>();
       var calls = 0;
       final launched = <Uri>[];
-      when(() => service.getOfficialSiteUrl(quickLogin: !guest, isActive: any(named: 'isActive')))
+      when(() => service.getOfficialSiteUrl(quickLogin: !guest, isActive: any(named: 'isActive'),
+          select: any(named: 'select')))
           .thenAnswer((_) { calls++; return gate.future; });
       await pumpMine(t, auth: guest ? AuthState.unauthenticated : AuthState.authenticated,
         sub: _sub(total: gb, used: 0), service: service, siteLauncher: (uri) async { launched.add(uri); return true; });
       final open = find.text('打开官网');
       await t.ensureVisible(open); await t.tap(open); await t.pump();
-      await t.tap(find.text('正在打开官网…')); await t.pump(); expect(calls, 1);
+      await t.pump(const Duration(milliseconds: 350));
+      expect(find.text('正在检测官网'), findsOneWidget);
+      expect(find.text('检测到快速可达官网时，将自动在浏览器打开。'), findsOneWidget);
+      expect(find.text('手动选站'), findsNothing);
+      expect(calls, 1);
       final url = Uri.parse('https://site.example/');
       gate.complete(XbSuccess(url)); await t.pumpAndSettle();
       expect(launched,[url]); expect(open,findsOneWidget);

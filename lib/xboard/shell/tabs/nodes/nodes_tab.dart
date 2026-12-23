@@ -12,7 +12,7 @@ import '../../../providers/subscription_sync_status.dart';
 import '../../../providers/xboard_connectivity_provider.dart';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, ValueListenable;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:fl_clash/xboard/providers/subscription_expiry.dart';
@@ -31,6 +31,7 @@ import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbGradientAction, X
 import '../../../../ui/icons/icons.dart'
     show AppGlyphs, Glyph, GlyphIcon, GlyphPolyline, GlyphRole, GlyphVertex;
 import '../../adapters/xb_nodes_adapter.dart';
+import '../../adapters/xb_layout_adapter.dart' show xbWindowVisibleProvider;
 import '../../adapters/xb_group_tabs.dart';
 import '../../widgets/xb_responsive.dart';
 import '../../widgets/xb_login_progress.dart';
@@ -306,6 +307,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
 
   @override
   Widget build(BuildContext context) {
+    setThrottleVisible(TickerMode.valuesOf(context).enabled && ref.watch(xbWindowVisibleProvider));
     ref.listen<AuthState>(authStateProvider, (previous, next) {
       if (previous != next) {
         setState(() {
@@ -379,7 +381,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
       final phase = ref.watch(nodeReadPhaseProvider);
       if (phase == NodeReadPhase.storageFull) {
         return _emptyShell(const XbEmptyState(
-          icon: Icons.storage,
+          glyph: AppGlyphs.dns,
           title: '本机存储空间不足',
           description: '请释放空间后刷新节点。若仍失败，请完全退出客户端后重新打开。',
         ));
@@ -388,7 +390,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
         final restarting = ref.watch(xbCoreResumingProvider);
         return _emptyShell(
           XbEmptyState(
-            icon: Icons.link_off,
+            glyph: AppGlyphs.wifiOff,
             title: restarting ? '正在重启代理内核' : '代理内核未连接',
             description: restarting ? '请稍候，恢复后即可刷新线路。' : '请重启代理内核，恢复后即可刷新线路。',
             action: const XbCoreRestartAction(primary: true),
@@ -399,7 +401,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
       if ((phase == NodeReadPhase.waitingForCore || phase == NodeReadPhase.coreUnavailable) &&
           ref.watch(subscriptionCoreDisconnectedProvider)) {
         return _emptyShell(const XbEmptyState(
-          icon: Icons.link_off,
+          glyph: AppGlyphs.wifiOff,
           title: '代理内核未连接',
           description: '请重启代理内核，恢复后即可刷新线路。',
         ));
@@ -427,7 +429,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
       }
       if (phase == NodeReadPhase.applying) {
         return _emptyShell(const XbEmptyState(
-          icon: Icons.sync,
+          glyph: AppGlyphs.sync,
           title: '正在应用线路配置',
           description: '线路就绪后即可连接。',
         ));
@@ -436,7 +438,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
           profile.hasError || profile.isLoading) {
         final loading = phase == NodeReadPhase.loading || (phase != NodeReadPhase.failed && profile.isLoading);
         return _emptyShell(XbEmptyState(
-          icon: loading ? Icons.sync : Icons.cloud_off,
+          glyph: loading ? AppGlyphs.sync : AppGlyphs.cloudSync,
           title: loading ? '正在获取线路' : '线路暂未同步',
           description: loading ? '请稍候，正在获取当前账号的线路。' : '请检查网络后刷新节点。',
         ));
@@ -454,7 +456,7 @@ class _NodesTabState extends ConsumerState<NodesTab>
     }
     if (view.isGlobal && entries.single.nodes.isEmpty) {
       return _emptyShell(const XbEmptyState(
-        icon: Icons.cloud_off,
+        glyph: AppGlyphs.cloudDownload,
         title: '当前无可用线路',
         description: '请刷新线路后重试。',
       ));
@@ -574,7 +576,7 @@ class _NodesHeader extends ConsumerWidget {
     this.showRestart = true,
     this.onRefresh,
     this.refreshing = false,
-    this.cooldownSec = 0,
+    this.cooldownSec,
     this.group,
     this.strip,
   });
@@ -582,7 +584,7 @@ class _NodesHeader extends ConsumerWidget {
   final bool showRestart;
   final VoidCallback? onRefresh;
   final bool refreshing;
-  final int cooldownSec;
+  final ValueListenable<int>? cooldownSec;
   final XbGroupSummary? group;
   final Widget? strip;
 
@@ -658,7 +660,7 @@ class _NodesHeader extends ConsumerWidget {
                         _NodesRefreshAction(
                           onRefresh: onRefresh,
                           refreshing: refreshing,
-                          cooldownSec: cooldownSec,
+                          cooldownSec: cooldownSec!,
                         ),
                       ],
                     ),
@@ -669,7 +671,7 @@ class _NodesHeader extends ConsumerWidget {
               _NodesRefreshAction(
                 onRefresh: onRefresh,
                 refreshing: refreshing,
-                cooldownSec: cooldownSec,
+                cooldownSec: cooldownSec!,
               ),
           ],
         ),
@@ -684,15 +686,20 @@ class _NodesRefreshAction extends StatelessWidget {
   const _NodesRefreshAction({
     required this.onRefresh,
     this.refreshing = false,
-    this.cooldownSec = 0,
+    required this.cooldownSec,
   });
 
   final VoidCallback onRefresh;
   final bool refreshing;
-  final int cooldownSec;
+  final ValueListenable<int> cooldownSec;
   @override
-  Widget build(BuildContext context) {
-    final cooling = !refreshing && cooldownSec > 0;
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: cooldownSec,
+    builder: (context, seconds, _) => _button(context, seconds),
+  );
+
+  Widget _button(BuildContext context, int seconds) {
+    final cooling = !refreshing && seconds > 0;
     return XbNodeCapsuleAction(
       surfaceKey: const ValueKey('node-refresh-press-surface'),
       glyph: AppGlyphs.refresh,
@@ -703,12 +710,12 @@ class _NodesRefreshAction extends StatelessWidget {
       description: refreshing
           ? '刷新中…'
           : cooling
-          ? '刷新节点 ${cooldownSec}s'
+          ? '刷新节点 ${seconds}s'
           : '刷新节点',
       onTap: refreshing ? null : onRefresh,
       busy: refreshing,
       cooling: cooling,
-      countdownSeconds: cooling ? cooldownSec : null,
+      countdownSeconds: cooling ? seconds : null,
     );
   }
 }

@@ -704,10 +704,14 @@ class XboardSubscriptionService {
         ? _captureWinnerRecorder()
         : _onWinnerHost;
     _downloadCancel = CancelToken();
+    final endpoints = _endpoints;
     final result = await _encrypted.fetchWithFailOver(
       originalUrl,
       candidateHosts: _candidates(),
-      endpoints: _endpoints?.call(),
+      endpoints: endpoints?.call(),
+      mayStart: endpoints == null
+          ? null
+          : (endpoint) => _isCurrent(revision) && endpoints().contains(endpoint),
       vpnActive: vpnActive,
       cancelToken: _downloadCancel,
     );
@@ -719,7 +723,7 @@ class XboardSubscriptionService {
     }
 
     return _applyCandidate(_ValidationCandidate(
-      bytes: result.yamlBytes!, winnerHost: _hostOf(result.winnerUrl),
+      bytes: result.yamlBytes!, winnerHost: result.winnerEndpoint ?? _hostOf(result.winnerUrl),
       vpnActive: vpnActive, recordWinner: recordWinner,
       owner: ownerHash, revision: revision,
     ), replay: false);
@@ -1057,14 +1061,12 @@ class XboardSubscriptionService {
     EncryptedSubscriptionFailure.unknown => XbSyncOutcome.failed,
   };
 
-  /// 从命中的加密订阅 URL 还原候选 host（`scheme://host[:port]`，对齐竞速候选形态）。
+  /// Only the original-URL fallback lacks a configured mirror.
   String? _hostOf(String? url) {
     if (url == null) return null;
     final uri = Uri.tryParse(url);
-    if (uri == null || uri.host.isEmpty) return null;
-    return uri.hasPort
-        ? '${uri.scheme}://${uri.host}:${uri.port}'
-        : '${uri.scheme}://${uri.host}';
+    if (uri == null || uri.host.isEmpty || !{'http', 'https'}.contains(uri.scheme)) return null;
+    return uri.origin;
   }
 
   Future<String> _currentUserIdHash() async {

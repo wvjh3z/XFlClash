@@ -13,7 +13,12 @@ library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'package:fl_clash/providers/app.dart' show isMobileViewProvider;
+import 'package:fl_clash/providers/app.dart' show appVisibleProvider, isMobileViewProvider;
+
+/// Window visibility is independent of the retained tab's TickerMode.
+final xbWindowVisibleProvider = Provider.autoDispose<bool>(
+  (ref) => ref.watch(appVisibleProvider),
+);
 
 /// 形态 A 响应式 gate：转发 FlClash `isMobileViewProvider`。
 ///

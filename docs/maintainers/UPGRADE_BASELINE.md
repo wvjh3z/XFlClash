@@ -163,11 +163,13 @@ B+ 保留 [lib/main.dart](../../lib/main.dart) 的 `main()` 为唯一正式入�
 <a id="f02"></a>
 ### F02 Bootstrap、缓存与fallback
 
-**启动四个观测点**：分开记录本地候选、SDK 初始化结果、控制器已验证赢家和实际读取地址。`bootstrapReady` 先于冷恢复完成；`seedEndpoints` 只播种，不把候选第一项认作已验证赢家。`onApiSwitch` 捕获 `switchBaseUrl` 异常后仍可写 `apiEndpointProvider`。负控：让地址切换抛错，核对 UI 状态、`sdk.baseUrl` 和 F15 的 `isApiReadyFor`，不要只看通知或日志就断言新地址已生效。
+**启动四个观测点**：分开记录本地候选、SDK 初始化结果、控制器已验证赢家和实际读取地址。`bootstrapReady` 先于冷恢复完成；`seedEndpoints` 只播种，不把候选第一项认作已验证赢家。工作区先通过 `applyApi` 设置并回读 `sdk.baseUrl`，再由 `onApiSwitch` 发布。负控：分别模拟切换抛错和未生效，核对控制器、`apiEndpointProvider`、SDK 与 F15 的 `isApiReadyFor`。
 
-**本地双失效**：损坏缓存尝试删除，再读品牌 fallback。两者都不可用时，模块仍尝试以配置中的开发端点初始化 SDK，可能 `ready=true`；`_factorySeed` 只把 HTTPS、有主机且不含用户信息的出厂地址加入相应候选。不要套用到[解密后的 payload](../../lib/xboard/models/bootstrap_payload.dart)：`decryptAndValidate` 要求 envelope 版本至少 1、解密和解析通过、规范化后两组各有非空地址，不证明 URL 合法或可达。若同步阶段未建竞速控制器，异步阶段直接返回，不补建 SDK。
+**本地双失效**：损坏缓存尝试删除，再读品牌 fallback。两者都不可用时，模块仍尝试以配置中的开发端点初始化 SDK，可能 `ready=true`；面板按 `isApiBase` 核对显式 HTTP(S) 入口，订阅出厂地址仍由 `_factorySeed` 限制为 HTTPS。对[解密后的 payload](../../lib/xboard/models/bootstrap_payload.dart)，`decryptAndValidate` 要求 envelope 版本至少 1、解密和解析通过、规范化后至少有一个合格 API 地址和一个非空订阅入口，不证明可达。若同步阶段未建竞速控制器，异步阶段直接返回，不补建 SDK。
 
-**退出时的取消边界**：[模块](../../lib/xboard/xboard_module.dart)观察到已认证会话结束时，将在途启动轮标记失败并请求取消。有效远端配置在写入后、播种前检查取消及当前控制器；一旦开始等待 API 竞速，返回后到订阅竞速之间没有第二次取消检查。验收时分别观察已发操作和其结果能否生效。
+**异常配置和回执**：用 `bootstrap_async_phase_test.dart` 检查缓存首项无效时跳到合格镜像或留空。用 `endpoint_race_controller_http_test.dart` 验证查询、片段、点段及损坏编码的镜像没有请求、首选或可用回调；`encrypted_subscription_service_test.dart` 验证全部无效时不回退原站。SDK `test/core/http/login_recovery_test.dart` 让首入口返回 503，备用返回带凭据的内层失败或冲突，必须终止且不提升地址、不记恢复；对照无标记和双层成功回执。
+
+**退出时的取消边界**：[模块](../../lib/xboard/xboard_module.dart)观察到已认证会话结束时，将在途启动轮标记失败并请求取消。工作区 `raceStartup` 在切换地区、提交结果和启动下一组探针前检查启动轮归属。已发探针仍可能完成，不回滚已播种的公共配置。远端 API 探测等待期间若订阅选择已由新网络或真实下载接管，旧轮不再重启订阅竞速。另验无远端结果时并行两组的取消。
 
 **持久化分开核对**：本地缓存和 next URL 列表是两次独立写入，`writeCache`、`writeNextBootstrapUrls` 不核实偏好写入的布尔回执。分别注入首次写失败、第二次写失败和两次之间退出，重启核对读到的 payload、镜像顺序及已撤回地址；本轮可用不代表下轮仍可用。
 
@@ -185,11 +187,27 @@ B+ 保留 [lib/main.dart](../../lib/main.dart) 的 `main()` 为唯一正式入�
 <a id="f03"></a>
 ### F03 API竞速、换址与异常恢复
 
+隔离负控：同 URL 同时出现在面板和订阅池时，面板冷却不阻断订阅探测。首次选址和同址确认不计数；两池分别累积 4 次切换，只更新一池，下一次切换仅未变池达到 5 次。换网重置两池，超过 30 分钟的记录不参与计数。用[回环启动测试](../../test/xboard/bootstrap_async_phase_test.dart)双向验证远端单池更新不打断另一池，订阅失效即清空 Provider；用[控制器测试](../../test/xboard/services/endpoint_race_controller_test.dart)验证重复配置、失效结果及取消后只补测未完成池。
+
+带路径 API：用 [HTTPS 回环用例](../../test/xboard/services/endpoint_catalog_recovery_test.dart) 核对 `/dsapi`、`/omoapi`、多层转义路径、同域前缀间 503 换址和独立冷却；游客探针、登录、版本及公开目录不得携带旧账号凭据，订阅和公告仍要鉴权，订单不重发。另验混合候选、全无效配置和无缓存首启尾斜杠归一化。
+
+工作区补验：重复 URL 按首个地区去重；同域不同前缀与 IPv6 端口分别验下载命中和下次优先级。原订阅自定义端口不传给未声明端口的镜像。用损坏路径编码和无效地址验证后续候选仍可用；同组两路挂起及跨区等待时撤回候选，核对未开始的旧请求不会发出，撤回后重加也不接收旧轮地址记忆。
+
+兼容切换的并发验收覆盖串行探测和完整竞速交界：首个地址失败、兜底探针挂起时并发调用，单地址场景一共只发两次探测；换网后则允许立即开始新轮。
+
+**恢复判定**：订阅、公告、版本检查各自从握手断连开始验证；备用返回 HTTP 200 但面板解析抛错时，不提升地址、不记录恢复。仅未知字段的订阅、缺失公告列表和内层失败须保留原缓存，与合法无套餐、有效空列表分开验。SDK `login_recovery_test.dart` 核对单前缀大小写和分隔空白规范化、重复前缀拒绝、条件保存后实际鉴权头。混合池可切至已列出的 HTTP 地址，纯 HTTPS 池不生成 HTTP。原订阅 URL 有空段、点段、坏转义时验零派发；无效镜像与超时并存时验有效地址自动重试且只落地一次。
+
+**数据与缓存负控**：在 `endpoint_catalog_recovery_test.dart` 核对失败公告保留旧快照、成功空列表清除快照、失败或空对象订阅不覆盖套餐且不返回链接、真实无套餐仍能识别。另验前后有空白的空 Bearer 不触发切址；`encrypted_subscription_service_test.dart` 核对转义前缀、令牌和查询的实际派发路径。
+
+**握手提前断连（工作区）**：双品牌 API 仍允许不受信任的证书。升级 Dart/Dio 时用 SDK `test/core/http/handshake_recovery_test.dart` 复查真实握手中断的异常映射、HTTPS 备用、冷却、严格校验与订单写入负控；核对客户端恢复面包屑和最终告警只附本轮诊断。67 发行引用未包含此变更。
+
 **三种选择不能互换**：`raceApi` 和 `raceSubscription` 都探游客配置；VPN 无效时全组并发，有效时先海外、全败才轮到中国及未知。手动 `recheckApi` 则按地区排序去重后一次并发，默认等 10 秒，不分两轮。SDK 对允许恢复的请求优先尝试仍在候选内的当前地址，再按地区顺序串行，每个可用地址至多一次；登录和验券 POST 可恢复，生成邀请码等写入即使是 GET 也不重放。默认总计/单址 30/5 秒，`getSubscribe` 为 60/10 秒，与 F05 登录等待和 F06 文件下载分开计时。见[重试契约](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONTRACTS.md#重试和端点切换)。
 
-**候选撤回与冷却**：API 地址、顺序或地区改变时使旧恢复轮失效，移除已撤地址的选择和健康记录；普通竞速排除入口冷却项，未测全不能据失败报整组不可用。验证窗口可重探冷却地址。SDK 在交给底层适配器前再验候选、URI、会话和操作有效性；已证实未派发的拒绝按取消处理，已派发写操作不因换址重发或撤回。升级要分别卡住派发前、响应前和 SDK 已选新址三个时点。另数独立探针的派发：换池前已取出兜底组的旧轮，海外全败后仍可向已撤下地址发探针；旧结果失效不等于请求未发。
+**候选撤回与冷却**：API 地址、顺序或地区改变时使旧恢复轮失效，移除已撤地址的选择和健康记录；普通竞速排除入口冷却项，未测全不能据失败报整组不可用。验证窗口可重探冷却地址。SDK 在交给底层适配器前再验候选、URI、会话和操作有效性；已证实未派发的拒绝按取消处理，已派发写操作不因换址重发或撤回。升级要分别卡住派发前、响应前和 SDK 已选新址三个时点。工作区另验 API 和订阅换池后旧轮不启动兜底组、竞速途中首个回包地址进入冷却后其他健康地址仍可胜出、A→B→A 后迟到请求不改选址。兼容切换另验换网后新轮无需等旧轮，旧轮完成不释放新锁。
 
-**探针与界面**：`23d710c5` 对成功标志只排除 `success=false` 和 `status=fail`，正式版按下述规则正向验值。另查[重定向负控](../../test/xboard/services/endpoint_catalog_recovery_test.dart)与[HTML 及迟到响应](../../test/xboard/services/endpoint_race_controller_test.dart)。[首页提示](../../lib/xboard/widgets/xb_panel_notice.dart)优先展示明确离线，其次是五分钟内的面板探测失败，再回到原有提示。手动重检受当前路由与可见页约束；提示过期本身不发请求。见[切页与过期测试](../../test/xboard/widgets/xb_panel_notice_test.dart)。
+**探针与界面**：`23d710c5` 对成功标志只排除 `success=false` 和 `status=fail`，正式版按下述规则正向验值。另查[重定向负控](../../test/xboard/services/endpoint_catalog_recovery_test.dart)与[HTML 及迟到响应](../../test/xboard/services/endpoint_race_controller_test.dart)。[首页提示](../../lib/xboard/widgets/xb_panel_notice.dart)优先展示明确离线。工作区用[提示组件测试](../../test/xboard/widgets/xb_panel_notice_test.dart)验首次失败静默、5 秒补测、连续失败后橙色“服务连接异常”、手动失败即时反馈、30/60/120 秒有限复查及五分钟过期。覆盖切页中断、前后台、SDK 成功、部分冷却、换池迟到与手动复用；确认没有订阅或网络恢复联动。用[首页测试](../../test/xboard/shell/tabs/home_tab_test.dart)验标题栏原有提示恢复和正文位置不变。
+
+补验[初始网络通知](../../test/xboard/services/xboard_network_observer_test.dart)：启动失败后 300 毫秒重复失败不告警，原定 5 秒补测仍执行。提示组件分首次、已告警两阶段验证全冷却续查、分批恢复与永久冷却上限；手动重试需一次补齐冷却或 VPN 后备候选，原请求不重复，切页取消后旧结果无效、剩余复查仍可继续。
 
 **既有接线**：从 `23d710c5` 至 A62/B63 和当前主线，只有形态 A 在 [XboardModule](../../lib/xboard/xboard_module.dart) 监听[已确认的节点变更](../../lib/xboard/shell/adapters/xb_confirmed_route.dart)。仅同一 Profile 和模式下连续两次有效回读的叶名不同才算变更；经过空值、换模式或换 Profile 会重置。变更后，在 VPN 有效且有候选的条件下合并 300ms 仅重竞速 API，不全量重置健康记录，也不重取 Bootstrap。验证成功可解除胜出来源的传输冷却，保留路由冷却；成功验证的网络世代为可见页的只读失败补读提供信号，不重放支付等写操作。
 
@@ -237,6 +255,10 @@ A66/B66 后，双品牌各平台按账号登录、套餐信息、代理内核、
 
 登录连接失败的手动线路重检复用[LoginSheet](../../lib/xboard/shell/sheets/login_sheet.dart)与[EndpointRaceController.recheckApi](../../lib/xboard/services/endpoint_race_controller.dart)，只调用游客配置GET，保留输入，成功后仍由用户提交登录；F02提供候选来源，F03负责竞速及SDK分层冷却，切网或恢复前台发起新竞速会使旧轮失效，单纯退后台不取消该轮。回归见[手动探测](../../test/xboard/services/manual_api_recheck_test.dart)、[登录页](../../test/xboard/shell/sheets/login_recheck_test.dart)及[失效轮次接管](../../test/xboard/shell/sheets/login_recheck_round_test.dart)，后者验证重开和编辑输入时的迟到结果，不验证系统生命周期；范围和状态见 Docs 契约及 STATUS。品牌自有入口，不新增底座接缝。
 
+首探补测负控：在启动探测前、进行中以及手动轮仍在途但启动阶段已结束时取消。保持网络、候选和前后台不变，分别验关闭登录弹窗、修改输入、连续换手、补测失败、退出登录；未确认地址只补一轮面板探测，已确认地址不追加探测。旧结果不得回写，新请求不重放登录或订阅。另用[版本检查](../../test/xboard/services/xb_update_service_test.dart)确认早期检查等待新赢家，成功后只读一次版本。
+
+用[回环 HTTP](../../test/xboard/services/endpoint_race_controller_http_test.dart)让两个入口均返回 503，确认全冷却补测只发匿名游客请求，仅恢复赢家且保留登录路由冷却；部分冷却时只探可用入口。用[网络观察器](../../test/xboard/services/xboard_network_observer_test.dart)覆盖 300 毫秒防抖，配合版本检查验证换网、换池时旧成功不能释放等待，最新轮成功只查一次版本、失败不发版本请求。无人接管、空池和连续换池见手动探测测试。
+
 - **归类／要求**：自有+平台存储依赖。用户要求：修复登录保存失败和退出转圈；维护约束：落盘失败不得伪装登录成功，旧会话迟到结果不能写入新会话。 决定出处：REQ-OTHER（见文末）。
 - **原版0.9.2**：原版没有Xboard登录；[lib/common/preferences_store.dart · AtomicFilePreferencesStore](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/common/preferences_store.dart)及[lib/common/path.dart · AppPath](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/common/path.dart)仍影响宿主偏好目录。
 - **当前品牌实现**：[AuthStateNotifier._endSession](../../lib/xboard/providers/auth_state_provider.dart)协调清理；[lib/xboard/sdk/secure_storage_token_storage.dart](../../lib/xboard/sdk/secure_storage_token_storage.dart)负责持久读写/恢复；[AuthSessionSnapshot](https://github.com/wvjh3z/Xboard_sdk/blob/main/lib/src/core/auth/auth_session.dart)提供会话revision快照供调用方隔离旧结果。主动退出区分即时停用与延后磁盘清理；后者失败可在游客页提示，不代表旧会话仍可使用。SDK 登录优先取 `auth_data`，仅 null 回退 `token`；空串失败。返回值可能带 `Bearer `，条件保存时才去掉精确前缀。
@@ -252,7 +274,7 @@ A66/B66 后，双品牌各平台按账号登录、套餐信息、代理内核、
 
 **降级拦截在触发层（工作区修复，非 A62/B63）**：[模块](../../lib/xboard/xboard_module.dart)在安装认证跃迁监听后补查一次冷恢复。[SubscriptionTriggers._fireSyncContainer](../../lib/xboard/services/subscription_triggers.dart) 在 F01 降级且交互代次不等于当前会话代次时跳过自动 `sync`，包括离线后同会话补发及 Android 回前台；资料刷新仍按各自门禁执行。交互登录、[节点标题手动刷新](../../lib/xboard/shell/tabs/nodes/nodes_tab.dart)及付款完成可同步；首页和「我的」资料按钮不等于节点刷新。此门禁不取消已排重试，也不禁止端口重选；非延迟登录的 `onVerifiedNetwork` 仍可通过 `recoverNetwork` 重试本会话已有的传输失败。并看[降级×交互触发正反控](../../test/xboard/services/subscription_triggers_test.dart)和[直接写入端口对照](../../test/xboard/services/boot_guard_subscription_interleaving_test.dart)：前者替换降级值和服务并预置离线，验证条件分支而非真实 T2 先后；后者绕过触发器，不能据此判修复失效。前者调用的 `onManualRefresh` 不是节点按钮生产路径。
 
-**下载不是探针**：[组装入口](../../lib/xboard/providers/xboard_providers.dart)将带地区候选与网络代次绑定的赢家回调交给服务。SDK 先取 URL；[实际下载](../../lib/xboard/services/encrypted_subscription_service.dart)去重后组内最多两路，空候选才保留原 URL。VPN 有效且两档都有地址时先海外、至多用剩余预算一半，再试中国及未知；否则同组。默认总计 40 秒、单址 5 秒（D13）。首个解密且 YAML 根映射含 `proxies` 列表或 `proxy-providers` 映射的结果胜出，仍须 Core 校验。裸 401/403/404 按下载地址失败处理，不走 F05 SDK 过期。完成后仅当前网络且仍属候选的地址可被记住，不反向触发同步。`_hostOf` 只保留协议、主机和端口，控制器却与候选 URL 整串比较；若仅配置带路径前缀的候选，实际下载成功也可能不更新首选。旧网络下载结果能否落地另查会话与归属。
+**下载与探针**：[组装入口](../../lib/xboard/providers/xboard_providers.dart)将带地区候选与网络、订阅池代次绑定的回调交给服务。SDK 先取 URL；[实际下载](../../lib/xboard/services/encrypted_subscription_service.dart)去重后组内最多两路，空候选才保留原 URL。VPN 有效且两档都有地址时先海外、至多用剩余预算一半，再试中国及未知；否则同组。默认总计 40 秒、单址 5 秒（D13）。首个解密且 YAML 根映射含 `proxies` 列表或 `proxy-providers` 映射的结果胜出，仍须 Core 校验。裸 401/403/404 按下载地址失败处理，不走 F05 SDK 过期。成功落地后以 `winnerEndpoint` 记住完整入口。验同域不同路径、IPv6 端口：探针选 A、下载 B 成功，下一轮探针选 A 后仍优先 B；B 失效且 C 成功后改为 C。旧网络数据能否落地另查会话与归属。
 
 **配置摘要复用**：[订阅端口](../../lib/xboard/services/riverpod_profile_sync_port.dart)的 `_onReuse` 只处理匹配的待确认 ID；仍挂载、归属检查未失效、已初始化、仍选中该 ID 且组列表为空时才补读分组，不重推 YAML。对照[错 ID 与已有分组负控](../../test/xboard/services/riverpod_profile_sync_port_busy_test.dart)，区分已复用配置与组读取成功。
 
@@ -450,6 +472,8 @@ Android `startListener` 先发 Core 命令（无应答可继续，明确错误�
 <a id="f15"></a>
 ### F15 更新检查与24小时时窗
 
+工作区用 `xb_update_recovery_test.dart` 分别验证同一在途检查复用、切换后新检查不等旧请求、旧自动结果晚于新手动成功时不再发第三个 GET，以及 SDK 自身换址成功时不重复读取。
+
 **版本与入口**：[更新服务](../../lib/xboard/services/xb_update_service.dart)用原始 `XB_BUILD_NUMBER`（缺省 0），不使用 Android 原生偏移码。Android 读取进程 ABI，Windows 优先 `PROCESSOR_ARCHITEW6432`，缺失再读 `PROCESSOR_ARCHITECTURE`。免登录检查，恢复前台和有效 VPN 触发共用进程内时钟，从成功完成起算，恰满 24 小时可再查，无每日定时器。冷启动、手动与下载前复查本身不推进时钟。F02 失败后再入也走非节流检查，即使同进程、同址、未满 24 小时也可能再提示。已有赢家与 SDK 匹配即可读，不要求本次刚完成探测。失败待恢复且无自动检查在途时，将就绪基址与 `failedBase` 比较：相同不循环；若失败在实际读取前，`failedBase` 可为空，首次匹配的地址即可补查。
 
 自动检查、[关于页](../../lib/xboard/pages/xb_about_page.dart)和[我的刷新](../../lib/xboard/shell/tabs/mine/mine_tab.dart)成功无更新时清全局提示，失败保留。有新版时，关于页不排自动提示，仅当前路由直接弹；我的普通刷新发布提示，账号失败重试不附带检查。[首页更新入口](../../lib/xboard/shell/tabs/home/home_tab.dart)直接打开已有清单。关于页缺 SDK 或可恢复失败时登记待查，后续网络验证即使同址也可重试；仍在途或路由被遮挡时错过的通知不保证重放。排队提示展示前重读，与已打开的弹窗分验。
@@ -588,7 +612,11 @@ v0.9.2 主库 schema 21 是历史输入；v0.9.3 主库 schema 23，当前 v0.9.
 
 **宿主与迁移**：[Application](../../lib/application.dart)把主题模式、文字缩放和液态玻璃传给 `PrismApp`，形态 A 在根导航上方加 `XbUiCompatibilityHost`；[品牌主题](../../lib/xboard/widgets/xb_ui_kit.dart)另取当前亮暗与品牌色。A62/B63 已包含按 `flavorId` 标记的一次性浅色迁移，先完成 TLS 默认迁移，再保存并回读浅色配置，最后写入并回读标记；任一步报告失败不能当作完成。见[双品牌新旧配置和重开回归](../../test/xboard/config/xb_tls_defaults_test.dart)。浅色步骤不改其他主题字段；底座版本迁移独立执行，旧标记 3 仍会关闭侧栏模糊，4 不重跑该步。旧字体夹具用 `systemFontFamily`，不能用未读取的 `fontFamily` 证明恢复。
 
-「我的 → 打开官网」是品牌入口：[服务](../../lib/xboard/sdk/xboard_service_impl.dart)取面板配置中的 HTTPS 官网；游客直接打开，已登录时验证快捷链接同源且 fragment 路径为 `/login`、`verify` 非空、`redirect=dashboard`。[入口](../../lib/xboard/shell/tabs/mine/mine_tab.dart)在交接前复核挂载、`TickerMode`、所在路由、服务实例和认证代次。属于品牌外壳/F05 认证协作，不是外部协议唤起，见[官网回归](../../test/xboard/sdk/official_site_test.dart)。[我的页面测试](../../test/xboard/shell/tabs/mine_tab_test.dart)验证游客及登录用户重复点击只打开一次，不能据此证明切页失效。
+「我的 → 打开官网」是品牌外壳/F05 认证协作入口。[入口](../../lib/xboard/shell/tabs/mine/mine_tab.dart)打开[居中弹窗](../../lib/xboard/shell/tabs/mine/official_site_dialog.dart)，[独立探测](../../lib/xboard/services/official_site_race.dart)并发读取官网，单站及整轮 5 秒，首个有效网页胜出。通过[服务](../../lib/xboard/sdk/xboard_service_impl.dart)复核赢家，已登录时须从独立验证过证书的面板获取 HTTPS 名单；原签发链接仍验证默认官网同源，只允许将校验后的快捷登录片段交给本轮可信站点。名单不可用回退默认 HTTPS 官网，全部探测失败仅可取消或重试。详见[契约](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONTRACTS.md#打开官网与快捷登录)。
+
+用[探测回环](../../test/xboard/services/official_site_race_test.dart)验慢站、重定向、错误页、超时及取消；[服务回归](../../test/xboard/sdk/official_site_test.dart)验来源、候选身份、面板切换、冲突回执与片段；[页面测试](../../test/xboard/shell/tabs/mine_tab_test.dart)验真实 HTTPS 访客/登录链到浏览器启动调用、覆盖、退后台和失败重试。SDK `test/core/http/official_sites_test.dart` 覆盖宿主允许无效证书时的名单拒绝。真实浏览器跳转、域名部署和快捷登录兑换另需设备验证。
+
+更换主题须核对双品牌 `scripts/startup-template.js` 的 `site-base-path`、版本标记和应用挂载点。补验 HTTP 200 维护页先返回、标记跨块、首段不足 1 KiB 且连接保持、64 KiB 扫描边界。面板往返切换、撤回再加入、换网、配置与名单读取中、签发请求排队、签发途中和最终交接前分别注入失效。派发前签发次数应为零，派发后不得启动浏览器。
 
 **作用域入口**：窗口模糊/色调、液态玻璃和原生子页见[架构主题作用域](https://github.com/wvjh3z/proxy-suite-docs/blob/main/ARCHITECTURE.md#主题选项的作用域核对)。按实际宽度布局、最近Navigator及Theme祖先追踪，不直接按Android/桌面OS分类；Android宽屏也可能进入内层导航。应用内logo另见UB-GAP-12。
 
@@ -702,10 +730,13 @@ v0.9.2 主库 schema 21 是历史输入；v0.9.3 主库 schema 23，当前 v0.9.
 
 **提现取消时序**：在二次核对余额和流水时关闭页面或更换服务，先查是否停止写入。进入写调用后，[会话账本](../../lib/xboard/providers/invite_provider.dart)按结果类型决定待核对，`XbNetwork` 含取消也算；即便 SDK 能证明零派发，界面仍可能进入待核对。相同认证代次重建服务不会自动解除。不能从 UI 反推请求已到服务器。
 
-**分享范围**：[分享地址](../../lib/xboard/providers/share_link_provider.dart)在当前缓存实例按 API 端点复用五分钟，缓存公共主备地址，不缓存个人邀请码。[复制文案](../../lib/xboard/widgets/xb_share_links.dart)包含下载地址和浏览器提示；普通「分享好友」游客也可用，不附邀请码。邀请返佣页须取得有效码才开放邀请地址复制，另起一行附码，不改 URL。持码的当前可见邀请页[恢复前台](../../lib/xboard/pages/commission_read_view.dart)可只读复核；邀请码刷新中或失败时不提供旧码复制，不能退回普通下载文案。地址与邀请码分开核对：仅地址刷新失败时，保留的旧地址仍可能配合有效码复制。端点缓存与页面旧值分验：同一会话和服务的页面切址后刷新失败，仍可能复制旧链接；成功返回禁用则隐藏分享区。
+**客户端下载分享**：[分享地址](../../lib/xboard/providers/share_link_provider.dart)在当前缓存实例按 API 端点复用五分钟，缓存公共主备地址，不缓存个人邀请码。[复制文案](../../lib/xboard/widgets/xb_share_links.dart)包含下载地址和浏览器提示；普通「分享好友」游客也可用，不附邀请码。邀请返佣页须取得有效码才开放邀请地址复制，另起一行附码，不改 URL。持码的当前可见邀请页[恢复前台](../../lib/xboard/pages/commission_read_view.dart)可只读复核；邀请码刷新中或失败时不提供旧码复制，不能退回普通下载文案。地址与邀请码分开核对：仅地址刷新失败时，保留的旧地址仍可能配合有效码复制。端点缓存与页面旧值分验：同一会话和服务的页面切址后刷新失败，仍可能复制旧链接；成功返回禁用则隐藏分享区。
+
+**官网邀请（工作区）**：独立读取 [OfficialSiteList](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONTRACTS.md#官网邀请)。[分享测试](../../test/xboard/pages/share_copy_test.dart)验根域、子目录、有无尾斜杠、IPv6、端口、大小写和两个换行符；[HTTP 组件测试](../../test/xboard/pages/commerce_read_http_test.dart)验失败重试到系统剪贴板调用；[邀请码测试](../../test/xboard/pages/commission_input_test.dart)验首次无码、创建未确认只查询、换号迟到、单次码恢复前台与窄屏双倍字号。SDK `test/core/http/official_sites_test.dart` 覆盖匿名换址、禁用、空列表及插件专用冷却。普通「分享好友」不加入该区域。
 
 - **归类／要求**：自有。保留现有商业业务；接口写入不自动套用读取重试（REQ-API）。渠道与金额细节取CONTRACTS，未明确的新业务规则不由文档推断。
 - **原版0.9.2**：原版没有邀请返佣或ShareLink。
+- **单次邀请码再次创建（工作区）**：[页面回归](../../test/xboard/pages/commission_input_test.dart)验证创建结果不明、查询得码、刷新无码、主动重新获取、复制新码。[双品牌 HTTP 回环](../../test/xboard/providers/invite_request_lifecycle_test.dart)和[直接 SDK 查询交叉用例](../../test/xboard/sdk/invite_dispatch_recovery_test.dart)应在确认期间仅保存 1 次，用尽后明确创建才累计 2 次。SDK `test/panels/xboard/apis/user_centric_responses_test.dart` 另验旧阳性回包、迟到空列表、内层失败和无效码不能误解除保护。
 - **当前品牌实现**：[invite_provider.dart](../../lib/xboard/providers/invite_provider.dart)加载邀请信息和佣金记录，也保留 `withdrawConfigProvider`。旧版对照和正式版的[提现弹窗](../../lib/xboard/pages/withdraw_commission_dialog.dart)均直接调用 `widget.owner.getWithdrawMethods` 取渠道，不依赖该 Provider 的缓存；分享页复制链接到剪贴板，未接系统分享面板；无邀请码并不等于每次重读都创建：自动生成许可在首读前消耗；若首读返回前 Provider 被销毁且本轮原有许可，返回时会归还该许可；只有读到确实无码、页面仍有效、写操作未占用、无待核对资金操作且没有生成结果待确认，才调用 generateInviteCode。页面仍有效时若首读失败，同一会话重进不会重新获得生成许可；失败态的「刷新邀请码」只查询。成功查到无码且没有待确认写入后，才可点「重新获取邀请码」再次授权；已有邀请码或生成结果未确认时仍只查询。见[失败后重查负控](../../test/xboard/pages/commission_input_test.dart)。成功后重读；写结果未确认时，页面只查询，不重复创建；[invite_commission_page.dart](../../lib/xboard/pages/invite_commission_page.dart)与[commission_records_page.dart](../../lib/xboard/pages/commission_records_page.dart)消费；[share_link_provider.dart](../../lib/xboard/providers/share_link_provider.dart)为guest接口，enabled=false是正常未配置态。
 - **依赖／平台／接缝**：输入F03/F05/F14；分享页面[share_friend_page.dart](../../lib/xboard/pages/share_friend_page.dart)可不依赖登录。邀请码创建状态按SDK会话隔离，但内存中的写结果待核对状态不提供重启/跨设备幂等。无专用底座接缝。
 - **回归入口与必测分支**：[invite_request_lifecycle_test.dart](../../test/xboard/providers/invite_request_lifecycle_test.dart)、[invite_dispatch_recovery_test.dart](../../test/xboard/sdk/invite_dispatch_recovery_test.dart)、[commission_amount_http_test.dart](../../test/xboard/sdk/commission_amount_http_test.dart)、[commission_input_test.dart](../../test/xboard/pages/commission_input_test.dart)。
@@ -714,13 +745,15 @@ v0.9.2 主库 schema 21 是历史输入；v0.9.3 主库 schema 23，当前 v0.9.
 <a id="f27"></a>
 ### F27 首页实时流量与速度单位
 
+工作区：双品牌 macOS 新装默认关闭菜单栏网速，升级保留，用户重启后保持选择。速度卡从 `FixedList` 按末项下标读取，上传与下载独立按显示值和单位更新；窗口隐藏或切页暂停监听。另验节点刷新只驱动按钮、测速及刷新冷却按单调时间恢复、首页保活切页时取消出口 IP 探测，恢复按需补查。详见[设备验收](https://github.com/wvjh3z/proxy-suite-docs/blob/main/runbooks/PLATFORM_REGRESSION.md#桌面系统代理与排除网络)。
+
 **停止负控**：`SetupAction._stop` 本地清空当前和累计值，底层 `resetTraffic` 不等待远端完成，UI 零值不证明 Core 已清桶；[已发出的采样](../../lib/providers/actions/common.dart)在等待两次读取后分别回填，没有再次检查运行代次。应测停止后迟到响应，不能从清空动作推断之后必然保持零值。另分 [Core 崩溃回调](../../lib/manager/core_manager.dart)：停止运行计时不等于经过 `_stop` 清零。预置非零值，在无读取在途时断核，观察旧末帧与重连首帧。Core 采用独立秒桶，不是每两次 Dart 读取间的平均值。
 
 [运行时刷新](../../lib/providers/actions/setup.dart)在有启动时间且应用可见时立即采样，随后每秒触发；macOS 非安全模式且启用托盘速率时隐藏也可采样。每轮用 `updateTraffic().whenComplete(_updateRunTime)` 排序；[流量动作](../../lib/providers/actions/common.dart)遇在途读取直接返回，不排队。当前与累计读取均向 [Core](../../core/connection.go) 传 `onlyStatisticsProxy`，并发读取、分别处理失败；当前值读取失败不追加零帧，已有末帧可能继续显示。隐藏暂停采样不清零；仍有效的停机请求走到 `_stop` 清理时才清序列和累计值。`onlyStatisticsProxy` 只选统计桶。对参与统计的连接，Core 建连时取链的 `Last()`（首元素），按代理表中的出口类型判直连；自定义名的 Direct 仍排除，查不到该名则计入代理桶。
 
 - **归类／要求**：自有展示+复用流量provider。维护约束：实际实时流量、套餐额度和节点延迟不能混为同一指标；单位转换依据当前代码，不将界面标签当原始单位。
 - **原版0.9.2**：原版`lib/providers/app.dart`的Traffics维护流量序列，来自Core流量读取。
-- **当前品牌实现**：[xb_traffic_adapter.dart](../../lib/xboard/shell/adapters/xb_traffic_adapter.dart)读取trafficsProvider.list.last，空列表用0；[xb_speed_card.dart](../../lib/xboard/shell/tabs/home/xb_speed_card.dart)将字节/秒乘 8 按十进制换算，非正值显示 0 Kbps，低于 1 Mbps 取整 Kbps，1 至不足 100 Mbps 保留一位，达到 100 Mbps 取整，首页延迟另读 F12 独立状态。[macOS 托盘](../../lib/common/tray.dart)用 `Traffic.trayTitle` 的字节率，不乘 8。测宽及重绘合并已由 Swift 迁至 [Rust](../../plugins/rust_api/rust/src/tray/macos/status.rs)，类型检查不代替 AppKit 实机重绘。
+- **当前品牌实现**：[xb_traffic_adapter.dart](../../lib/xboard/shell/adapters/xb_traffic_adapter.dart)读取 `trafficsProvider` 末帧，空列表用0；[xb_speed_card.dart](../../lib/xboard/shell/tabs/home/xb_speed_card.dart)将字节/秒乘 8 按十进制换算，非正值显示 0 Kbps，低于 1 Mbps 取整 Kbps，1 至不足 100 Mbps 保留一位，达到 100 Mbps 取整，首页延迟另读 F12 独立状态。[macOS 托盘](../../lib/common/tray.dart)用 `Traffic.trayTitle` 的字节率，不乘 8。测宽及重绘合并已由 Swift 迁至 [Rust](../../plugins/rust_api/rust/src/tray/macos/status.rs)，类型检查不代替 AppKit 实机重绘。
 - **依赖／平台／接缝**：输入底座Traffics，F08运行切换影响流量源；依赖F21布局。FA-traffics为直接复用锚点，图标/布局变化不应改单位或样本选择。
 - **回归入口与必测分支**：[运行时计时](../../test/providers/setup_action_test.dart)、[分路读失败](../../test/providers/common_action_test.dart)、[末帧适配](../../test/xboard/shell/adapters/xb_traffic_adapter_test.dart)、[首页速度卡](../../test/xboard/shell/tabs/xb_speed_card_test.dart)。另验先选单位再舍入：124999 B/s 显示 1000 Kbps，125000 B/s 显示 1.0 Mbps，12500000 B/s 显示 100 Mbps。真实 Core 采样、切换统计范围与停机后迟到结果另验。
 - **限制／状态**：Provider替身测试不证明真实吞吐；不把速率与接口返回的累计流量/套餐剩余互换。

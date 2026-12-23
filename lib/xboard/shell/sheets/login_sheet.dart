@@ -6,6 +6,8 @@
 /// + token 存储，全链路零重写（自有代码不经 adapter）。
 library;
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:fl_clash/xboard/widgets/xb_text_input.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -50,6 +52,7 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
   AuthProbeState _probe = AuthProbeState.error;
   bool get _checking => _probe == AuthProbeState.checking;
   int _checkGeneration = 0;
+  Completer<void>? _checkCancelled;
 
   @override
   void initState() {
@@ -60,6 +63,8 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
 
   void _invalidateCheck() {
     _checkGeneration++;
+    _checkCancelled?.complete();
+    _checkCancelled = null;
     if (mounted && _canRecheck) {
       setState(() {
         _probe = AuthProbeState.error;
@@ -101,10 +106,16 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
       _banner = null;
     });
     bool? found;
+    final cancelled = _checkCancelled = Completer<void>();
     try {
-      found = race == null ? false : await race.recheckApi(current: current);
+      found = race == null ? false : await race.recheckApi(
+        current: current,
+        cancelled: cancelled.future,
+      );
     } catch (_) {
       found = false;
+    } finally {
+      if (identical(cancelled, _checkCancelled)) _checkCancelled = null;
     }
     if (!mounted || generation != _checkGeneration) return;
     if (!current()) {
@@ -124,6 +135,7 @@ class _LoginSheetState extends ConsumerState<LoginSheet>
   @override
   void dispose() {
     _checkGeneration++;
+    _checkCancelled?.complete();
     _emailCtrl.removeListener(_invalidateCheck);
     _pwCtrl.removeListener(_invalidateCheck);
     _emailCtrl.dispose();

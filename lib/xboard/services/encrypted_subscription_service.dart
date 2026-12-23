@@ -73,6 +73,7 @@ class EncryptedSubscriptionResult {
   const EncryptedSubscriptionResult._({
     this.yamlBytes,
     this.winnerUrl,
+    this.winnerEndpoint,
     this.failure,
     this.serverMessage,
   });
@@ -80,8 +81,13 @@ class EncryptedSubscriptionResult {
   factory EncryptedSubscriptionResult.success({
     required Uint8List yamlBytes,
     required String winnerUrl,
+    String? winnerEndpoint,
   }) =>
-      EncryptedSubscriptionResult._(yamlBytes: yamlBytes, winnerUrl: winnerUrl);
+      EncryptedSubscriptionResult._(
+        yamlBytes: yamlBytes,
+        winnerUrl: winnerUrl,
+        winnerEndpoint: winnerEndpoint,
+      );
 
   factory EncryptedSubscriptionResult.failure(
     EncryptedSubscriptionFailure failure, {
@@ -94,8 +100,12 @@ class EncryptedSubscriptionResult {
   /// 成功时的明文 ClashMeta YAML 字节（喂 [ProfileSyncPort.putFileProfile]）。
   final Uint8List? yamlBytes;
 
-  /// 命中的加密订阅 URL（成功时，供日志 / 调试）。
+  /// Complete request URL. Contains the subscription token; never log it.
   final String? winnerUrl;
+
+  /// Exact configured base, including any reverse proxy prefix, without the
+  /// subscription path or query. Null for a request without a mirror.
+  final String? winnerEndpoint;
 
   /// 失败原因。
   final EncryptedSubscriptionFailure? failure;
@@ -136,38 +146,56 @@ class EncryptedSubscriptionService {
     String originalSubscribeUrl, {
     String? overrideHost,
   }) {
-    final uri = Uri.tryParse(originalSubscribeUrl.trim());
-    if (uri == null || uri.host.isEmpty) return null;
-    final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
-    if (segments.isEmpty) return null; // 无 token 段，无法构造。
+    try {
+      return _encryptedUrl(originalSubscribeUrl, overrideHost);
+    } on FormatException {
+      // Uri.tryParse may succeed even though decoding a path segment fails.
+      // A malformed mirror must not terminate the worker before its peers run.
+      return null;
+    }
+  }
+
+  static String? _encryptedUrl(String originalSubscribeUrl, String? overrideHost) {
+    final original = originalSubscribeUrl.trim();
+    final end = original.indexOf(RegExp(r'[?#]'));
+    final rawBase = end < 0 ? original : original.substring(0, end);
+    if (!BootstrapPayload.hasValidRawPath(rawBase)) return null;
+    final uri = Uri.tryParse(original);
+    if (uri == null ||
+        uri.host.isEmpty ||
+        !(uri.isScheme('http') || uri.isScheme('https')) ||
+        uri.port < 1 ||
+        uri.port > 65535) {
+      return null;
+    }
+    // Keep escaped segments for dispatch. Re-encoding pathSegments changes
+    // reserved characters such as %3A and %2B in proxy paths and tokens.
+    if (uri.path.isEmpty) return null;
+    final segments = uri.path.substring(1).split('/');
+    final decoded = uri.pathSegments;
 
     // 在最后一段（token）前插 'encrypted'。
     final token = segments.removeLast();
     final newSegments = [...segments, kEncryptedSubscriptionPathSegment, token];
 
-    var result = uri.replace(pathSegments: newSegments);
+    final path = '/${newSegments.join('/')}';
+    if (overrideHost == null) return uri.replace(path: path).toString();
 
-    if (overrideHost != null && overrideHost.trim().isNotEmpty) {
-      final hostUri = Uri.tryParse(overrideHost.trim());
-      if (hostUri != null && hostUri.host.isNotEmpty) {
-        final prefix = hostUri.pathSegments
-            .where((segment) => segment.isNotEmpty)
-            .toList();
-        final alreadyPrefixed = prefix.length <= segments.length &&
-            Iterable<int>.generate(prefix.length).every(
-              (index) => prefix[index] == segments[index],
-            );
-        result = result.replace(
-          scheme: hostUri.scheme.isEmpty ? result.scheme : hostUri.scheme,
-          host: hostUri.host,
-          port: hostUri.hasPort ? hostUri.port : null,
-          pathSegments: alreadyPrefixed
-              ? newSegments
-              : [...prefix, ...newSegments],
-        );
-      }
-    }
-    return result.toString();
+    final base = BootstrapPayload.normalizeEndpoint(overrideHost);
+    if (!BootstrapPayload.isApiBase(base)) return null;
+    final mirror = Uri.parse(base);
+    final prefix = mirror.pathSegments;
+    final alreadyPrefixed = prefix.length <= segments.length &&
+        Iterable<int>.generate(prefix.length).every((i) => prefix[i] == decoded[i]);
+    // When the prefix matches, take its spelling from the selected mirror.
+    final suffix = alreadyPrefixed ? newSegments.skip(prefix.length) : newSegments;
+    return uri.replace(
+      scheme: mirror.scheme,
+      host: mirror.host,
+      userInfo: '',
+      port: mirror.port,
+      path: '${mirror.path}/${suffix.join('/')}',
+    ).toString();
   }
 
   /// 拉取 + 解密加密订阅，返明文 ClashMeta YAML 字节。永不抛。
@@ -178,16 +206,19 @@ class EncryptedSubscriptionService {
     String originalSubscribeUrl, {
     String? subscriptionEndpoint,
   }) async {
-    final url = buildEncryptedUrl(
-      originalSubscribeUrl,
-      overrideHost: subscriptionEndpoint,
-    );
-    if (url == null) {
+    final original = buildEncryptedUrl(originalSubscribeUrl);
+    if (original == null) {
       return EncryptedSubscriptionResult.failure(
         EncryptedSubscriptionFailure.noSubscribeUrl,
       );
     }
-    return _fetchOne(url);
+    final url = subscriptionEndpoint == null
+        ? original
+        : buildEncryptedUrl(originalSubscribeUrl, overrideHost: subscriptionEndpoint);
+    if (url == null) {
+      return EncryptedSubscriptionResult.failure(EncryptedSubscriptionFailure.unknown);
+    }
+    return _fetchOne(url, endpoint: subscriptionEndpoint);
   }
 
   /// 总预算只包含下载/解密阶段。VPN 开时海外先行，预留一半预算给其他地区。
@@ -196,16 +227,31 @@ class EncryptedSubscriptionService {
     String originalSubscribeUrl, {
     required List<String> candidateHosts,
     List<BootstrapEndpoint>? endpoints,
+    bool Function(BootstrapEndpoint endpoint)? mayStart,
     bool vpnActive = false,
     CancelToken? cancelToken,
     Duration budget = kEncryptedSubscriptionTotalBudget,
     Duration attemptTimeout = const Duration(seconds: 5),
   }) async {
+    final original = buildEncryptedUrl(originalSubscribeUrl);
+    if (original == null) {
+      return EncryptedSubscriptionResult.failure(EncryptedSubscriptionFailure.noSubscribeUrl);
+    }
     final seen = <String>{};
-    final candidates =
-        (endpoints ?? candidateHosts.map((url) => BootstrapEndpoint(url: url)))
-            .where((e) => e.url.isNotEmpty && seen.add(e.url))
-            .toList();
+    final configured = endpoints ?? candidateHosts.map((url) => BootstrapEndpoint(url: url)).toList();
+    final urls = <String, String>{};
+    final candidates = <BootstrapEndpoint>[];
+    for (final entry in configured) {
+      if (!seen.add(entry.url)) continue;
+      final url = buildEncryptedUrl(originalSubscribeUrl, overrideHost: entry.url);
+      if (url == null) continue;
+      urls[entry.url] = url;
+      candidates.add(entry);
+    }
+    // A configured but unusable pool must not send to the original host.
+    if (configured.isNotEmpty && candidates.isEmpty) {
+      return EncryptedSubscriptionResult.failure(EncryptedSubscriptionFailure.unknown);
+    }
     final overseas = candidates
         .where((e) => e.region == BootstrapRegion.overseas)
         .toList();
@@ -247,26 +293,22 @@ class EncryptedSubscriptionService {
           while (!done.isCompleted && next < count) {
             final index = next++;
             final endpoint = hosts.isEmpty ? null : hosts[index];
+            // A queued mirror can be withdrawn while the first two requests
+            // are pending, or before the second regional tier starts.
+            if (cancelToken?.isCancelled ?? false) return;
+            if (endpoint != null && mayStart != null && !mayStart(endpoint)) {
+              continue;
+            }
             final token = CancelToken();
             tokens.add(token);
             final watch = Stopwatch()..start();
-            final url = buildEncryptedUrl(
-              originalSubscribeUrl,
-              overrideHost: endpoint?.url,
-            );
-            final result = url == null
-                ? EncryptedSubscriptionResult.failure(
-                    EncryptedSubscriptionFailure.noSubscribeUrl,
-                  )
-                : await _fetchOne(url, cancelToken: token).timeout(
-                    attemptTimeout,
-                    onTimeout: () {
-                      token.cancel('attempt deadline');
-                      return EncryptedSubscriptionResult.failure(
-                        EncryptedSubscriptionFailure.network,
-                      );
-                    },
-                  );
+            final url = endpoint == null ? original : urls[endpoint.url]!;
+            final result = await _fetchOne(
+              url, endpoint: endpoint?.url, cancelToken: token,
+            ).timeout(attemptTimeout, onTimeout: () {
+              token.cancel('attempt deadline');
+              return EncryptedSubscriptionResult.failure(EncryptedSubscriptionFailure.network);
+            });
             if (done.isCompleted) return;
             debugPrint(
               '[Subscription] download group=$groupIndex candidate=$index '
@@ -320,6 +362,7 @@ class EncryptedSubscriptionService {
   /// 单个加密订阅 URL 的拉取 + 解密（[fetch] / [fetchWithFailOver] 共用核心）。永不抛。
   Future<EncryptedSubscriptionResult> _fetchOne(
     String url, {
+    String? endpoint,
     CancelToken? cancelToken,
   }) async {
     // 1. Stream decoded response bytes with a per-candidate size limit.
@@ -400,6 +443,7 @@ class EncryptedSubscriptionService {
     return EncryptedSubscriptionResult.success(
       yamlBytes: raw.clearBytes!,
       winnerUrl: url,
+      winnerEndpoint: endpoint == null ? null : BootstrapPayload.normalizeEndpoint(endpoint),
     );
   }
 

@@ -426,8 +426,8 @@ PREVIEW
 以下命令只用于 `../XFlclash` 为干净的 `aa0dd07d` 时，在平级 Docs 根目录执行。新比较必须使用独立输出，不能覆盖冻结报告。导入闭包不证明功能可达，还要查实际调用及平台副作用。
 
 ```bash
-evidence=evidence/upgrade-v0.9.5
-python3 tools/report_brand_dependencies.py --client ../XFlclash --changes "$evidence/upstream-paths.json" --output "$evidence/brand-dependencies-before.json" --check
+report_dir=./evidence/upgrade-v0.9.5
+python3 tools/report_brand_dependencies.py --client ../XFlclash --changes "$report_dir/upstream-paths.json" --output "$report_dir/brand-dependencies-before.json" --check
 ```
 
 ## 升级守卫执行与资源边界

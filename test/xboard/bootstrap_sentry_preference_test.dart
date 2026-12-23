@@ -420,7 +420,7 @@ class _RecordingRuntime implements SentryBootstrapRuntime {
   }
 
   @override
-  Future<void> captureMessage(String message, SentryLevel level, {int skipped = 0}) async {
+  Future<void> captureMessage(String message, SentryLevel level, {int skipped = 0, Map<String, dynamic>? recovery}) async {
     messages.add(message);
   }
 }

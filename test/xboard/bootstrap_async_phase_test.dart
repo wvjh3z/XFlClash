@@ -10,6 +10,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/widgets.dart';
 import 'package:fl_clash/providers/state.dart'
@@ -27,9 +28,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fl_clash/xboard/config/bootstrap_constants.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
+import 'package:fl_clash/xboard/providers/auth_state_provider.dart' as app;
 import 'package:fl_clash/xboard/xboard_module.dart';
 import 'package:fl_clash/xboard/models/bootstrap_payload.dart';
 import 'package:fl_clash/xboard/services/xb_update_service.dart';
+import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 
 import '../_fixtures/fake_token_storage.dart';
 import '../_fixtures/fake_xboard_sdk.dart';
@@ -41,6 +44,16 @@ const _apiB = 'https://api-b.example.com';
 const _subA = 'https://sub-a.example.com';
 
 class _RecoveryHttp extends Mock implements HttpService {}
+class _Subscriptions extends Mock implements XboardSubscriptionService {}
+
+class _LocalHttp extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) =>
+      super.createHttpClient(context)..findProxy = (uri) {
+        if (uri.host != '127.0.0.1') throw StateError('Non-loopback URL');
+        return 'DIRECT';
+      };
+}
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -50,6 +63,7 @@ void main() {
   setUpAll(() => registerFallbackValue(_FakeTokenStorageFallback()));
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     XbUpdateService.resetThrottle();
     container = ProviderContainer();
     sdk = FakeXBoardSDK();
@@ -90,12 +104,16 @@ void main() {
   });
 
   /// 绑定带已知 AES key + bootstrapUrls 空（异步阶段退回本地 payload）的测试 config。
-  void bindTestConfig({List<String> bootstrapUrls = const []}) {
+  void bindTestConfig({
+    List<String> bootstrapUrls = const [],
+    String factory = 'https://factory.example.com',
+    String factorySub = 'https://factory-sub.example.com',
+  }) {
     XboardConfig.bind(
       XboardConfig(
         subscribeUserAgent: 'Test/0.1 flclash',
-        devApiEndpoint: 'https://factory.example.com',
-        devSubscriptionEndpoint: 'https://factory-sub.example.com',
+        devApiEndpoint: factory,
+        devSubscriptionEndpoint: factorySub,
         debug: false,
         kIsTest: true,
         bootstrapUrls: bootstrapUrls,
@@ -161,6 +179,224 @@ void main() {
       expect(race.vpnActive, isFalse);
     },
   );
+
+  for (final changeApi in [true, false]) {
+    test('remote config probes only the changed pool while the other is running: api=$changeApi', () async {
+      container.dispose();
+      container = ProviderContainer(overrides: [
+        xboardConnectivityProvider.overrideWith((_) => const Stream.empty()),
+      ]);
+      const subB = 'https://sub-b.example.com';
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final env = await validEnvelope(
+        api: [changeApi ? _apiB : _apiA],
+        sub: [changeApi ? _subA : subB],
+      );
+      server.listen((request) async {
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode(env.toJson()));
+        await request.response.close();
+      });
+      bindTestConfig(bootstrapUrls: ['http://127.0.0.1:${server.port}/config.json']);
+      await seedCache(api: [_apiA]);
+      final release = Completer<bool>();
+      final hits = <String>[];
+      await XboardModule.bootstrap(
+        container, tokenStorage: FakeTokenStorage(), sdk: sdk,
+        debugProbe: (url) {
+          hits.add(url);
+          return url == _apiA || url == _subA ? release.future : Future.value(true);
+        },
+      );
+      final race = container.read(injectedRaceControllerProvider)!;
+      final previous = race.raceStartup(current: () => true, parallel: true);
+      try {
+        await HttpOverrides.runWithHttpOverrides(
+          () => XboardModule.bootstrapAsync(container), _LocalHttp(),
+        ).timeout(const Duration(seconds: 4));
+        expect(hits, [_apiA, _subA, changeApi ? _apiB : subB]);
+      } finally {
+        release.complete(true);
+        await previous;
+      }
+      expect(race.currentApiEndpoint, changeApi ? _apiB : _apiA);
+      expect(race.currentSubscriptionEndpoint, changeApi ? _subA : subB);
+      expect(container.read(apiEndpointProvider), race.currentApiEndpoint);
+      expect(container.read(subscriptionEndpointProvider), race.currentSubscriptionEndpoint);
+    });
+  }
+
+  for (final factorySub in ['http://factory.test', 'https://factory.test/edge#part']) {
+    test('ineligible factory subscription is not published: $factorySub', () async {
+      bindTestConfig(factorySub: factorySub);
+      final hits = <String>[];
+      await XboardModule.bootstrap(
+        container, tokenStorage: FakeTokenStorage(), sdk: sdk,
+        debugProbe: (url) async {
+          hits.add(url);
+          return true;
+        },
+      );
+      expect(container.read(subscriptionEndpointProvider), isEmpty);
+      await XboardModule.bootstrapAsync(container);
+      expect(hits, isNot(contains(factorySub)));
+      expect(container.read(subscriptionEndpointProvider), isEmpty);
+    });
+  }
+
+  for (final validPeer in [true, false]) {
+    test('invalid cached mirror cannot seed a preference: validPeer=$validPeer', () async {
+      bindTestConfig();
+      await seedCache(sub: ['$_subA?invalid=1', if (validPeer) '$_subA/']);
+      final hits = <String>[];
+      await XboardModule.bootstrap(
+        container, tokenStorage: FakeTokenStorage(), sdk: sdk,
+        debugProbe: (url) async {
+          hits.add(url);
+          return true;
+        },
+      );
+      expect(container.read(subscriptionEndpointProvider), validPeer ? _subA : '');
+      await XboardModule.bootstrapAsync(container);
+      expect(hits, isNot(contains('$_subA?invalid=1')));
+      expect(container.read(subscriptionEndpointProvider), validPeer ? _subA : '');
+    });
+  }
+
+  for (final change in ['network', 'VPN', 'replacement', 'empty', 'region']) {
+    test('subscription address clears on $change even if new probes fail', () async {
+      bindTestConfig();
+      await seedCache(api: [_apiA]);
+      await XboardModule.bootstrap(
+        container, tokenStorage: FakeTokenStorage(), sdk: sdk,
+        debugProbe: (_) async => false,
+      );
+      final race = container.read(injectedRaceControllerProvider)!;
+      final api = [const BootstrapEndpoint(url: _apiA)];
+      const sub = BootstrapEndpoint(url: _subA);
+      final old = race.captureSubscriptionWinnerRecorder();
+      old(_subA);
+      race.seedEndpoints([const BootstrapEndpoint(url: _apiB)], [sub]);
+      expect(container.read(subscriptionEndpointProvider), _subA);
+      race.acceptRecoveredApi(_apiB);
+      var next = [sub];
+      switch (change) {
+        case 'network':
+          race.networkChanged(rerace: false);
+        case 'VPN':
+          race.setVpnActive(true, rerace: false);
+        case 'replacement':
+          next = [const BootstrapEndpoint(url: 'https://new.test/sub')];
+        case 'empty':
+          next = [];
+        case 'region':
+          next = [sub.copyWith(region: BootstrapRegion.overseas)];
+      }
+      race.seedEndpoints(race.apiCandidates, next);
+      expect(container.read(subscriptionEndpointProvider), isEmpty);
+      await race.raceSubscription(next);
+      old(_subA);
+      expect(race.currentSubscriptionEndpoint, isNull);
+      expect(container.read(subscriptionEndpointProvider), isEmpty);
+      expect(container.read(apiEndpointProvider), _apiB);
+      expect(race.currentApiEndpoint, _apiB);
+      if (next.isNotEmpty) {
+        race.rememberSubscriptionWinner(next.first.url);
+        expect(container.read(subscriptionEndpointProvider), next.first.url);
+        race.seedEndpoints(api, next);
+        expect(container.read(subscriptionEndpointProvider), next.first.url);
+      }
+    });
+  }
+
+  for (final throws in [true, false]) {
+    test('SDK switch must be confirmed before publishing a winner: throws=$throws', () async {
+      bindTestConfig();
+      await seedCache();
+      var first = true;
+      await XboardModule.bootstrap(
+        container, tokenStorage: FakeTokenStorage(), sdk: sdk,
+        debugProbe: (url) async => url == (first ? _apiA : _apiB),
+      );
+      final race = container.read(injectedRaceControllerProvider)!;
+      await race.raceApi(race.apiCandidates);
+      expect(sdk.baseUrl, _apiA);
+      first = false;
+      when(() => sdk.switchBaseUrl(_apiB)).thenAnswer((_) {
+        if (throws) throw StateError('switch refused');
+      });
+      await race.raceApi(race.apiCandidates);
+      expect(container.read(apiEndpointProvider), _apiA);
+      expect(race.currentApiEndpoint, _apiA);
+      expect(await race.recheckApi(current: () => true), isFalse);
+      race.acceptRecoveredApi(_apiB);
+      expect(race.isApiReadyFor(_apiB), isFalse);
+      expect(sdk.baseUrl, _apiA);
+      expect(container.read(apiEndpointProvider), _apiA);
+    });
+  }
+
+  test('logout during remote API race cannot publish or start subscription probes', () async {
+    final subscriptions = _Subscriptions();
+    when(() => subscriptions.sync(force: true)).thenAnswer((_) async => XbSyncOutcome.skipped);
+    container.dispose();
+    container = ProviderContainer(overrides: [
+      subscriptionServiceProvider.overrideWithValue(subscriptions),
+      xboardConnectivityProvider.overrideWith((_) => const Stream.empty()),
+    ]);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final env = await validEnvelope(api: [_apiB], sub: [_subA]);
+    server.listen((request) async {
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode(env.toJson()));
+      await request.response.close();
+    });
+    bindTestConfig(bootstrapUrls: ['http://127.0.0.1:${server.port}/config.json']);
+    final entered = Completer<void>();
+    final release = Completer<bool>();
+    final hits = <String>[];
+    await XboardModule.bootstrap(
+      container, tokenStorage: FakeTokenStorage(), sdk: sdk,
+      debugProbe: (url) async {
+        hits.add(url);
+        if (url != _apiB) return false;
+        if (!entered.isCompleted) entered.complete();
+        return release.future;
+      },
+    );
+    final auth = container.read(app.authStateProvider.notifier);
+    auth.markAuthenticated();
+    final pending = HttpOverrides.runWithHttpOverrides(
+      () => XboardModule.bootstrapAsync(container), _LocalHttp(),
+    );
+    await entered.future.timeout(const Duration(seconds: 3));
+    auth.markUnauthenticated();
+    release.complete(true);
+    await pending;
+    expect(hits, [_apiB]);
+    expect(container.read(injectedRaceControllerProvider)!.currentApiEndpoint, isNull);
+    expect(container.read(apiEndpointProvider), isNot(_apiB));
+  });
+
+  for (final scheme in ['https', 'http']) {
+    test('factory $scheme prefix is identical for initial SDK selection and probes', () async {
+      final base = '$scheme://factory.example.com:8443/panel/dsapi';
+      bindTestConfig(factory: ' $base/// ');
+      await XboardModule.bootstrap(
+        container,
+        tokenStorage: FakeTokenStorage(),
+        sdk: sdk,
+        debugProbe: (url) async => url == base,
+      );
+      expect(container.read(apiEndpointProvider), base);
+      final race = container.read(injectedRaceControllerProvider)!;
+      expect(race.recoveryCandidates(), [base]);
+      await XboardModule.bootstrapAsync(container);
+      expect(race.currentApiEndpoint, base);
+    });
+  }
 
   test('同步阶段 loadLocal 命中缓存 → 用缓存 endpoint（替代出厂 stub）', () async {
     bindTestConfig();
