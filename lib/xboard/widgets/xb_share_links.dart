@@ -7,128 +7,162 @@
 /// model-agnostic：只吃 URL 字符串，不依赖域模型（保持 `widgets/` 层与 `models/` 解耦）。
 library;
 
-import 'package:material_ui/material_ui.dart';
+import 'dart:math' as math;
 
+import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/typography.dart' show AppTextStyle;
+
+import '../../ui/icons/icons.dart' show AppGlyphs, GlyphIcon;
 import 'xb_components.dart' show XbCard;
 import 'xb_copy_action.dart';
 import 'xb_theme.dart' show XbTokens;
 
 /// 分享地址卡：主要地址 + 可选备用地址（行间细分隔线）。[backupUrl] 为空则只显示主要地址。
 ///
-/// 两页都复制下载地址与浏览器打开提示；邀请页有邀请码时另附邀请码。
+/// 两页都只复制下载地址与浏览器打开提示。
 class XbShareLinksCard extends StatelessWidget {
   const XbShareLinksCard({
     super.key,
     required this.primaryUrl,
     this.backupUrl = '',
-    this.inviteCode,
   });
 
   final String primaryUrl;
   final String backupUrl;
 
-  /// 邀请码（可空）。非空 → 复制时附带邀请码与提示文案。
-  final String? inviteCode;
-
   @override
   Widget build(BuildContext context) {
     final hasBackup = backupUrl.isNotEmpty;
-    // 桌面宽窗下限定卡片宽度：行内复制按钮贴右边缘（保持原型布局），但整行宽度收到手机级，
-    // 避免行宽超过 700 dp 时标签与复制按钮之间被拉出几百像素空隙（即「地址行显示很长」）。
-    // 手机屏本就窄于此值，ConstrainedBox 不生效，无影响。
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 440),
-        child: XbCard(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          child: Column(
-            children: [
-              _ShareLinkRow(
-                label: '主要地址',
-                url: primaryUrl,
-                inviteCode: inviteCode,
-              ),
-              if (hasBackup) ...[
-                Divider(
-                  height: 1,
-                  thickness: 1,
-                  color: XbTokens.of(context).hair,
-                ),
-                _ShareLinkRow(
-                  label: '备用地址',
-                  url: backupUrl,
-                  inviteCode: inviteCode,
-                ),
-              ],
-            ],
-          ),
-        ),
+    // 分享好友页自行限宽，邀请页与同栏的官网卡对齐。
+    return XbCard(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      child: Column(
+        children: [
+          XbShareLinkRow(label: '主要地址', text: _downloadText(primaryUrl)),
+          if (hasBackup) ...[
+            Divider(height: 1, thickness: 1, color: XbTokens.of(context).hair),
+            XbShareLinkRow(label: '备用地址', text: _downloadText(backupUrl)),
+          ],
+        ],
       ),
     );
   }
 }
 
-/// 组合分享文案：下载地址 + 浏览器打开提示 +（仅邀请页）我的邀请码。
-///
-/// 文案面向「发给好友」：提示对方别在微信/QQ 内置浏览器里打开（常被拦截/无法下载）。
-/// [code] 非空（邀请返佣页）→ 末尾附「注册填我的邀请码」；为空（分享好友页·无邀请码）→ 省略该行，
-/// 仍保留地址与浏览器提示。
-String buildShareText(String url, String? code) {
-  final text =
-      '下载地址：$url\n'
+String _downloadText(String url) {
+  if (url.isEmpty) return '';
+  return '下载地址：$url\n'
       '温馨提示：请勿在微信 / QQ 等 App 内直接打开，请复制链接到浏览器中打开下载。';
-  if (code == null || code.isEmpty) return text;
-  return '$text\n注册时填写我的邀请码：$code';
 }
 
 /// 单条分享地址行（不展示具体 URL，只「图标 + 标签 + 复制按钮」）。
-class _ShareLinkRow extends StatelessWidget {
-  const _ShareLinkRow({
+class XbShareLinkRow extends StatelessWidget {
+  const XbShareLinkRow({
+    super.key,
     required this.label,
-    required this.url,
-    this.inviteCode,
+    required this.text,
+    this.invitationGroup,
   });
   final String label;
-  final String url;
-  final String? inviteCode;
+  final String text;
+  final ({XbCopyGroup controller, int row})? invitationGroup;
 
   @override
   Widget build(BuildContext context) {
-    final t = XbTokens.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 11),
-      child: XbCopyAction(
-        label: label,
-        text: url.isEmpty ? '' : buildShareText(url, inviteCode),
-        builder: (button) => Row(
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: t.sfc,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(Icons.link, size: 18, color: t.onv),
+    final official = invitationGroup != null;
+    final desktop = MediaQuery.sizeOf(context).width >= 760;
+    final tokens = XbTokens.of(context);
+    final linkStyle = AppTextStyle.caption1.of(context).copyWith(color: tokens.onv, height: 1.25);
+    final titleStyle = official && desktop
+        ? AppTextStyle.custom(context, size: 14, leading: 20, weight: FontWeight.w600)
+        : AppTextStyle.footnote.of(context, emphasized: true);
+    final name = Text(
+      label,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: titleStyle.copyWith(color: tokens.on, height: official && desktop ? 20 / 14 : 19 / 13),
+    );
+    Widget title(bool failed) => Row(
+      children: [
+        SizedBox(
+          width: 22,
+          child: Center(
+            child: Transform.rotate(
+              angle: math.pi / 4,
+              child: GlyphIcon(AppGlyphs.link, size: 18, color: tokens.onv),
             ),
-            const SizedBox(width: 11),
-            Expanded(
-              child: Text(
-                label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: t.on,
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            button,
-          ],
+          ),
         ),
+        SizedBox(width: official ? 6 : 11),
+        Expanded(
+          child: failed
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 5),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    name,
+                    const SizedBox(height: 5),
+                    Text(
+                      '复制未成功，请${desktop ? '选中' : '长按'}下方邀请链接手动复制。',
+                      style: linkStyle.copyWith(color: tokens.shareAccent(Theme.of(context).colorScheme.primary)),
+                    ),
+                    const SizedBox(height: 5),
+                    SelectableText(
+                      text,
+                      style: linkStyle,
+                      // Bound the viewport, never the selectable payload.
+                      minLines: 1,
+                      maxLines: math.max(2, (MediaQuery.sizeOf(context).height /
+                          (3 * MediaQuery.textScalerOf(context).scale(15))).floor()),
+                    ),
+                  ]),
+                )
+              : name,
+        ),
+      ],
+    );
+    return Padding(
+      // The 48 dp tap target already adds 5 dp above and below the 38 dp fill.
+      padding: EdgeInsets.symmetric(vertical: official ? 4 : 6),
+      child: XbCopyAction(
+        label: official ? '$label邀请链接' : label,
+        group: invitationGroup,
+        text: text,
+        showCaption: true,
+        builder: (button) => LayoutBuilder(builder: (context, constraints) {
+          final group = invitationGroup;
+          final failed = group != null && group.controller.failedRow == group.row;
+          final details = title(failed);
+          final layout = constraints.maxWidth < MediaQuery.textScalerOf(context).scale(175) + 28
+              ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  details, const SizedBox(height: 6), button,
+                ])
+              : Row(children: [Expanded(child: details), const SizedBox(width: 6), button]);
+          return failed ? _RevealFailedRow(child: layout) : layout;
+        }),
       ),
     );
   }
+}
+
+/// Reveal the expanded row once, without pulling the user back on rebuilds.
+class _RevealFailedRow extends StatefulWidget {
+  const _RevealFailedRow({required this.child});
+  final Widget child;
+
+  @override
+  State<_RevealFailedRow> createState() => _RevealFailedRowState();
+}
+
+class _RevealFailedRowState extends State<_RevealFailedRow> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || ModalRoute.isCurrentOf(context) == false) return;
+      Scrollable.ensureVisible(context, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

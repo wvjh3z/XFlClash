@@ -300,12 +300,12 @@ void main() {
         await t.tap(retry);
         await panel.settle(t);
         for (final (name, root) in [('国内站', 'site.test/daishu'), ('全球站', 'world.test')]) {
-          final row = find.byWidgetPredicate((w) => w is XbCopyAction && w.label == '$name邀请链接和邀请语');
+          final row = find.byWidgetPredicate((w) => w is XbCopyAction && w.label == '$name邀请链接');
           final button = find.descendant(of: row, matching: find.byType(Icon)).first;
           await t.ensureVisible(button);
           await t.tap(button);
           await t.pump();
-          expect(writes.last, 'https://$root/account/create/?code=FIXTURE\n\n邀您使用，登录注册，然后下载APP即可用');
+          expect(writes.last, 'https://$root/account/create/?code=FIXTURE');
         }
         expect(writes, hasLength(2));
         expect(panel.siteHeaders, [null, null]);

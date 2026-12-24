@@ -120,7 +120,6 @@ class _InviteBody extends ConsumerWidget {
                     children: [
                       _InviteCodeCard(code: code),
                       _OfficialInvites(sites: sites, code: code),
-                      const SizedBox(height: 4),
                       _ShareLinksSection(code: code),
                     ],
                   ),
@@ -138,7 +137,6 @@ class _InviteBody extends ConsumerWidget {
             _StatsGrid(info: info),
             const _PendingTip(),
             _OfficialInvites(sites: sites, code: code),
-            const SizedBox(height: 4),
             _ShareLinksSection(code: code),
             const SizedBox(height: 4),
             _InviteCodeCard(code: code),
@@ -652,11 +650,7 @@ class _OfficialInvites extends ConsumerWidget {
     final entries = sites.asData?.value ?? const <XbOfficialSite>[];
     if (!sites.isLoading && !sites.hasError && entries.isEmpty) return const SizedBox.shrink();
     final tokens = XbTokens.of(context);
-    final small = AppTextStyle.caption1.of(context).copyWith(color: tokens.onv);
-    final grouped = <XbSiteRegion, List<XbOfficialSite>>{};
-    for (final site in entries) {
-      (grouped[site.region] ??= []).add(site);
-    }
+    final small = AppTextStyle.caption1.of(context).copyWith(color: tokens.onv, height: 1.55);
     return Padding(
       padding: const EdgeInsets.only(top: 14),
       child: XbCard(
@@ -665,9 +659,14 @@ class _OfficialInvites extends ConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(children: [
-              GlyphIcon(AppGlyphs.language, size: 19, color: Theme.of(context).colorScheme.primary),
+              GlyphIcon(AppGlyphs.proxies, size: 19, color: tokens.shareAccent(Theme.of(context).colorScheme.primary)),
               const SizedBox(width: 7),
-              Expanded(child: Text('官网邀请链接', style: AppTextStyle.subheadline.of(context, emphasized: true))),
+              Expanded(
+                child: Text(
+                  '官网邀请链接',
+                  style: AppTextStyle.subheadline.of(context, emphasized: true).copyWith(height: 1.4, color: tokens.on),
+                ),
+              ),
             ]),
             const SizedBox(height: 6),
             if (sites.isLoading)
@@ -682,31 +681,8 @@ class _OfficialInvites extends ConsumerWidget {
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Text('取得有效邀请码后，才可复制官网邀请链接。', style: small),
               )
-            else ...[
-              Text('好友通过链接注册，自动填入你的邀请码。', style: small),
-              const SizedBox(height: 11),
-              for (final region in XbSiteRegion.values)
-                if (grouped[region] case final group?) ...[
-                  Divider(height: 1, color: tokens.hair),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 12, right: 14),
-                        child: Text(region.label, style: small),
-                      ),
-                      Expanded(
-                        child: Column(children: [
-                          for (final (index, site) in group.indexed) ...[
-                            if (index > 0) Divider(height: 1, color: tokens.hair),
-                            _OfficialSiteRow(site: site, text: site.invitationText(code)),
-                          ],
-                        ]),
-                      ),
-                    ],
-                  ),
-                ],
-            ],
+            else
+              _OfficialRows(sites: entries, code: code, style: small),
           ],
         ),
       ),
@@ -714,50 +690,120 @@ class _OfficialInvites extends ConsumerWidget {
   }
 }
 
-class _OfficialSiteRow extends StatelessWidget {
-  const _OfficialSiteRow({required this.site, required this.text});
-  final XbOfficialSite site;
-  final String text;
+class _OfficialRows extends StatefulWidget {
+  const _OfficialRows({required this.sites, required this.code, required this.style});
+
+  final List<XbOfficialSite> sites;
+  final String? code;
+  final TextStyle style;
+
+  @override
+  State<_OfficialRows> createState() => _OfficialRowsState();
+}
+
+class _OfficialRowsState extends State<_OfficialRows> {
+  static const _hint = '好友通过链接注册，自动填入你的邀请码。\n邀请码不可删除修改。';
+  final group = XbCopyGroup();
+
+  @override
+  void didUpdateWidget(_OfficialRows oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.sites != oldWidget.sites || widget.code != oldWidget.code) group.reset();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) == false || !TickerMode.valuesOf(context).enabled) {
+      group.reset();
+    }
+  }
+
+  @override
+  void dispose() {
+    group.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final title = AppTextStyle.footnote.of(context, emphasized: true);
-    final details = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(site.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: title),
-        const SizedBox(height: 3),
-        Text(
-          '${site.base.authority}${site.base.path}',
-          style: AppTextStyle.caption1.of(context).copyWith(color: XbTokens.of(context).onv),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+    final ordered = [
+      for (final region in XbSiteRegion.values)
+        ...widget.sites.where((site) => site.region == region),
+    ];
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      ListenableBuilder(
+        listenable: group,
+        builder: (context, _) {
+          if (group.copiedRow case final index?) {
+            final name = _siteLabel(ordered[index], index);
+            final message = '$name已复制，可以发给好友。';
+            final style = widget.style.copyWith(color: XbTokens.of(context).shareSuccess);
+            return LayoutBuilder(builder: (context, constraints) {
+              final width = TextPainter.computeWidth(
+                text: TextSpan(text: message, style: style),
+                textDirection: Directionality.of(context),
+                textScaler: MediaQuery.textScalerOf(context),
+              );
+              if (width <= constraints.maxWidth) {
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 11),
+                  child: Text(message, style: style),
+                );
+              }
+              // Keep the original line breaks when a long name or large type
+              // would move the next copy target under the user's finger.
+              return Stack(children: [
+                Opacity(opacity: 0, child: _hintText()),
+                Text('邀请链接已复制。', style: style),
+              ]);
+            });
+          }
+          return _hintText();
+        },
+      ),
+      for (final (index, site) in ordered.indexed) ...[
+        Divider(height: 1, color: XbTokens.of(context).hair),
+        XbShareLinkRow(
+          label: _siteLabel(site, index),
+          invitationGroup: (controller: group, row: index),
+          text: site.invitationText(widget.code),
         ),
       ],
-    );
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 9),
-      child: XbCopyAction(
-        label: '${site.name}邀请链接和邀请语',
-        text: text,
-        showCaption: true,
-        builder: (button) => LayoutBuilder(builder: (context, constraints) {
-          if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(175)) {
-            return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              details, const SizedBox(height: 6), button,
-            ]);
-          }
-          return Row(children: [Expanded(child: details), const SizedBox(width: 6), button]);
-        }),
-      ),
-    );
+    ]);
   }
+
+  Widget _hintText() => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Text(_hint, style: widget.style),
+  );
+}
+
+// A configured label can contain a URL in a note, or an internationalized
+// domain without a scheme. A numeric version such as "官网 2.0" is not a host.
+final _addressName = RegExp(
+  r'//|\[[0-9a-f:]*:[0-9a-f:]+\]|(?:\d{1,3}\.){3}\d{1,3}|'
+  r'[\p{L}\p{N}-]\.(?:[a-z]{2,}|xn--[a-z0-9-]+)(?=[^\p{L}\p{N}-]|$)|'
+  r'\p{L}\.\p{L}{2,}(?=[^\p{L}\p{N}-]|$)',
+  caseSensitive: false,
+  unicode: true,
+);
+
+String _siteLabel(XbOfficialSite site, int index) {
+  // The panel uses the domain as the name for an unnamed entry.
+  final name = site.name.trim();
+  final fallback = '官网 ${index + 1}';
+  final normalized = name.replaceAll(RegExp(r'[。．｡]'), '.');
+  if (name.isEmpty || _addressName.hasMatch(normalized)) return fallback;
+  final host = Uri.tryParse('//$name')?.host ?? '';
+  if (host == site.base.host || host.contains(':')) return fallback;
+  return name;
 }
 
 class _ShareLinksSection extends ConsumerStatefulWidget {
   const _ShareLinksSection({this.code});
 
-  /// 我的邀请码（复制分享链接时附带进文案；可空）。
+  /// 仅用于判断邀请页是否开放复制，不写入下载文案。
   final String? code;
 
   @override
@@ -817,7 +863,6 @@ class _ShareLinksState extends ConsumerState<_ShareLinksSection> {
             XbShareLinksCard(
               primaryUrl: link.primaryUrl,
               backupUrl: link.backupUrl,
-              inviteCode: code,
             ),
       ],
     );

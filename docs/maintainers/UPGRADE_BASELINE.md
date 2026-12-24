@@ -730,9 +730,9 @@ v0.9.2 主库 schema 21 是历史输入；v0.9.3 主库 schema 23，当前 v0.9.
 
 **提现取消时序**：在二次核对余额和流水时关闭页面或更换服务，先查是否停止写入。进入写调用后，[会话账本](../../lib/xboard/providers/invite_provider.dart)按结果类型决定待核对，`XbNetwork` 含取消也算；即便 SDK 能证明零派发，界面仍可能进入待核对。相同认证代次重建服务不会自动解除。不能从 UI 反推请求已到服务器。
 
-**客户端下载分享**：[分享地址](../../lib/xboard/providers/share_link_provider.dart)在当前缓存实例按 API 端点复用五分钟，缓存公共主备地址，不缓存个人邀请码。[复制文案](../../lib/xboard/widgets/xb_share_links.dart)包含下载地址和浏览器提示；普通「分享好友」游客也可用，不附邀请码。邀请返佣页须取得有效码才开放邀请地址复制，另起一行附码，不改 URL。持码的当前可见邀请页[恢复前台](../../lib/xboard/pages/commission_read_view.dart)可只读复核；邀请码刷新中或失败时不提供旧码复制，不能退回普通下载文案。地址与邀请码分开核对：仅地址刷新失败时，保留的旧地址仍可能配合有效码复制。端点缓存与页面旧值分验：同一会话和服务的页面切址后刷新失败，仍可能复制旧链接；成功返回禁用则隐藏分享区。
+**客户端下载分享**：[分享地址](../../lib/xboard/providers/share_link_provider.dart)在当前缓存实例按 API 端点复用五分钟，缓存公共主备地址，不缓存个人邀请码。[复制文案](../../lib/xboard/widgets/xb_share_links.dart)只含下载地址和浏览器提示，不附邀请码、不改 URL。普通「分享好友」游客也可用。邀请返佣页仍须取得有效码才开放复制。持码的当前可见邀请页[恢复前台](../../lib/xboard/pages/commission_read_view.dart)可只读复核；邀请码刷新中或失败时不提供旧码复制。端点缓存与页面旧值分验：同一会话和服务的页面切址后刷新失败，仍可能复制旧链接；成功返回禁用则隐藏分享区。
 
-**官网邀请（工作区）**：独立读取 [OfficialSiteList](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONTRACTS.md#官网邀请)。[分享测试](../../test/xboard/pages/share_copy_test.dart)验根域、子目录、有无尾斜杠、IPv6、端口、大小写和两个换行符；[HTTP 组件测试](../../test/xboard/pages/commerce_read_http_test.dart)验失败重试到系统剪贴板调用；[邀请码测试](../../test/xboard/pages/commission_input_test.dart)验首次无码、创建未确认只查询、换号迟到、单次码恢复前台与窄屏双倍字号。SDK `test/core/http/official_sites_test.dart` 覆盖匿名换址、禁用、空列表及插件专用冷却。普通「分享好友」不加入该区域。
+**官网邀请（工作区）**：独立读取 [OfficialSiteList](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONTRACTS.md#官网邀请)。[分享测试](../../test/xboard/pages/share_copy_test.dart)验站名列表、无底色链环、根域、子目录、有无尾斜杠、IPv6、端口和大小写，复制仅含完整邀请地址；[HTTP 组件测试](../../test/xboard/pages/commerce_read_http_test.dart)验失败重试到系统剪贴板调用；[邀请码测试](../../test/xboard/pages/commission_input_test.dart)验首次无码、创建未确认只查询、换号迟到、单次码恢复前台与窄屏双倍字号。SDK `test/core/http/official_sites_test.dart` 覆盖匿名换址、禁用、空列表及插件专用冷却。普通「分享好友」不加入该区域。
 
 - **归类／要求**：自有。保留现有商业业务；接口写入不自动套用读取重试（REQ-API）。渠道与金额细节取CONTRACTS，未明确的新业务规则不由文档推断。
 - **原版0.9.2**：原版没有邀请返佣或ShareLink。

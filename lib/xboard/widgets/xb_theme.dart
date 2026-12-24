@@ -52,6 +52,10 @@ class XbTokens {
       ? const Color(0xff1a1d23)
       : const Color(0xffffffff);
   Color get actionEdge => Color.alphaBlend(on.withValues(alpha: .12), line);
+  Color get shareButtonFill => this == dark ? const Color(0xff392521) : const Color(0xfffff0eb);
+  Color shareAccent(Color primary) => this == dark ? const Color(0xffff836d) : primary;
+  Color get shareSuccess => this == dark ? const Color(0xff53ce9e) : const Color(0xff11825b);
+  static const double shareButtonRadius = 9;
   Color get modeSelection => this == dark
       ? const Color(0xff472722)
       : const Color(0xffffefeb);

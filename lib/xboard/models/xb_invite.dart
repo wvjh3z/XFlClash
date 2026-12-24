@@ -32,7 +32,7 @@ class XbOfficialSite {
       path: '$prefix/account/create/',
       queryParameters: {'code': value},
     );
-    return '$url\n\n邀您使用，登录注册，然后下载APP即可用';
+    return url.toString();
   }
 }
 

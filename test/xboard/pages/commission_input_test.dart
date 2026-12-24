@@ -75,7 +75,7 @@ void main() {
       expect(find.text('国内站'), findsOneWidget);
       await tester.tap(find.widgetWithText(TextButton, '复制'));
       await tester.pump();
-      expect(writes, ['https://site.test/sub/account/create/?code=NewCode8\n\n邀您使用，登录注册，然后下载APP即可用']);
+      expect(writes, ['https://site.test/sub/account/create/?code=NewCode8']);
       expect(saves, 1);
       expect(reads, 2);
       used = true;
@@ -90,7 +90,7 @@ void main() {
       expect(find.text('NextCode'), findsOneWidget);
       await tester.tap(find.widgetWithText(TextButton, '复制'));
       await tester.pump();
-      expect(writes.last, 'https://site.test/sub/account/create/?code=NextCode\n\n邀您使用，登录注册，然后下载APP即可用');
+      expect(writes.last, 'https://site.test/sub/account/create/?code=NextCode');
     });
   }
 
