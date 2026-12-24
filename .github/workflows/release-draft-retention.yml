@@ -5,6 +5,9 @@ on:
     workflows: ["多平台正式构建"]
     types: [completed]
   workflow_dispatch:
+  # Revisit drafts protected by the automatic recovery window.
+  schedule:
+    - cron: '37 19 * * *'
 
 concurrency:
   group: release-draft-retention
@@ -31,7 +34,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           args=()
-          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run || "$GITHUB_EVENT_NAME" == schedule ]]; then
             args+=(--apply)
           fi
           python3 tool/release_draft_retention.py "${args[@]}"

@@ -1,4 +1,4 @@
-"""Automatically prune empty drafts only. Preview fingerprints before approving one retirement."""
+"""Keep the newest verified package draft per brand, regardless of inventory or result."""
 import argparse
 from collections import defaultdict
 from dataclasses import dataclass
@@ -21,12 +21,9 @@ WORKFLOW = '.github/workflows/release-package.yml'
 MAX_RERUNS = 20
 RECOVERY_WINDOW = 600
 MAX_EVENT_AGE = 900
-KEEP_BUILDS = 3
-# GitHub allows manual reruns for 30 days. Leave a day for queued jobs
-# and API propagation, measured conservatively from the last update.
-EMPTY_DRAFT_GRACE = 31 * 86400
-# Allow one retry draft per retained build before asking for a manual review.
-WARN_DRAFTS = KEEP_BUILDS * 2
+# Large job responses with step details returned HTTP 502 on A66.
+JOBS_PER_PAGE = 20
+WARN_DRAFTS = 6
 # Also flag unusually large batches even when the draft count stays low.
 WARN_BYTES = 20 * 1024**3
 
@@ -50,6 +47,9 @@ class Draft:
     attempt: int
     sha: str
     assets: tuple
+
+    def order(self):
+        return self.build, self.run, self.attempt, self.id
 
     def fingerprint(self, result, repo):
         # A rerun, replacement (including same bytes under a new ID), or
@@ -96,15 +96,15 @@ class MissingRun(Exception):
     """A retained draft may outlive its Actions run or attempt history."""
 
 
-def outcome(draft, get):
+def outcome(draft, get, *, retaining=False):
     try:
-        return _outcome(draft, get)
+        return _outcome(draft, get, retaining)
     except MissingRun:
         print(f'::warning::Protected draft {draft.id}: run {draft.run} history unavailable')
         return None
 
 
-def _outcome(draft, get):
+def _outcome(draft, get, retaining):
     path = f'actions/runs/{draft.run}'
     run = get(path)
     if (run['id'] != draft.run or run['path'] != WORKFLOW or run['event'] != 'workflow_dispatch'
@@ -114,25 +114,33 @@ def _outcome(draft, get):
     # A failed-jobs rerun can finish the original draft. A full rerun creates
     # a new one. Attribute each result to the draft actually used by that run.
     last = run['run_attempt']
-    if not draft.assets and completion_age(run) < EMPTY_DRAFT_GRACE:
-        return None
     # Another run's cleanup can race the completion event, including while
     # the rerun POST is being accepted. Leave five minutes for propagation.
-    if recoverable_run(run) and completion_age(run) < MAX_EVENT_AGE + RECOVERY_WINDOW + 300:
+    if not retaining and recoverable_run(run) and completion_age(run) < MAX_EVENT_AGE + RECOVERY_WINDOW + 300:
         return None
     if last > draft.attempt:
-        query = f'{path}/jobs?filter=all&per_page=100'
+        query = f'{path}/jobs?filter=all&per_page={JOBS_PER_PAGE}'
         jobs = get(query)
         history = list(jobs['jobs'])
-        for page in range(2, (jobs['total_count'] + 99) // 100 + 1):
+        for page in range(2, (jobs['total_count'] + JOBS_PER_PAGE - 1) // JOBS_PER_PAGE + 1):
             more = get(f'{query}&page={page}')
             if more['total_count'] != jobs['total_count']:
                 return None
             history.extend(more['jobs'])
         if jobs['total_count'] != len(history):
             return None
-        created = {j['run_attempt'] for j in history
-                   if j['name'] == 'draft' and j['conclusion'] == 'success'}
+        # Failed-job reruns can copy a prior successful job with a new job ID
+        # and attempt, but identical original runner and execution timestamps.
+        executions = {}
+        for job in history:
+            if job['name'] != 'draft' or job['conclusion'] != 'success':
+                continue
+            key = (job.get('runner_id'), job.get('started_at'), job.get('completed_at'))
+            if not all(key):
+                return None
+            attempt = job['run_attempt']
+            executions[key] = min(attempt, executions.get(key, attempt))
+        created = set(executions.values())
         if draft.attempt not in created:
             return None
         last = min((n for n in created if n > draft.attempt), default=last + 1) - 1
@@ -177,10 +185,12 @@ def prune(get, delete=None, *, accepted=None, retire=None, repo=''):
                   f'review retention (limits: {WARN_DRAFTS} drafts or {WARN_BYTES} bytes).')
 
     completed, fingerprints = {}, {}
-    numbers = defaultdict(set)
-    complete = defaultdict(dict)
+    latest = {}
     for draft in drafts.values():
-        result = outcome(draft, get)
+        if draft.brand not in latest or draft.order() > latest[draft.brand].order():
+            latest[draft.brand] = draft
+    for draft in drafts.values():
+        result = outcome(draft, get, retaining=draft == latest[draft.brand])
         if result is None:
             continue
         completed[draft] = result
@@ -188,46 +198,33 @@ def prune(get, delete=None, *, accepted=None, retire=None, repo=''):
             continue
         key = draft.fingerprint(result, repo)
         fingerprints[key] = draft
-        if result[1] == 'success':
-            numbers[draft.brand].add(draft.build)
-            if draft.complete():
-                complete[draft.brand][draft.build] = draft
         if not delete:
-            print('Protected', draft.brand, draft.build, result[1],
+            print('Inventory', draft.brand, draft.build, result[1],
                   'complete' if draft.complete() else 'partial', key)
-    keep = {brand: sorted(builds, reverse=True)[:KEEP_BUILDS] for brand, builds in numbers.items()}
-    print('Latest successful build numbers:', keep)
+    print('Retain:', {brand: d.order() for brand, d in latest.items()})
 
     def unchanged(draft):
-        return (outcome(draft, get) == completed[draft]
+        return (draft in completed
+                and outcome(draft, get, retaining=draft == latest[draft.brand]) == completed[draft]
                 and identify(get(f'releases/{draft.id}')) == draft)
 
     if accepted is None:
-        candidates = [d for d in completed if not d.assets]
+        candidates = [d for d in completed if d != latest[d.brand]]
     else:
         successor = fingerprints.get(accepted)
         target = fingerprints.get(retire)
         if (not successor or not target or completed[successor][1] != 'success'
                 or not successor.complete() or successor.brand != target.brand
-                or successor.build <= target.build):
+                or successor.build <= target.build or successor != latest[target.brand]):
             raise ValueError('Expected an unchanged, accepted, newer complete success of the same brand')
-        # A partial "success" must never displace one of the last three
-        # complete builds. Protect all drafts sharing a retained build number.
-        brand = target.brand
-        newest = sorted(complete[brand], reverse=True)[:KEEP_BUILDS]
-        if target.build in numbers[brand] and sum(n > target.build for n in newest) < KEEP_BUILDS:
-            raise ValueError('Protected successful build number')
-        witnesses = [complete[brand][n] for n in newest if complete[brand][n] != successor]
-        if not all(unchanged(d) for d in [*witnesses, successor]):
-            raise ValueError('Successor or retained draft changed')
         candidates = [target]
 
     for draft in candidates:
         endpoint = f'releases/{draft.id}'
         # GitHub has no atomic draft-only DELETE. Recheck by numeric ID last.
-        if not unchanged(draft):
-            if draft.assets:
-                raise ValueError('Retirement target changed')
+        if not unchanged(latest[draft.brand]) or not unchanged(draft):
+            if accepted is not None:
+                raise ValueError('Successor or retirement target changed')
             print('Changed; skipping', draft.id)
             continue
         print('Delete' if delete else 'Would delete', draft.brand, draft.build, draft.id, completed[draft][1])

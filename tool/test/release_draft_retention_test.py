@@ -21,7 +21,8 @@ PACKAGES = (
 class DraftRetentionTests(unittest.TestCase):
     def test_expired_run_does_not_remove_its_draft_or_block_other_checks(self):
         self.add(60, run=81)
-        empty = self.add(62, run=82, result='failure', packages=())
+        empty = self.add(61, run=82, result='failure', packages=())
+        self.add(62, result='failure', packages=())
         def get(path):
             if path == 'actions/runs/81':
                 raise MissingRun
@@ -74,37 +75,34 @@ class DraftRetentionTests(unittest.TestCase):
 
     def test_recent_empty_failed_draft_survives_concurrent_prune_then_expires(self):
         release = self.add(7, run=101, result='cancelled', packages=())
+        self.add(8)
         run = self.api['actions/runs/101']
         run['updated_at'] = datetime.now(timezone.utc).isoformat()
         prune(self.api.__getitem__, self.deleted.append)
         self.assertFalse(self.deleted)
-        with mock.patch('tool.release_draft_retention.completion_age', return_value=29 * 86400):
+        with mock.patch('tool.release_draft_retention.completion_age', return_value=1799):
             prune(self.api.__getitem__, self.deleted.append)
             self.assertFalse(self.deleted)
         run['updated_at'] = '2025-01-01T00:00:00Z'
         prune(self.api.__getitem__, self.deleted.append)
         self.assertEqual(self.deleted, [release])
 
-    def test_numeric_top_three_per_brand_across_pages_only_counts_nonempty_success(self):
+    def test_numeric_latest_per_brand_across_pages_even_if_failed_or_empty(self):
         old = self.add(9)
         retained = [self.add(n) for n in (100, 10, 10, 12)]
-        self.add(1, 'brand_b')
-        self.add(101, result='failure')
+        other = self.add(1, 'brand_b')
+        self.add(2, 'brand_b', result='failure', packages=PACKAGES[:9])
+        failed = self.add(101, result='failure')
         cancelled = self.add(100, result='cancelled')
-        empty = self.add(102)
-        self.api[empty]['assets'] = []
+        self.add(102, result='cancelled', run=2048, packages=())
+        self.api['actions/runs/2048']['updated_at'] = datetime.now(timezone.utc).isoformat()
         page = self.api['releases?per_page=100&page=1']
         self.api['releases?per_page=100&page=2'] = page[1:]
         page[1:] = [{'draft': False}] * 99
         prune(self.api.__getitem__, self.deleted.append)
-        self.assertEqual(self.deleted, [empty])
-        for path in [*retained[1:], cancelled]:
-            with self.assertRaises(ValueError):
-                prune(self.api.__getitem__, self.deleted.append, **self.approve(path, retained[0]))
-        prune(self.api.__getitem__, self.deleted.append, **self.approve(old, retained[0]))
-        self.assertEqual(self.deleted, [empty, old])
+        self.assertCountEqual(self.deleted, [old, *retained, other, failed, cancelled])
 
-    def test_no_nonempty_draft_expires_automatically_even_above_budget(self):
+    def test_all_older_outcomes_expire_and_capacity_does_not_evict_latest(self):
         for result in ('cancelled', 'failure', 'timed_out', 'startup_failure', 'success'):
             self.add(1, result=result, packages=PACKAGES[:1])
         for n in range(2, 6):
@@ -114,15 +112,28 @@ class DraftRetentionTests(unittest.TestCase):
         out = io.StringIO()
         with redirect_stdout(out):
             prune(self.api.__getitem__, self.deleted.append)
-        self.assertEqual(self.deleted, [])
+        self.assertEqual(self.deleted, [f'releases/{i}' for i in range(1, 9)])
         for brand in ('brand_a', 'brand_b'):
             self.assertIn(f'::warning::{brand}', out.getvalue())
 
-    def test_partial_needs_explicit_exact_retirement_and_accepted_newer_success(self):
+    def test_automatic_cleanup_rechecks_both_inventories_and_latest_run(self):
+        old = self.add(1)
+        new = self.add(2, run=102)
+        for path in (old, new):
+            release = self.api[path]
+            for change in (dict(draft=False), dict(assets=release['assets'][:-1])):
+                self.api[path] = dict(release, **change)
+                prune(self.api.__getitem__, self.deleted.append)
+            self.api[path] = release
+        self.api['actions/runs/102']['status'] = 'queued'
+        prune(self.api.__getitem__, self.deleted.append)
+        self.assertFalse(self.deleted)
+
+    def test_manual_single_retirement_requires_exact_accepted_newer_success(self):
         old = self.add(5, result='failure', packages=PACKAGES[:10])
         self.add(4, result='cancelled', packages=PACKAGES[:1])
         self.add(1, packages=())
-        new = self.add(6)
+        new = self.add(9)
         approval = self.approve(old, new)
         for invalid in [dict(accepted=self.key(new)), dict(retire=self.key(old)),
                         dict(approval, repo='other/repo'),
@@ -147,16 +158,15 @@ class DraftRetentionTests(unittest.TestCase):
                     prune(self.api.__getitem__, self.deleted.append, **self.approve(old, new))
         self.assertEqual(self.deleted, [])
 
-    def test_partial_successes_do_not_evict_a_complete_build(self):
+    def test_newest_partial_success_replaces_complete_build(self):
         old = self.add(1)
         for n in (2, 3, 4):
             self.add(n, packages=PACKAGES[:1])
-        with self.assertRaises(ValueError):
-            prune(self.api.__getitem__, self.deleted.append, **self.approve(old, self.add(5)))
-        self.assertFalse(self.deleted)
+        prune(self.api.__getitem__, self.deleted.append)
+        self.assertEqual(self.deleted, [old, 'releases/2', 'releases/3'])
 
     def test_equal_build_and_changed_run_cannot_authorize_retirement(self):
-        old = self.add(5, result='cancelled', packages=PACKAGES[:1])
+        old = self.add(5, run=101, result='cancelled', packages=PACKAGES[:1])
         new = self.add(5, run=102)
         with self.assertRaises(ValueError):
             prune(self.api.__getitem__, self.deleted.append, **self.approve(old, new))
@@ -184,7 +194,8 @@ class DraftRetentionTests(unittest.TestCase):
             prune(self.api.__getitem__, repo='fixture/repo')
         self.assertIn(self.key(old), out.getvalue())
         self.assertIn(self.key(new), out.getvalue())
-        self.assertNotIn('Would delete', out.getvalue())
+        self.assertIn('Would delete', out.getvalue())
+        self.assertFalse(self.deleted)
         retained = [self.add(n) for n in (3, 4, 5)]
         self.api[retained[0]] = dict(self.api[retained[0]], draft=False)
         with self.assertRaises(ValueError):
@@ -228,6 +239,7 @@ class DraftRetentionTests(unittest.TestCase):
             prune(self.api.__getitem__, self.deleted.append)
         self.add(8, result='failure', run=200, packages=())
         self.api['actions/runs/200']['path'] = 'another.yml'
+        self.add(10)
         for change in (dict(draft=False), dict(assets=[{'id': 42}]), dict(id=999)):
             path = self.add(9, result='failure', packages=())
             self.api[path] = dict(self.api[path], **change)
@@ -240,23 +252,43 @@ class DraftRetentionTests(unittest.TestCase):
         path = 'actions/runs/99'
         self.api[path]['run_attempt'] = 3
         self.api[path + '/attempts/1'] = dict(self.api[path], run_attempt=1, conclusion='failure')
-        jobs = [dict(name='draft', run_attempt=n, conclusion='success') for n in (1, 2)]
-        self.api[path + '/jobs?filter=all&per_page=100'] = dict(total_count=2, jobs=jobs)
+        jobs = [dict(name='draft', run_attempt=n, conclusion='success', runner_id=n,
+                     started_at='start', completed_at='end') for n in (1, 2)]
+        self.api[path + '/jobs?filter=all&per_page=20'] = dict(total_count=2, jobs=jobs)
         prune(self.api.__getitem__, self.deleted.append)
         self.assertEqual(self.deleted, [first])
 
+    def test_copied_draft_jobs_in_failed_job_reruns_belong_to_original_draft(self):
+        release = self.add(68, run=99)
+        self.api['actions/runs/99']['run_attempt'] = 4
+        jobs = [dict(id=n, name='draft', run_attempt=n, conclusion='success', runner_id=9,
+                     started_at='start', completed_at='end') for n in (4, 2, 1, 3)]
+        self.api['actions/runs/99/jobs?filter=all&per_page=20'] = dict(total_count=4, jobs=jobs)
+        draft = identify(self.api[release])
+        self.assertEqual(outcome(draft, self.api.__getitem__), (4, 'success'))
+        del jobs[0]['runner_id']
+        self.assertIsNone(outcome(draft, self.api.__getitem__))
+
     def test_long_partial_rerun_history_reuses_original_draft(self):
         release = self.add(9, run=99, result='failure', packages=())
+        self.add(10)
         self.api['actions/runs/99']['run_attempt'] = 21
-        path = 'actions/runs/99/jobs?filter=all&per_page=100'
-        self.api[path] = dict(total_count=101, jobs=[dict(name='package')] * 100)
-        self.api[path + '&page=2'] = dict(total_count=101, jobs=[
-            dict(name='draft', run_attempt=1, conclusion='success')])
+        path = 'actions/runs/99/jobs?filter=all&per_page=20'
+        for page in range(1, 6):
+            key = path if page == 1 else f'{path}&page={page}'
+            self.api[key] = dict(total_count=101, jobs=[dict(name='package')] * 20)
+        self.api[path + '&page=6'] = dict(total_count=101, jobs=[])
+        prune(self.api.__getitem__, self.deleted.append)
+        self.assertFalse(self.deleted)
+        self.api[path + '&page=6'] = dict(total_count=101, jobs=[
+            dict(name='draft', run_attempt=1, conclusion='success', runner_id=1,
+                 started_at='start', completed_at='end')])
         prune(self.api.__getitem__, self.deleted.append)
         self.assertEqual(self.deleted, [release])
 
     def test_preview_is_read_only_and_rerun_during_cleanup_blocks_deletion(self):
         self.add(10, run=77, result='failure', packages=())
+        self.add(11)
         before = copy.deepcopy(self.api)
         prune(self.api.__getitem__)
         self.assertEqual(self.api, before)
