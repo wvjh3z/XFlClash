@@ -387,6 +387,65 @@ class SymbolAuditTest(unittest.TestCase):
 
 
 class CliMetadataTest(unittest.TestCase):
+    def test_macos_intel_late_processing_requires_fresh_receipt_and_complete_inventory(self):
+        # A68 #254: CLI 2.58.4 returned generic processing failure at 305.637s.
+        # Run main's actual staging, architecture selection and upload loop.
+        failed = subprocess.CompletedProcess([], 1, '', 'Error: some symbols did not process correctly')
+        done = subprocess.CompletedProcess([], 0, '> Nothing to upload, all files are on the server', '')
+        for arch, elapsed, second, confirm_ok, expected in [
+            ('x86_64', 305.637, done, True, 0),
+            ('x86_64', 300, done, False, 1),
+            ('x86_64', 305.637, failed, False, 1),
+            ('x86_64', 299.9, None, False, 1),
+            ('arm64', 305.637, None, False, 1),
+        ]:
+            with self.subTest(arch=arch, elapsed=elapsed, second=second, confirm_ok=confirm_ok), \
+                 tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                files = [root / 'runner.dSYM', root / 'dart.symbols']
+                for path in files:
+                    path.write_bytes(b'fixture')
+                native = [{'target': 'runner', 'architecture': arch, 'debug_ids': [DEBUG_ID]}]
+                dart = [{'architecture': arch, 'debug_ids': [OTHER_ID]}]
+                evidence = root / 'result.json'
+                clock = [0.0]
+                uploads = []
+
+                def invoke(cmd, **kwargs):
+                    if cmd[1:] == ['--version']:
+                        return subprocess.CompletedProcess(cmd, 0, 'sentry-cli 2.58.4', '')
+                    self.assertEqual(cmd[1:3], ['debug-files', 'upload'])
+                    self.assertEqual(cmd[cmd.index('--wait-for') + 1], '300')
+                    self.assertEqual({cmd[i+1] for i, v in enumerate(cmd) if v == '--id'}, {DEBUG_ID, OTHER_ID})
+                    self.assertEqual({f.name for f in Path(cmd[-1]).glob('*/*')}, {f.name for f in files})
+                    self.assertIn('--no-sources', cmd)
+                    self.assertLessEqual(kwargs['timeout'], 900 - clock[0])
+                    uploads.append(cmd)
+                    clock[0] += elapsed
+                    return failed if len(uploads) == 1 else second
+
+                with mock.patch.object(symbols, 'audit_macos', return_value=(files[:1], native, [])), \
+                     mock.patch.object(symbols, 'collect_companions', return_value=(files[1:], dart)), \
+                     mock.patch.object(symbols.shutil, 'which', return_value='fixture-cli'), \
+                     mock.patch.object(symbols.subprocess, 'run', side_effect=invoke), \
+                     mock.patch.object(symbols.time, 'monotonic', side_effect=lambda: clock[0]), \
+                     mock.patch.object(symbols.time, 'sleep', side_effect=lambda d: clock.__setitem__(0, clock[0]+d)), \
+                     mock.patch.dict(os.environ, {'SENTRY_AUTH_TOKEN': 'fixture-only'}), \
+                     mock.patch.object(symbols, 'confirm_symbol_inventory') as confirm:
+                    if not confirm_ok:
+                        confirm.side_effect = symbols.UploadError('symbols_unconfirmed_before_deadline', phase='confirmation')
+                    result = symbols.main(['--platform', 'macos', '--flavor', 'brand_a',
+                                           '--build-root', tmp, '--evidence', str(evidence)])
+                self.assertEqual(uploads, [uploads[0]] * (2 if second else 1))
+                self.assertEqual(result, expected)
+                self.assertEqual(json.loads(evidence.read_text())['status'],
+                                 'failed' if expected else 'uploaded_and_processed')
+                if second is done:
+                    confirm.assert_called_once()
+                    self.assertEqual(confirm.call_args.args[:2], ('omofly', native + dart))
+                else:
+                    confirm.assert_not_called()
+
     def test_pe_without_embedded_debug_is_valid_for_pdb_matching(self):
         metadata = {"type": "pe", "variants": [{"debug_id": DEBUG_ID}],
                     "features": "none", "is_usable": False}

@@ -2,6 +2,13 @@
 
 ## 构建与验收事件复盘
 
+### v0.9.5 · A68 #254：macOS Intel 符号处理等待后失败
+
+- [A68 #254 attempt 1 / Intel](https://github.com/wvjh3z/XFlClash/actions/runs/51444156049/job/158973136420) 使用客户端 `2bfd7d1dcc40ef53cacf70b262397df20ce7b6a4`、SDK `9f5e41bc8daad917436c4d739f4f0a21fd8d3535`，模块 CI 固定 Docs `6ba9c9b`（打包不检出 Docs）。首个失败步骤 `Prepare, audit and upload matching Sentry symbols`。附件 `17713868365`：运行清单 10/10，7 个原生符号和 1 个 Dart 伴随文件，本地审计完成；CLI 2.58.4 运行 305.637 秒后报 `symbol_processing_failed`，退出 1，仅一次调用，没有进入逐项确认。同次 ARM64 未分配运行器，另案。对照 [B68 #253 attempt 4](https://github.com/wvjh3z/XFlClash/actions/runs/51444155800/job/159033022220) 附件 `17721946060`：同版工具和架构，CLI 5.874 秒，确认 8/8。
+- 已确认的客户端缺口：已有等待满 300 秒后再取一次回执的策略只覆盖 Linux x64；macOS runner 实际架构字段为 `x86_64`。仅凭通用错误和耗时无法区分服务端延迟和真实处理错误。此前共享预检只测重试开关本身，没有从上传入口验证 macOS 架构选择。工作区在 `tool/upload_sentry_symbols.py` 仅为单架构 Intel runner 启用相同策略，不根据通用依赖的切片推断平台，其他失败仍按原规则执行。
+- `tool.test.sentry_symbols_test.CliMetadataTest` 用生产入口重放失败，修前 3 个子场景失败；修后覆盖 300 秒边界、快速失败、连续失败、ARM64 不启用、重试后库存不足。A68 八项元数据配模拟 CLI 与服务端回执，8/8 放行、7/8 拒绝，权限拒绝不重试。原始符号未重新上传。`python3 -B tool/check_release_workflow.py` 使用已有 CMake 4.1.3 后 413 项通过；扩大专项 251 项中 183 项通过，68 项缺 LLVM、Apple 原生工具或固定 CLI 跳过。
+- 正式边界：未在真实 macOS runner 上传复验，A68 仍缺两个 DMG。原运行重试仍用旧源码；须从含修订的新提交重新派发并核对 CLI 终态、逐 ID 服务端确认、草稿库存和编号。公共预检不占用 Mac，正式 Intel 打包使用 `macos-15-intel`。
+
 ### v0.9.5 · 打开官网检测与登录态回环
 
 补充回归首轮 307 文件中 `during signing` 在 HTTPS 回调调用 `expect` 时与 `WidgetTester.pump` 重叠，Flutter 报 `Guarded function conflict`。将回调改为仅记录请求头和签发正文，由测试主流程在帧结束后按路径断言；保留认证头、Cookie 和请求参数检查，加验失效后显示失败提示。官网专项 116 项与 307 文件并发清单复跑通过。此结果限本地回环与模拟启动器。

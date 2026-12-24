@@ -131,7 +131,7 @@ class MacosSymbolsTest(unittest.TestCase):
         write_inventory(self.root, self.app, "Release", ["pods"], [
             {**item, "source": "pods"} for item in self.owned["products"]])
 
-    def cli(self, executable, arguments):
+    def cli(self, executable, arguments, *, retry_late_processing=False):
         self.calls.append(arguments)
         if arguments == ["--version"]:
             return "sentry-cli 2.58.4\n"
@@ -146,6 +146,7 @@ class MacosSymbolsTest(unittest.TestCase):
                                "features": "symtab, debug" if variants[0]["filetype"] == 10 else "symtab, unwind",
                                "is_usable": True})
         if arguments[:2] == ["debug-files", "upload"]:
+            self.assertTrue(retry_late_processing)
             files = [path for path in Path(arguments[-1]).rglob("*") if path.is_file()]
             self.assertEqual(len(files), 4)
             self.assertTrue(all(path.suffix == ".symbols" or inspect_macho(path)["variants"][0]["filetype"] == 10 for path in files))
