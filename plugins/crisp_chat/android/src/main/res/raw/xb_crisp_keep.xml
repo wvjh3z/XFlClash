@@ -1,0 +1,2 @@
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@color/crisp_*,@dimen/crisp_*,@drawable/crisp_*,@raw/crisp_*,@string/crisp_*,@style/*Crisp_SDK*,@xml/crisp_sdk_file_paths" />

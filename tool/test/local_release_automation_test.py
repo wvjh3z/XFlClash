@@ -24,7 +24,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from crisp_resource_fixture import resource_dump
+from crisp_resource_fixture import CRISP_CONTRACT, resource_dump
 from apk_archive_fixture import corrupt_zip_entry
 from android_installer_fixture import (DISASSEMBLY, installer_aot, installer_outputs,
                                        isolate_installer_tools, minimal_aot)
@@ -1061,6 +1061,8 @@ finally:
         fresh.write_bytes(installer_aot())
         self.properties.write_text("storePassword=fake\nkeyAlias=fake\n", encoding="utf-8")
         with zipfile.ZipFile(apk, "w") as archive:
+            for path in CRISP_CONTRACT['web_assets']:
+                archive.writestr(path, b'fixture')
             for library in ("libapp.so", "libflutter.so", "libclash.so", "librust_api.so"):
                 archive.writestr("lib/arm64-v8a/" + library, installer_aot())
             archive.writestr("assets/flutter_assets/flavors/brand_a/assets/fallback.bin", b"fake-fallback")
@@ -1079,7 +1081,7 @@ finally:
         self.assertTrue(report["installerRegistrationVerified"])
         self.assertTrue(report["installerCachePathsVerified"])
         self.assertTrue(report["crispResourcesVerified"])
-        self.assertEqual(report["crispResourceCount"], 1295)
+        self.assertEqual(report["crispResourceCount"], 81)
         evidence_path = self.root / "build/android-release-contract/test.apk.json"
         self.assertTrue(json.loads(evidence_path.read_text(encoding="utf-8"))["passed"])
         swapped = outputs.copy()
@@ -1097,7 +1099,7 @@ finally:
         self.assertEqual(evidence["actual"]["versionCode"], "2018")
         self.assertEqual(evidence["expected"]["versionCode"], 1000018)
         uncertain = list(outputs)
-        bool_line = next(line for line in resource_dump("com.example.test").splitlines() if ':bool/crisp_is_rtl:' in line)
+        bool_line = next(line for line in resource_dump("com.example.test").splitlines() if ':color/crisp_sdk_blue_crisp:' in line)
         uncertain[1] += ('\nconfig ar:\n' + bool_line.replace('t=0x12 d=0x00000000', 't=0x01 d=0x00000000')).encode()
         with mock.patch.object(android, "captured", side_effect=uncertain), self.assertRaisesRegex(android.ReleaseError, 'INCONCLUSIVE'):
             android.verify_apk(self.root, apk, inputs, self.base, {})
@@ -1129,6 +1131,8 @@ finally:
                 fallback.write_bytes(b'fake-fallback')
                 self.properties.write_text('storePassword=fake\nkeyAlias=fake\n', encoding="utf-8")
                 with zipfile.ZipFile(apk, 'w') as archive:
+                    for asset in CRISP_CONTRACT['web_assets']:
+                        archive.writestr(asset, b'fixture')
                     for lib in ('libapp.so', 'libflutter.so', 'libclash.so', 'librust_api.so'):
                         archive.writestr('lib/arm64-v8a/' + lib, installer_aot())
                     archive.writestr(f'assets/flutter_assets/flavors/{flavor}/assets/fallback.bin', b'fake-fallback')
@@ -1200,6 +1204,7 @@ finally:
                     self.assertEqual(evidence['failureType'], 'ApkArchiveError')
 
     def run_stub_processes(self, fail_symbols=False):
+        (self.root / "fixture-crisp-assets.json").write_text(json.dumps(CRISP_CONTRACT['web_assets']), encoding="utf-8")
         (self.root / "fixture-crisp-resources.txt").write_text(resource_dump("com.example.test"), encoding="utf-8")
         (self.root / "fixture-installer.json").write_text(
             json.dumps(installer_outputs("com.example.test")), encoding="utf-8")
@@ -1243,6 +1248,8 @@ elif name == 'flutter' and args[:2] == ['build', 'apk']:
     apk = root / 'build/app/outputs/flutter-apk/app-brand_a-release.apk'
     apk.parent.mkdir(parents=True)
     with zipfile.ZipFile(apk, 'w') as archive:
+        for entry in json.loads((root / 'fixture-crisp-assets.json').read_text(encoding='utf-8')):
+            archive.writestr(entry, b'fixture')
         for entry in json.loads((root / 'fixture-installer.json').read_text(encoding='utf-8')):
             archive.writestr(entry, b'stub')
         for library in ['libapp.so', 'libflutter.so', 'libclash.so', 'librust_api.so']:
@@ -1317,7 +1324,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertTrue(report["sentrySymbolsUploaded"])
         self.assertTrue(report["aotCodeMatchesFlutterOutput"])
         self.assertTrue(report["crispResourcesVerified"])
-        self.assertEqual(report["crispResourceCount"], 1295)
+        self.assertEqual(report["crispResourceCount"], 81)
 
         self.assert_restored()
 

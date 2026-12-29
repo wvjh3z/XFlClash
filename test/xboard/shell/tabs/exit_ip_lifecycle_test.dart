@@ -4,6 +4,7 @@ import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/xboard/providers/exit_ip_provider.dart';
+import 'package:fl_clash/xboard/providers/windows_pressure_provider.dart';
 import 'package:fl_clash/xboard/services/exit_ip_probe.dart';
 import 'package:fl_clash/xboard/shell/tabs/home/xb_ip_card.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -47,6 +48,43 @@ Future<void> flushProbe(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('commit pressure defers automatic probes but not manual retry', (tester) async {
+    final low = StateProvider((ref) => true);
+    final probes = <_Probe>[];
+    final c = ProviderContainer(overrides: [
+      windowsPressureProvider.overrideWithBuild((ref, _) => ref.watch(low)),
+      routeTrackerProvider.overrideWith(_Route.new),
+      isStartProvider.overrideWith((ref) => false),
+      suspendProvider.overrideWith((ref) => false),
+      patchClashConfigProvider.overrideWithBuild((ref, _) => const PatchClashConfig()),
+      selectedMapProvider.overrideWith((ref) => {}),
+      xbExitIpProbeFactoryProvider.overrideWithValue(() {
+        final probe = _Probe();
+        probes.add(probe);
+        return probe;
+      }),
+    ]);
+    addTearDown(c.dispose);
+    c.listen(xbExitIpProvider, (_, _) {});
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(probes, isEmpty);
+    c.read(xbExitIpProvider.notifier).refresh(immediate: true);
+    probes.single.answer.complete(const XbExitIpResult('1.2.3.4', 'HK'));
+    await flushProbe(tester);
+    expect(c.read(supportExitIpProvider).value, '1.2.3.4');
+    final route = c.read(routeTrackerProvider.notifier) as _Route;
+    route.hostChanged();
+    route.hostChanged();
+    await tester.pump(const Duration(seconds: 1));
+    expect(c.read(supportExitIpProvider).value, isNull);
+    expect(probes, hasLength(1));
+    c.read(low.notifier).state = false;
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(probes, hasLength(2));
+  });
+
   testWidgets('inactive home defers probes without exposing an old route to chat', (tester) async {
     final probes = <_Probe>[];
     final c = ProviderContainer(overrides: [

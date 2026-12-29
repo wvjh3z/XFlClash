@@ -23,8 +23,10 @@ import tempfile
 
 def compiler_environment(root: Path, toolchains: Path) -> dict[str, str]:
     env = dict(os.environ)
+    flutter = toolchains / ("flutter-" + json.loads(
+        (root / "tool/native_toolchain.json").read_text(encoding="utf-8"))["flutter"])
     env.update({
-        "FLUTTER_ROOT": str(toolchains / "flutter-3.50.1"),
+        "FLUTTER_ROOT": str(flutter),
         "FLUTTER_SUPPRESS_ANALYTICS": "true",
         "PUB_CACHE": str(toolchains / "cache/pub"),
         "CARGO_HOME": str(toolchains / "rust/cargo"),
@@ -61,7 +63,7 @@ def compiler_environment(root: Path, toolchains: Path) -> dict[str, str]:
             f"env.update({forwarded!r})\nos.execve({str(real)!r},[{str(real)!r},*sys.argv[1:]],env)\n"
         )
         target.chmod(0o700)
-    env["PATH"] = ":".join((str(launchers), str(toolchains / "flutter-3.50.1/bin"),
+    env["PATH"] = ":".join((str(launchers), str(flutter / "bin"),
                              str(toolchains / "go-1.27.1/bin"), str(toolchains / "rust/cargo/bin"),
                              "/usr/bin", "/bin", env.get("PATH", "")))
     return env
@@ -137,7 +139,7 @@ def main() -> int:
     key = base64.b64encode(bytes((i * 7 + 3) % 256 for i in range(32))).decode()
     cmd = ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1600x1000x24 -nolisten tcp",
            "dbus-run-session", "--", "/usr/bin/python3", str(root / "tool/native_smoke_session.py"),
-           str(args.toolchains.resolve() / "flutter-3.50.1/bin/flutter"),
+           str(Path(env["FLUTTER_ROOT"]) / "bin/flutter"),
            "--suppress-analytics", "drive", "--no-pub", "--no-enable-impeller", "--driver=test_driver/native_upgrade_chain.dart", "-d", "linux",
            "--dart-define=XB_FORM_A=true", f"--dart-define=XB_FLAVOR_ID={args.flavor}",
            "--dart-define=XB_APP_NAME=" + ("OmoFly" if args.flavor == "brand_a" else "袋鼠加速"),

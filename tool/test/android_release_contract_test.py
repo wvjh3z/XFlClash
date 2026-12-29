@@ -706,19 +706,19 @@ class ContractTest(FixtureSigners):
     def test_each_resource_family_missing_wrong_package_and_spec_only(self):
         for package in ['com.cloud.app.omofly','com.cloud.app.daishu']:
             good=resource_dump(package)
-            self.assertEqual(contract.verify_crisp_resources(good,package),1295)
-            for family in ['bool','color','drawable','raw','string','style']:
+            self.assertEqual(contract.verify_crisp_resources(good,package),81)
+            for family in ['color','dimen','drawable','raw','string','style','xml']:
                 bad='\n'.join(line for line in good.splitlines() if ':'+family+'/' not in line)
                 with self.subTest(package=package,family=family),self.assertRaises(ValueError):
                     contract.verify_crisp_resources(bad,package)
             for bad in [good.replace(package,'wrong.package'),good.replace('resource ','spec resource '),
                         good.replace('t=0x12','t=0x00').replace('<bag>','<null>'),
-                        good.replace('bool/crisp_is_rtl:', 'bool/crisp_is_rtl_suffix:'),
+                        good.replace('color/crisp_sdk_blue_crisp:', 'color/crisp_sdk_blue_crisp_suffix:'),
                         __import__('re').sub(r'resource 0x[0-9a-f]+', 'resource 0x00000000', good), '']:
                 with self.assertRaises(ValueError):contract.verify_crisp_resources(bad,package)
-            # False is a valid bool value, not a missing resource.
-            self.assertIn('bool/crisp_is_rtl: t=0x12 d=0x00000000',good)
-            self.assertIn('string/crisp_sdk_audio_speed_1.5:',good)
+            # A zero scalar in the synthetic resource table is valid.
+            self.assertIn('color/crisp_sdk_blue_crisp: t=0x12 d=0x00000000',good)
+            self.assertIn('style/Theme.Crisp.SDK:',good)
 
     def test_null_references_and_legitimate_zero_values(self):
         for kind in [0x10,0x11,0x12,0x1c,0x1d,0x1e,0x1f,0x03]:
@@ -727,50 +727,50 @@ class ContractTest(FixtureSigners):
             self.assertTrue(contract.resource_value_is_usable(f't=0x{kind:02x} d=0x0106000d'))
         for package in ['com.cloud.app.omofly','com.cloud.app.daishu']:
             good=resource_dump(package)
-            original=next(line for line in good.splitlines() if ':bool/crisp_is_rtl:' in line)
+            original=next(line for line in good.splitlines() if ':color/crisp_sdk_blue_crisp:' in line)
             for kind,data in [(0,0),(0,1),(1,0),(2,0),(7,0),(8,0)]:
                 wrong=original.replace('t=0x12 d=0x00000000',f't=0x{kind:02x} d=0x{data:08x}')
                 for candidate in [good.replace(original,wrong), good+'\n'+wrong, wrong+'\n'+good]:
-                    with self.subTest(package=package,kind=kind,data=data),self.assertRaisesRegex(ValueError,'bool/crisp_is_rtl'):
+                    with self.subTest(package=package,kind=kind,data=data),self.assertRaisesRegex(ValueError,'color/crisp_sdk_blue_crisp'):
                         contract.verify_crisp_resources(candidate,package)
-            self.assertEqual(contract.verify_crisp_resources(good,package),1295)
+            self.assertEqual(contract.verify_crisp_resources(good,package),81)
 
     def test_application_alias_chains(self):
         for package in ['com.cloud.app.omofly','com.cloud.app.daishu']:
             good=resource_dump(package)
-            original=next(line for line in good.splitlines() if ':bool/crisp_is_rtl:' in line)
+            original=next(line for line in good.splitlines() if ':color/crisp_sdk_blue_crisp:' in line)
             alias=original.replace('t=0x12 d=0x00000000','t=0x01 d=0x7fef0001')
             base=good.replace(original,alias)
             def entry(identifier,value):
                 return f'\n resource 0x{identifier:08x} {package}:bool/test_alias_{identifier:x}: {value}'
             for value in ['t=0x12 d=0x00000000','t=0x12 d=0xffffffff','t=0x1c d=0x00000000','t=0x01 d=0x0106000d']:
-                self.assertEqual(contract.verify_crisp_resources(base+entry(0x7fef0001,value),package),1295)
+                self.assertEqual(contract.verify_crisp_resources(base+entry(0x7fef0001,value),package),81)
             for extra in ['',entry(0x7fef0001,'t=0x01 d=0x00000000'),
                           entry(0x7fef0001,'t=0x00 d=0x00000001'),
                           entry(0x7fef0001,'t=0x01 d=0x7fef0001'),
                           entry(0x7fef0001,'t=0x01 d=0x7fef0002')+entry(0x7fef0002,'t=0x01 d=0x7fef0001')]:
-                with self.subTest(package=package,extra=extra),self.assertRaisesRegex(ValueError,'bool/crisp_is_rtl'):
+                with self.subTest(package=package,extra=extra),self.assertRaisesRegex(ValueError,'color/crisp_sdk_blue_crisp'):
                     contract.verify_crisp_resources(base+extra,package)
             # A second resource configuration cannot conceal the null target.
             mixed=entry(0x7fef0001,'t=0x12 d=0x00000000')+entry(0x7fef0001,'t=0x01 d=0x00000000')
             with self.assertRaises(ValueError):contract.verify_crisp_resources(base+mixed,package)
             # Unreachable application resources are outside this contract.
-            self.assertEqual(contract.verify_crisp_resources(good+entry(0x7fef9999,'t=0x01 d=0x00000000'),package),1295)
+            self.assertEqual(contract.verify_crisp_resources(good+entry(0x7fef9999,'t=0x01 d=0x00000000'),package),81)
             colors=[line for line in good.splitlines() if ':color/' in line][:2]
             shared=good
             for color in colors:shared=shared.replace(color,color.replace('t=0x12 d=0x00000000','t=0x01 d=0x7fef0001'))
-            self.assertEqual(contract.verify_crisp_resources(shared+entry(0x7fef0001,'t=0x1c d=0x00000000'),package),1295)
+            self.assertEqual(contract.verify_crisp_resources(shared+entry(0x7fef0001,'t=0x1c d=0x00000000'),package),81)
             # Long chains finish without recursion limits.
             chain=''.join(entry(n,f't=0x07 d=0x{n+1:08x}') for n in range(0x7fef0001,0x7fef0501))
             chain+=entry(0x7fef0501,'t=0x12 d=0x00000000')
-            self.assertEqual(contract.verify_crisp_resources(base+chain,package),1295)
+            self.assertEqual(contract.verify_crisp_resources(base+chain,package),81)
             chain_bad=chain.replace('t=0x12 d=0x00000000','t=0x01 d=0x00000000')
             with self.assertRaises(ValueError):contract.verify_crisp_resources(base+chain_bad,package)
 
     def test_day_night_fallback_and_real_cycles(self):
         for package in ['com.cloud.app.omofly','com.cloud.app.daishu']:
             good=resource_dump(package)
-            original=next(line for line in good.splitlines() if ':bool/crisp_is_rtl:' in line)
+            original=next(line for line in good.splitlines() if ':color/crisp_sdk_blue_crisp:' in line)
             root_id=int(original.split()[1],16)
             def row(identifier,name,value):return f'\n resource 0x{identifier:08x} {package}:bool/{name}: {value}'
             root_ref=original.replace('t=0x12 d=0x00000000','t=0x01 d=0x7fef0001')
@@ -780,16 +780,16 @@ class ContractTest(FixtureSigners):
             helper_null=row(0x7fef0001,'xb_cross','t=0x01 d=0x00000000')
             for default_helper in [helper_ref,helper_null,helper_false]:
                 text='config (default):\n'+good+default_helper+'\nconfig night-v8:\n'+root_ref+helper_true
-                self.assertEqual(contract.verify_crisp_resources(text,package),1295)
+                self.assertEqual(contract.verify_crisp_resources(text,package),81)
             # Default source keeps the NIGHT context when resolving its target.
             text='config (default):\n'+good.replace(original,root_ref)+helper_false+'\nconfig night-v8:\n'+helper_true
-            self.assertEqual(contract.verify_crisp_resources(text,package),1295)
+            self.assertEqual(contract.verify_crisp_resources(text,package),81)
             # A night source can fall back to a default target.
             text='config (default):\n'+good+helper_false+'\nconfig night-v8:\n'+root_ref
-            self.assertEqual(contract.verify_crisp_resources(text,package),1295)
+            self.assertEqual(contract.verify_crisp_resources(text,package),81)
             for bad in [helper_ref,helper_null]:
                 text='config (default):\n'+good+helper_false+'\nconfig night-v8:\n'+root_ref+bad
-                with self.assertRaisesRegex(ValueError,'bool/crisp_is_rtl'):contract.verify_crisp_resources(text,package)
+                with self.assertRaisesRegex(ValueError,'color/crisp_sdk_blue_crisp'):contract.verify_crisp_resources(text,package)
             text='config (default):\n'+good+helper_null+'\nconfig night-v8:\n'+root_ref
             with self.assertRaises(ValueError):contract.verify_crisp_resources(text,package)
 
@@ -810,7 +810,7 @@ class ContractTest(FixtureSigners):
 
     def test_exact_runtime_names_not_just_r_identifiers(self):
         pairs=[(key,value) for key,value in contract.CRISP_CONTRACT['resources'].items() if key.split('/')[1]!=value]
-        self.assertEqual(len(pairs),42)
+        self.assertEqual(len(pairs),17)
         for package in ['com.cloud.app.omofly','com.cloud.app.daishu']:
             good=resource_dump(package)
             for identifier,runtime in pairs:
@@ -821,11 +821,11 @@ class ContractTest(FixtureSigners):
                         contract.verify_crisp_resources(good.replace(token,kind+'/'+wrong+':'),package)
                 missing='\n'.join(line for line in good.splitlines() if token not in line)
                 with self.assertRaises(ValueError):contract.verify_crisp_resources(missing,package)
-            self.assertEqual(contract.verify_crisp_resources(good,package),1295)
+            self.assertEqual(contract.verify_crisp_resources(good,package),81)
 
     def test_mapping_rejects_invalid_schema_and_inconsistent_names(self):
         for mapping in [[],{}, {'bool/crisp_is_rtl':'different_name'}, {'bool/crisp_is_rtl':'crisp_is_rtl/extra'}]:
-            with self.assertRaises(ValueError):contract.validate_crisp_contract({'schema_version':2,'resources':mapping})
+            with self.assertRaises(ValueError):contract.validate_crisp_contract(dict(contract.CRISP_CONTRACT,resources=mapping))
         with self.assertRaises(ValueError):contract.validate_crisp_contract({'schema_version':1,'resources':{'bool/crisp_is_rtl':'crisp_is_rtl'}})
 
     def test_inventory_uses_source_names_and_rejects_ambiguous_mapping(self):
@@ -846,7 +846,23 @@ class ContractTest(FixtureSigners):
     def test_sdk_pin_matches_resource_inventory(self):
         gradle=(contract.ROOT/'plugins/crisp_chat/android/build.gradle').read_text(encoding="utf-8")
         self.assertIn('im.crisp:crisp-sdk:'+contract.CRISP_CONTRACT['sdk_version'],gradle)
-        self.assertIn('bool/crisp_is_rtl',contract.CRISP_CONTRACT['resources'])
+        self.assertIn('xml/crisp_sdk_file_paths',contract.CRISP_CONTRACT['resources'])
         self.assertEqual(len(contract.CRISP_CONTRACT['resources']),len(set(contract.CRISP_CONTRACT['resources'])))
+
+    def test_chatbox_requires_the_web_bundle_in_both_apks(self):
+        paths = contract.CRISP_CONTRACT['web_assets']
+        self.assertEqual(len(paths), 565)
+        archive = mock.Mock()
+        archive.namelist.return_value = paths
+        archive.read.return_value = b'fixture'
+        contract.verify_crisp_web_assets(archive)
+        for altered in [paths[1:], paths + paths[:1], []]:
+            archive.namelist.return_value = altered
+            with self.assertRaises(ValueError):
+                contract.verify_crisp_web_assets(archive)
+        archive.namelist.return_value = paths
+        archive.read.side_effect = lambda name: b'' if name.endswith('/index.html') else b'fixture'
+        with self.assertRaises(ValueError):
+            contract.verify_crisp_web_assets(archive)
 
 if __name__=='__main__':unittest.main()

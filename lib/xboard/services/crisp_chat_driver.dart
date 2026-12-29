@@ -102,6 +102,49 @@ class NativeCrispChatDriver implements CrispChatDriver {
       _channel.invokeMethod<void>('resetCrispChatSession');
 }
 
+/// Crisp Android 3.x persists and merges pending setters per website. Never
+/// pass a profile to this channel until the user actually chooses support.
+class AndroidCrispChatDriver extends NativeCrispChatDriver {
+  static const _channel = NativeCrispChatDriver._channel;
+
+  Future<void> preheat() => _channel.invokeMethod<void>('preheat');
+
+  Future<void> openWithFields(CrispConfig config, Map<String, String> fields, bool account) =>
+      _channel.invokeMethod<void>('openCrispChat', {
+        'websiteId': config.websiteID,
+        'account': account,
+        'fields': fields,
+        if (account) 'nickname': config.user?.nickName,
+        if (account) 'country': config.user?.company?.geoLocation?.country,
+      });
+
+  @override
+  Future<String?> sessionId() async {
+    try {
+      return await super.sessionId();
+    } on PlatformException catch (error) {
+      if (error.code == 'CHAT_CLOSED') {
+        throw const CrispChatException(CrispChatFailure.windowClosed);
+      }
+      if (error.code == 'WEBVIEW_UNAVAILABLE') {
+        throw const CrispChatException(CrispChatFailure.webViewUnavailable);
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> setClientIpForSession(String id, String value) =>
+      _channel.invokeMethod<void>('setSessionString', {
+        'sessionId': id, 'key': 'client_ip', 'value': value,
+      });
+
+  Future<void> dismiss() => _channel.invokeMethod<void>('dismissCrispChat');
+
+  @override
+  Future<void> reset(String websiteId) =>
+      _channel.invokeMethod<void>('resetCrispChatSession', {'websiteId': websiteId});
+}
+
 /// Desktop window I/O is bounded and each callback owns one window and HTML
 /// directory. A timed-out close remains a barrier until the native close event.
 class DesktopCrispChatDriver implements CrispChatDriver {

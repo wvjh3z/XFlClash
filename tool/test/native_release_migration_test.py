@@ -112,7 +112,13 @@ class NativeInputTests(unittest.TestCase):
         # The retired upstream workflow is no longer the brand's Flutter pin.
         versions = re.findall(r"(?m)^\s*flutter-version:.*\|\| '(\d+\.\d+\.\d+)'", text)
         self.assertEqual(len(versions), 1)
-        self.assertGreaterEqual(tuple(map(int, versions[0].split('.'))), (3, 50, 1))
+        # 3.50.3 introduced the retained GLES upload buffer; the reviewed
+        # release and screenshot baseline use the subsequent stable patch.
+        self.assertGreaterEqual(tuple(map(int, versions[0].split('.'))), (3, 50, 4))
+        self.assertEqual(versions[0], native.PINS['flutter'])
+        self.assertEqual(re.findall(r"(?m)^\s*flutter-version: '(\d+\.\d+\.\d+)'", text), versions)
+        ci = (ROOT/'.github/workflows/xboard-ci.yml').read_text(encoding='utf-8')
+        self.assertEqual(re.findall(r"(?m)^\s*flutter-version: (\d+\.\d+\.\d+)\b", ci), versions)
         golden = json.loads((ROOT/'test/xboard/golden/environment.json').read_text(encoding='utf-8'))
         self.assertEqual(versions[0], golden['runtime']['frameworkVersion'])
         self.assertIn("(matrix.platform == 'linux' || matrix.platform == 'windows') && matrix.arch == 'arm64' && 'master' || 'stable'",text)

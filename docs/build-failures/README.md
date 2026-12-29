@@ -2,6 +2,42 @@
 
 ## 构建与验收事件复盘
 
+### v0.9.5 · A70/B70 提交前发行专项
+
+精简测试副本缺少已跟踪的 `flavors/brand_a/windows_installer.yaml`，安装器元数据 2 项、系统图标注入 14 项均因同一路径失败。对照真实检出核验完整隔离副本两品牌的 `windows_installer.yaml` 字节一致，复跑安装器、品牌注入、发行上下文、守卫和动态文案 121 项通过。品牌启动 5 项、协议 44 项通过。以后运行发行专项使用包含已跟踪 `flavors/` 的完整快照，不复制真实凭据。未派发构建。
+
+### v0.9.5 · Windows 提交压力保护验收
+
+加入滚动日限额前完整主回归 6127 项通过、17 项条件跳过。最终专项使用单独的平级副本，首次缺 `arb/` 导致 `flutter pub get` 的本地化步骤失败；补齐同版 `arb/` 后离线锁定解析和静态分析通过。核对 `lib/xboard`、`test/xboard` 共 628 个文件一致，含滚动限额的四文件专项最终 84 项通过，未与主回归重复相加。
+
+旧入口在模拟低余量时仍启动一轮自动 IP 探测；增加门控后，自动为零、手动仍启动，恢复后合并补测。初版只依赖 Riverpod 自动销毁，真实外壳卸载后 10 秒内模拟采样从 5 增到 7。改为最后监听者取消时立即停表、恢复监听重启、销毁再次取消，重复实验读数不再增加。测试外壳安装的 `ErrorWidget.builder` 需在 teardown 复原；静态分析另指出两处条件缺花括号，补齐后复验无问题。Flutter 3.50.4 隔离运行压力、Sentry、外壳和 IP 四个文件 83 项通过。Linux 只验证原生入口的平台保护及模拟 64 位字段布局，Windows 真实取值、生产上报与资源耗尽故障率待验。
+
+### v0.9.5 · Flutter 3.50.4 验收
+
+原生冒烟脚本改读 `tool/native_toolchain.json` 后，临时测试仓缺少该文件，本机 Python 另缺 `cryptography`。用独立版本 `3.50.99` 验证夹具中的 `FLUTTER_ROOT` 和 PATH 确实跟随配置；隔离安装 Python 测试依赖后版本与冒烟脚本检查 7 项通过。首次附加检查与主回归共用副本，因 `flutter_check.py` 已暂时禁用两个原生钩子，第二个进程按预期拒绝启动。等首进程恢复配置后串行复跑品牌启动 5、协议 44、发行与守卫 117 项通过。最终发行预检 415 项通过。主回归 6118 项通过、17 项条件跳过，未运行正式打包或原生整机冒烟。
+
+客服六场景旧实现正常对照通过、五项过期写入失败，补 SDK 实时身份检查后在新旧引擎均通过。新版 Android Maven JAR 的 `.sha1` 返回 404，使用通过官方 SHA-256 的 SDK 归档内同架构库逐字节比对通过。详情见 [工作区补证](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/sentry-device-statistics-20261112/ab69-review-20261230.md)。
+
+### v0.9.5 · A69/B69 后完整客户端回归
+
+Linux 隔离环境（`a48f1869` 加工作区差异）首次构建编辑器测试库时，`PKG_CONFIG_LIBDIR` 替换了原有路径，导致 `glib-2.0` 无法定位已有 `libpcre2-8.pc`。只为当前进程设置用户级 GTK 的 `PKG_CONFIG_SYSROOT_DIR` 和 `PKG_CONFIG_PATH`，保留系统 pkg-config 查找路径后，Rust 1.99.0 以 `--offline --locked --lib --target x86_64-unknown-linux-gnu` 编译成功。核对 `ldd` 后显式绑定 `FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR` 和测试 GTK 库目录，3 个编辑器文件 10 项通过、2 项条件跳过。没有混用旧版库。
+
+真实检出 `material_icons_test`、`superellipse_corners_test`、`typography_test` 分别报告分享链接行 1、1、2 条过期豁免。旧图标、背景装饰、字号与字重写法已移除，先在隔离副本删除这四项做对照，再清退 `test/lint/brand_compatibility.json` 同一组条目，未改规则或扩大豁免。22 个纯 Dart 规范文件复跑通过。另一个隔离客服复现夹具首轮插入 import 在 `library;` 之前，去掉夹具冗余库声明后才触发预期的换号负控，实际缺口见 Docs/STATUS。未打正式包。
+
+### v0.9.5 · Crisp Android 3.0.2 测试入口
+
+Linux 隔离副本基于 `a48f1869` 和工作区差异。首次扩大回归误列不存在的 `test/xboard/providers/user_profile_provider_test.dart`，其余 273 项已通过；改按实际引用使用 `api_retry_budget_test.dart` 和 `offline_account_cache_boundary_test.dart`。`crisp_support_service_test.dart` 原测试替身抛出 `Object` 的分析提示，收窄为实际的 `CrispChatException`。复跑 `python3 -B tool/flutter_check.py --no-pub test/xboard/services/crisp*_test.dart test/xboard/shell/tabs/mine*_test.dart test/xboard/providers/{auth_session_expiry,api_retry_budget,offline_account_cache_boundary}_test.dart test/xboard/bootstrap_{async,sync}_phase_test.dart` 共 276 项通过。覆盖预热失败、点击前不提交、重复点击、关闭、WebView 不可用和重置隔离。全库分析、插件双模式编译、共享发行预检与无品牌资源裁剪夹具通过；正式客户端安装和真实会话未验。
+
+### v0.9.5 · macOS DNS 诊断夹具
+
+Linux 隔离测试副本的首版性能夹具在 `QueueList` 子类中将未限定的 `isNotEmpty` 解析为测试匹配器，编译报 `Matcher` 不能作为 `bool`。改用 `length > 0` 后通过，正式适配器沿用该判断。`python3 -B tool/flutter_check.py --no-pub test/xboard/shell/adapters/xb_macos_dns_queries_test.dart` 覆盖满载、清空、倒序索引和通知次数；无 macOS 真机或正式打包结果。
+
+### v0.9.5 · A69/B69 后 Sentry 延迟上报测试
+
+在 Linux 隔离副本（客户端 `a48f1869` 加本次差异、SDK `9f5e41bc`）新增 Windows 恢复结果测试时，`testWidgets` 中启动序列未完成，首个 `optOut=false` 场景等待超过 120 秒后终止。中止后测试工具清理临时监听目录报 `PathNotFoundException`。测试不需控件树，改用普通异步 `test`、模拟偏好存储和 Sentry 运行时，在同一异步环境中等事件队列推进；未证实某一条生产 Future 卡死。首版和新增测试的静态分析提示已修正。
+
+通过 `python3 -B tool/flutter_check.py --no-pub test/xboard/services/sentry_bootstrap_test.dart test/xboard/providers/auth_session_expiry_test.dart test/xboard/sdk/official_site_test.dart` 复验。正控：原握手事件收到恢复结果，重复同因不增发。负控：等待期间关闭再开启上报丢弃旧结果，Helper 未知值不带原文。扩大 16 文件 588 项通过，9 个改动 Dart 文件分析通过。未向生产 Sentry 写入；未在 Windows 真机启动或正式打包。
+
 ### v0.9.5 · A68 #254：macOS Intel 符号处理等待后失败
 
 - [A68 #254 attempt 1 / Intel](https://github.com/wvjh3z/XFlClash/actions/runs/51444156049/job/158973136420) 使用客户端 `2bfd7d1dcc40ef53cacf70b262397df20ce7b6a4`、SDK `9f5e41bc8daad917436c4d739f4f0a21fd8d3535`，模块 CI 固定 Docs `6ba9c9b`（打包不检出 Docs）。首个失败步骤 `Prepare, audit and upload matching Sentry symbols`。附件 `17713868365`：运行清单 10/10，7 个原生符号和 1 个 Dart 伴随文件，本地审计完成；CLI 2.58.4 运行 305.637 秒后报 `symbol_processing_failed`，退出 1，仅一次调用，没有进入逐项确认。同次 ARM64 未分配运行器，另案。对照 [B68 #253 attempt 4](https://github.com/wvjh3z/XFlClash/actions/runs/51444155800/job/159033022220) 附件 `17721946060`：同版工具和架构，CLI 5.874 秒，确认 8/8。

@@ -229,7 +229,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.50.1 # 与 golden/environment.json 固定环境一致
+          flutter-version: 3.50.4 # 与 golden/environment.json 固定环境一致
           cache: true
           cache-key: xf-check-sdk-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tool/native_toolchain.json') }}
           pub-cache-key: xf-check-pub-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.sdk_ref }}-${{ hashFiles('pubspec.lock', 'plugins/**/pubspec.lock', 'tool/native_toolchain.json') }}

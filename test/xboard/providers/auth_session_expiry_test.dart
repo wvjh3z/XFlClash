@@ -10,18 +10,26 @@ import 'package:fl_clash/enum/enum.dart' show CoreStatus;
 import 'package:fl_clash/providers/action.dart';
 import 'package:fl_clash/providers/app.dart' show coreStatusProvider, initProvider;
 import 'package:fl_clash/providers/config.dart' show patchClashConfigProvider;
+import 'package:fl_clash/xboard/config/xboard_config.dart';
+import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/providers/auth_expiry_notice_provider.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
+import 'package:fl_clash/xboard/providers/exit_ip_provider.dart' show supportExitIpProvider;
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
+import 'package:fl_clash/xboard/services/crisp_chat_driver.dart';
+import 'package:fl_clash/xboard/services/crisp_support_service.dart';
 import 'package:fl_clash/xboard/services/desktop_startup_observers.dart';
+import 'package:fl_clash/xboard/shell/adapters/xb_core_startup_recovery.dart';
 import 'package:fl_clash/xboard/services/xboard_subscription_service.dart';
 import 'package:fl_clash/xboard/shell/adapters/xb_nodes_adapter.dart';
+import 'package:fl_clash/xboard/shell/tabs/mine/mine_tab.dart';
 import 'package:fl_clash/xboard/shell/widgets/xb_login_progress.dart';
 import 'package:fl_clash/xboard/util/pii_mask.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart' as sdk;
 import 'package:material_ui/material_ui.dart';
@@ -105,7 +113,9 @@ class _Fixture {
   final cleanedOwners = <String>[];
   bool subscriptionDisposed = false;
 
-  _Fixture({_Core? core, _Setup? setup, bool initiallyConnecting = false}) {
+  _Fixture({_Core? core, _Setup? setup, bool initiallyConnecting = false,
+      Future<XbDomainSubscription>? profile,
+      Future<CoreExecutableObservation> Function()? probe}) {
     when(() => instance.authSession).thenAnswer((_) => snapshot);
     when(() => instance.authSessionChanges).thenAnswer((_) => changes.stream);
     when(() => instance.getToken()).thenAnswer((_) async => token);
@@ -117,6 +127,7 @@ class _Fixture {
     });
     container = ProviderContainer(
       overrides: [
+        windowsCoreFileProbeProvider.overrideWithValue(probe ?? () async => CoreExecutableObservation.file),
         // Production buildAppStateOverrides supplies AppState's connecting default.
         if (initiallyConnecting)
           coreStatusProvider.overrideWithBuild((_, _) => CoreStatus.connecting),
@@ -124,7 +135,7 @@ class _Fixture {
         if (setup != null) setupActionProvider.overrideWith(() => setup),
         xboardServiceProvider.overrideWithValue(service),
         xbNodesAdapterProvider.overrideWithValue(_NoRoutes()),
-        userProfileProvider.overrideWith((_) => Completer<Never>().future),
+        userProfileProvider.overrideWith((_) => profile ?? Completer<Never>().future),
         subscriptionServiceProvider.overrideWith((ref) {
           ref.onDispose(() => subscriptionDisposed = true);
           return subscriptions;
@@ -181,6 +192,86 @@ void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
   tearDown(() => f.close());
+
+  for (final scenario in ['current', 'before-tap', 'same-token', 'profile-pending', 'before-ip', 'ip-pending']) {
+    testWidgets('Crisp uses live SDK identity during $scenario', (tester) async {
+      XboardConfig.bind(const XboardConfig(
+        subscribeUserAgent: 'test', devApiEndpoint: '', devSubscriptionEndpoint: '',
+        debug: false, kIsTest: true, crispWebsiteId: 'fixture',
+      ));
+      addTearDown(XboardConfig.resetForTest);
+      const profile = XbDomainSubscription(
+        email: 'a@example.invalid', uuid: 'fixture', totalBytes: 100, usedBytes: 1,
+      );
+      final loaded = Completer<XbDomainSubscription>();
+      if (scenario != 'profile-pending') loaded.complete(profile);
+      final fixture = _Fixture(profile: loaded.future);
+      addTearDown(fixture.close);
+      await fixture.signInA();
+      final c = fixture.container;
+      final revision = fixture.auth.sessionRevision;
+      void change() {
+        fixture.saveB(value: scenario == 'same-token' ? fixture.token! : 'account-b-test-token');
+        expect(fixture.auth.sessionRevision, revision);
+        expect(fixture.auth.isSessionCurrent(revision), isFalse);
+      }
+
+      const channel = MethodChannel('flutter_crisp_chat');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final lookup = Completer<String>();
+      var opens = 0, ips = 0;
+      var holdLookup = false;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'openCrispChat') {
+          expect((call.arguments as Map)['account'], isTrue);
+          opens++;
+        }
+        if (call.method == 'getSessionIdentifier') {
+          if (holdLookup) return lookup.future;
+          return 'fixture';
+        }
+        if (call.method == 'setSessionString' && (call.arguments as Map)['value'] == '1.2.3.4') {
+          ips++;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.runAsync(() => CrispSupportService.setDriverForTest(AndroidCrispChatDriver()));
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: c, child: const MaterialApp(home: Scaffold(body: MineTab())),
+      ));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.ensureVisible(find.text('在线客服'));
+      await tester.pump();
+      if (scenario == 'before-tap' || scenario == 'same-token') change();
+      await tester.runAsync(() => tester.tap(find.text('在线客服')));
+      await tester.pump();
+      if (scenario == 'profile-pending') {
+        change();
+        loaded.complete(profile);
+        await tester.pump();
+      }
+      await tester.runAsync(_flush);
+      await tester.pump();
+      if (scenario == 'before-ip') change();
+      holdLookup = scenario == 'ip-pending';
+      await tester.runAsync(() async {
+        c.read(supportExitIpProvider).value = '1.2.3.4';
+        await _flush();
+        if (holdLookup) {
+          change();
+          lookup.complete('fixture');
+          await _flush();
+        }
+      });
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() => CrispSupportService.reset());
+      expect(opens, const ['current', 'before-ip', 'ip-pending'].contains(scenario) ? 1 : 0);
+      expect(ips, scenario == 'current' ? 1 : 0);
+    });
+  }
 
   testWidgets('仅交互换号成功显示进度，冷恢复、失败恢复、清理中和退出不显示', (tester) async {
     await tester.pumpWidget(
@@ -344,6 +435,7 @@ void main() {
         leaseAcquired: true,
       );
       observer?.call(event);
+      final outcome = DesktopStartupObservers.recovery[event];
       status.value = CoreStatus.disconnected;
       expect(core.launches, 0);
       if (scenario == 'reconnected') status.value = CoreStatus.connected;
@@ -378,6 +470,18 @@ void main() {
       expect(setup.starts, isEmpty);
       expect(setup.applies, attempted && !fail ? 1 : 0);
       expect(c.read(xbCoreRestartProvider), isFalse);
+      if (scenario == 'macos' || scenario == 'other-failure') {
+        expect(outcome, isNull);
+      } else {
+        expect(await outcome, switch (scenario) {
+          'recover' || 'initially-connecting' => WindowsRecoveryOutcome.recovered,
+          'apply-failed' => WindowsRecoveryOutcome.configurationFailed,
+          'second-timeout' => WindowsRecoveryOutcome.restartFailed,
+          'tun-prompt' => WindowsRecoveryOutcome.authorizationRequired,
+          'manual-first' => anyOf(WindowsRecoveryOutcome.alreadyConnected, WindowsRecoveryOutcome.superseded),
+          _ => WindowsRecoveryOutcome.superseded,
+        }, reason: scenario);
+      }
       expect(find.textContaining('请前往节点页手动重启内核'),
           scenario == 'second-timeout' || scenario == 'tun-prompt'
               ? findsOneWidget : findsNothing);
@@ -391,6 +495,86 @@ void main() {
         expect(await c.read(xbCoreRestartProvider.notifier).restart(fixture.auth.sessionRevision), isTrue);
         expect(core.launches, 2);
       }
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final scenario in ['missing', 'helper', 'file', 'unknown', 'policy', 'reconnected']) {
+    testWidgets('Windows 内核缺失须由本地复核且不启动进程：$scenario', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final core = _Core();
+      var missing = 0, checks = 0;
+      final gate = Completer<CoreExecutableObservation>();
+      final fixture = _Fixture(core: core, setup: _Setup(), probe: () { checks++; return gate.future; });
+      addTearDown(fixture.close);
+      final c = fixture.container;
+      VoidCallback? close;
+      addTearDown(() => close?.call());
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: c,
+        child: Consumer(builder: (_, ref, _) {
+          close ??= listenForWindowsCoreRecovery(ref, () => fail('unexpected restart'),
+              onMissing: () => missing++);
+          return const SizedBox.shrink();
+        }),
+      ));
+      final status = c.read(coreStatusProvider.notifier);
+      status.value = CoreStatus.connecting;
+      desktopCoreStartupObserver!(CoreStartupDiagnostic(
+        stage: CoreStartupStage.startProcess,
+        reason: scenario == 'helper' ? CoreStartupReason.helperStartFailed : CoreStartupReason.processCreationFailed,
+        elapsedMs: 200, leaseAcquired: false, osError: scenario == 'policy' ? 4551 : 2,
+      ));
+      status.value = CoreStatus.disconnected;
+      c.read(initProvider.notifier).value = true;
+      await tester.pump();
+      if (scenario == 'reconnected') status.value = CoreStatus.connected;
+      gate.complete(switch (scenario) {
+        'file' => CoreExecutableObservation.file,
+        'unknown' => CoreExecutableObservation.unavailable,
+        _ => CoreExecutableObservation.notFound,
+      });
+      await tester.pump();
+      expect(checks, scenario == 'policy' ? 0 : 1);
+      expect(missing, scenario == 'missing' || scenario == 'helper' ? 1 : 0);
+      expect(core.launches, 0);
+    });
+  }
+
+  for (final scenario in ['missing', 'present', 'stale']) {
+    testWidgets('Windows 手动重启失败后核实文件：$scenario', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final core = _Core()..pending = Completer<CoreLifecycleResult>();
+      final gate = Completer<CoreExecutableObservation>();
+      var checks = 0;
+      final fixture = _Fixture(core: core, setup: _Setup(), probe: () {
+        checks++;
+        return gate.future;
+      });
+      addTearDown(fixture.close);
+      await fixture.signInA();
+      final c = fixture.container;
+      c.read(initProvider.notifier).value = true;
+      c.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: c,
+        child: const MaterialApp(home: Scaffold(body: XbCoreRestartAction(primary: true))),
+      ));
+      await tester.tap(find.text('重启内核'));
+      await tester.pump();
+      core.pending!.completeError(TimeoutException('fixture'));
+      await tester.pump();
+      expect(checks, 1);
+      if (scenario == 'stale') fixture.saveB();
+      gate.complete(scenario == 'present' ? CoreExecutableObservation.file : CoreExecutableObservation.notFound);
+      await tester.pump();
+      await tester.pump();
+      expect(find.textContaining('未找到代理内核文件'), scenario == 'missing' ? findsOneWidget : findsNothing);
+      expect(find.textContaining('请检查系统服务后重试'), scenario == 'present' ? findsOneWidget : findsNothing);
+      expect(core.launches, 1);
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpWidget(const SizedBox.shrink());
     });

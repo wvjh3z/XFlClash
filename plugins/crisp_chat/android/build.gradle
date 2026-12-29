@@ -31,13 +31,15 @@ android {
     }
 
     defaultConfig {
-        minSdkVersion 23
+        minSdkVersion 24
         multiDexEnabled true
     }
+
+    // Keep the 2.x upstream Java tree intact for provenance, out of the APK.
+    sourceSets.main.java.setSrcDirs(['src/xb/java'])
 }
 
 dependencies {
     implementation 'androidx.multidex:multidex:2.0.1'
-    implementation 'im.crisp:crisp-sdk:2.0.25'
-    compileOnly 'com.google.firebase:firebase-messaging:24.1.0'
+    implementation 'im.crisp:crisp-sdk:3.0.2'
 }

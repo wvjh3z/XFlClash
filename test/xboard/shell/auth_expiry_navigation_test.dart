@@ -29,6 +29,10 @@ import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/invite_provider.dart';
 import 'package:fl_clash/xboard/providers/user_profile_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
+import 'package:fl_clash/xboard/providers/windows_pressure_provider.dart';
+import 'package:fl_clash/xboard/services/windows_commit.dart';
+import 'package:fl_clash/xboard/shell/adapters/xb_layout_adapter.dart';
+import 'package:flutter_riverpod/legacy.dart' show StateProvider;
 import 'package:fl_clash/xboard/sdk/xboard_service.dart';
 import 'package:fl_clash/xboard/shell/sheets/login_sheet.dart';
 import 'package:fl_clash/xboard/shell/widgets/xb_bottom_bar.dart';
@@ -58,7 +62,8 @@ class _Fixture {
   }
 }
 
-Future<_Fixture> _pumpShell(WidgetTester tester, {required bool mobile}) async {
+Future<_Fixture> _pumpShell(WidgetTester tester, {required bool mobile,
+    CommitSample? Function()? readCommit, StateProvider<bool>? visible}) async {
   tester.view.physicalSize = mobile
       ? const Size(360, 800)
       : const Size(1280, 800);
@@ -84,6 +89,8 @@ Future<_Fixture> _pumpShell(WidgetTester tester, {required bool mobile}) async {
   ).thenAnswer((_) => orders.future);
   final container = ProviderContainer(
     overrides: [
+      if (readCommit != null) windowsCommitReaderProvider.overrideWithValue(readCommit),
+      if (visible != null) xbWindowVisibleProvider.overrideWith((ref) => ref.watch(visible)),
       xboardServiceProvider.overrideWithValue(service),
       isMobileViewProvider.overrideWith((ref) => mobile),
       authStateProvider.overrideWith(_Authenticated.new),
@@ -183,6 +190,41 @@ void _expectGuestMine(WidgetTester tester, {required bool mobile}) {
 }
 
 void main() {
+  testWidgets('Windows pressure warns on return, recovers and stops with shell', (tester) async {
+    final original = ErrorWidget.builder;
+    addTearDown(() => ErrorWidget.builder = original);
+    final visible = StateProvider((ref) => false);
+    var low = true;
+    var reads = 0;
+    final fixture = await _pumpShell(tester, mobile: false, visible: visible, readCommit: () {
+      reads++;
+      return CommitSample(limit: 8192 << 20, used: (low ? 7900 : 6000) << 20,
+          physical: 8192 << 20, available: 2000 << 20, systemThreads: 1200);
+    });
+    final c = fixture.container;
+    final warning = find.textContaining('Windows 可用虚拟内存不足');
+    expect(c.read(windowsPressureProvider), isTrue);
+    expect(warning, findsNothing);
+    c.read(visible.notifier).state = true;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(warning, findsOneWidget);
+    low = false;
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(const Duration(seconds: 5));
+    }
+    expect(c.read(windowsPressureProvider), isFalse);
+    low = true;
+    await tester.pump(const Duration(seconds: 5));
+    expect(c.read(windowsPressureProvider), isTrue);
+    expect(warning, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    final stopped = reads;
+    await tester.pump(const Duration(seconds: 10));
+    expect(reads, stopped);
+  });
+
   for (final mobile in [true, false]) {
     final layout = mobile ? '移动端' : '桌面端';
 

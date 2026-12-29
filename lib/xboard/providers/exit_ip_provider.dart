@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show mapEquals, ValueNotifier;
 import '../services/exit_ip_probe.dart';
 import '../services/crisp_client_ip.dart';
 import 'network_recovery_provider.dart';
+import 'windows_pressure_provider.dart';
 
 /// Passive projection: reading this does not instantiate the seven-source probe.
 final supportExitIpProvider = Provider<ValueNotifier<String?>>((ref) {
@@ -63,6 +64,12 @@ class XbExitIpNotifier extends Notifier<XbExitIpState> {
     // A retained tab can be paused while the desktop window is still visible.
     // Keep route invalidation active for support, but defer the network work.
     ref.onCancel(_cancel);
+    ref.listen(windowsPressureProvider, (wasLow, low) {
+      if (wasLow == true && !low && _needsRefresh && _probe == null &&
+          _debounce?.isActive != true && !ref.isPaused && ref.read(appVisibleProvider)) {
+        refresh(preserveResult: true);
+      }
+    });
     ref.onResume(() {
       scheduleMicrotask(() {
         if (!ref.mounted || ref.isPaused || !_needsRefresh ||
@@ -150,6 +157,10 @@ class XbExitIpNotifier extends Notifier<XbExitIpState> {
   void _tryAutomaticProbe() {
     if (_modeDelay?.isActive == true || _debounce?.isActive == true) return;
     if (ref.mounted && !ref.isPaused && ref.read(appVisibleProvider)) {
+      if (ref.read(windowsPressureProvider)) {
+        state = XbExitIpState(result: state.result, networkChanged: state.networkChanged);
+        return;
+      }
       unawaited(_run(_generation));
     }
   }

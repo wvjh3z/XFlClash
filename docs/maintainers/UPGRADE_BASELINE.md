@@ -332,6 +332,8 @@ A66/B66 后，双品牌各平台按账号登录、套餐信息、代理内核、
 <a id="f08"></a>
 ### F08 连接、断开、暂停和恢复
 
+**A69/B69 后工作区**：复用 `SEAM-sentry-core-observer`，Helper 启动异常仅传固定分类，原启动事件可附冷启动恢复结果。Windows 冷启动直启系统码 2、Helper 启动失败或手动/自动重启失败仍断开时，检查本机内核文件；仅确认缺失才提示检查隔离区或重新安装。不依据 Sentry 开关决定是否提示，不新增启动、授权或恢复动作。验证见[恢复与文件检查](../../test/xboard/providers/auth_session_expiry_test.dart)、[隔离事件](../../test/xboard/services/sentry_bootstrap_test.dart)。
+
 **Windows 断核恢复（A62/B63 后）**：登录进度和节点页通过 [XbCoreRestart](../../lib/xboard/shell/adapters/xb_nodes_adapter.dart) 共用一个手动重启操作。A66/B66 后，节点页断核空态与嵌入进度卡使用居中主按钮，标题栏不重复显示；重启期间显示转圈和「重启中…」。要求已登录、初始化完成且断开，派发前和结果返回时核 SDK 及客户端会话。调用现有 `CoreAction.restartCore`，不新建连接意图；原有运行意图可恢复，停止状态只申请应用配置。连回后沿既有监听续办。分验 [双击、失败和迟到点击](../../test/xboard/shell/tabs/nodes_tab_test.dart)、[SDK 换号、停止和恢复被拒](../../test/xboard/providers/auth_session_expiry_test.dart)。不代表 Helper 或握手故障已修复。
 
 **A66/B66 之后，未出包**：Windows 外壳在冷启动前挂接[一次性恢复](../../lib/xboard/shell/adapters/xb_core_startup_recovery.dart)。只对拿到进程租约且未看到对端或退出码的握手超时，在初始化完成、同一有效登录会话仍断开时复用上述重启动作一次。手动操作优先，已连回、换号、安全模式、已卸载不自动重启；需要 TUN 授权或再次失败仍断开时提示手动操作。关闭 Sentry 仍能本地恢复。升级时重查首帧挂接、诊断、进程回收和初始化完成的顺序，勿将普通断开或请求超时当作冷启动握手超时。
@@ -514,6 +516,10 @@ Linux 未按安装格式提前阻断下载。DEB/RPM 即使继承 AppRun 变量�
 <a id="f17"></a>
 ### F17 Crisp客服
 
+保留 `MineTab` 对 SDK 当前会话与客户端代次的双重校验；升级后复跑 `auth_session_expiry_test.dart` 的六个 Crisp 场景，覆盖资料读取和 IP 会话查询期间切号。
+
+**A69/B69 后工作区**：Android 双品牌由 [3.0.2 桥接](../../plugins/crisp_chat/android/src/xb/java/com/alaminkarno/flutter_crisp_chat/FlutterCrispChatPlugin.java)独立承载 `CrispChatboxView`。首帧后前台空闲预热、资料成功后仅内存准备；点开才批量提交字段，动态 IP 仍在会话就绪后单独绑定。原 Java 目录只作来源对照。升级核查 [CrispOwner](../../plugins/crisp_chat/android/src/xb/java/com/alaminkarno/flutter_crisp_chat/CrispOwner.java) 同账号重开、退出与切号重置、失败阻断及未打开时零资料写入。SDK 待发送队列不保证后台签收。
+
 [我的入口](../../lib/xboard/shell/tabs/mine/mine_tab.dart)允许游客匿名咨询，未配置站点 ID 时隐藏客服；游客教程显示“登录后可见”且不可点。Android 成功打开客服后可显示可关闭的“继续聊天”，设置 Tab 不挂载该浮层；认证状态变化重置显示状态。
 
 [访客 IP 筛选](../../lib/xboard/services/crisp_client_ip.dart)在旧正式版对照 `23d710c5` 仅取大陆 IPv4，`3bdb8f48` 已允许符合过滤规则的公网 IPv4/IPv6。成功打开后补写前重查账号归属、会话 ID 和最新信号，地址失效时须仍绑定且空值写入成功才能清旧字段；再次聚焦先解绑，取消后旧窗口可能仍在但不再同步 IP，游客不写。见[迟到地址与清除回归](../../test/xboard/services/crisp_client_ip_test.dart)。
@@ -524,7 +530,7 @@ Linux [客服分流](../../lib/xboard/services/crisp_appimage_browser.dart)优�
 
 - **归类／要求**：自有接入+第三方SDK。用户要求：两个品牌保留客服，桌面升级desktop_webview_window 0.4.0，AppImage走浏览器；Android保留原生SDK并修复资源崩溃。 决定出处：REQ-CRISP（见文末）。
 - **原版0.9.2**：原版无 Crisp，普通退出看 [SystemAction.handleExit](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/lib/providers/actions/system.dart)。旧品牌 `23d710c5` 和 `aa0dd07d` 扩展 `plugins/window` 实现客服聚焦；A62/B63 已移到 `plugins/xboard_desktop`，不能用上游窗口导出文件证明客服接线。
-- **当前品牌实现**：[mine_tab.dart · _openSupport](../../lib/xboard/shell/tabs/mine/mine_tab.dart)先按usesExternalBrowser分流；AppImage走[crisp_appimage_browser.dart](../../lib/xboard/services/crisp_appimage_browser.dart)，[crispVisitorUri](../../lib/xboard/services/crisp_navigation.dart)生成的visitor URL仅带website_id，不注入账户资料。嵌入式分支才由[crisp_support_service.dart](../../lib/xboard/services/crisp_support_service.dart)隔离会话/打开任务：已登录点击时先读共享账号资料，出错且未在加载则先失效，缺值时最多等 10 秒。可恢复错误或超时可在同代次且入口可见时重试，不自动降为游客。进入「我的」仅在内存预备资料；点击内嵌客服时，`driver.open` 的配置可携带 `User`（含邮箱），并非等到会话 ID 就绪才把它交给驱动。取得非空会话 ID 且操作仍有效后，才逐项写 `Email`、`Plan` 等会话字段；桌面随后显示聊天。Android 插件设置用户身份邮箱失败可仅记日志而继续打开；将身份邮箱、会话 Email 字段和平台打开结果分别核对。仅已登录且打开成功的会话可补写经确认的公网 IPv4/IPv6，不按国家或地区筛选。传参时点不等于已证实的服务端接收时间。外部浏览器不附带这些资料。驱动使用[crisp_chat_driver.dart](../../lib/xboard/services/crisp_chat_driver.dart)的移动原生或桌面驱动。兼容副本与Android SDK资源在正式链检查。
+- **当前品牌实现**：[mine_tab.dart · _openSupport](../../lib/xboard/shell/tabs/mine/mine_tab.dart)先按 usesExternalBrowser 分流；AppImage 走[外部浏览器](../../lib/xboard/services/crisp_appimage_browser.dart)，访客 URL 仅带 website_id。内嵌分支由[服务](../../lib/xboard/services/crisp_support_service.dart)隔离会话，已登录点击时先读共享账号资料，出错且未在加载则先失效，缺值时最多等 10 秒。可恢复错误或超时可在同代次且入口可见时重试，不自动降为游客。Android 在点击后、加载聊天前向 SDK 提交身份和一组字段；桌面在会话就绪后逐项写入并显示。已登录且打开成功的会话可补写经确认的公网 IPv4/IPv6。驱动见[平台适配](../../lib/xboard/services/crisp_chat_driver.dart)。兼容副本与 Android SDK 资源在正式链检查。
 - **依赖／平台／接缝**：输入为F05当前会话、F19品牌配置及第三方插件；生命周期/崩溃联查F22。S08窗口聚焦/Win退出，S06 Android兼容与资源检查。Android原生，Win/Mac/DEB/RPM内嵌，AppImage 浏览器；其他桌面内嵌打开失败时，除取消、未配置或窗口已关闭外，可经恢复弹窗重试或另开访客浏览器。按实际格式检测与平台驱动选择，不仅看文件名。
 - **回归入口与必测分支**：打开中换号/关闭、旧回调、退出释放、AppRun污染环境、APK关键资源/引用链。[test/xboard/services/crisp_session_lifecycle_test.dart](../../test/xboard/services/crisp_session_lifecycle_test.dart)、[tool/test/crisp_appimage_browser_test.dart](../../tool/test/crisp_appimage_browser_test.dart)、[tool/check_android_release_contract.py](../../tool/check_android_release_contract.py)、[tool/test/windows_webview_shutdown_test.py](../../tool/test/windows_webview_shutdown_test.py)。
 - **限制／状态**：真实客服打开及崩溃是否捕获另验，符号成功不证明第三方进程已接入Sentry；外部浏览器自行保管Cookie/会话，客户端登出/reset不能保证清除它，不把嵌入式账号隔离结论外推到AppImage。
@@ -633,6 +639,8 @@ v0.9.2 主库 schema 21 是历史输入；v0.9.3 主库 schema 23，当前 v0.9.
 <a id="f22"></a>
 ### F22 异常分类、Sentry与符号链
 
+**Windows 运行期提交压力**：两品牌外壳监听 [WindowsPressureMonitor](../../lib/xboard/providers/windows_pressure_provider.dart)，沿用 `ffi` 读取[系统与当前进程计数](../../lib/xboard/services/windows_commit.dart)。保留可见窗口提醒、图片缓存回收、自动出口 IP 延迟与恢复、手动重试和独立的 Sentry 授权检查。升级后复跑 `windows_commit_test`、`sentry_bootstrap_test`、`auth_expiry_navigation_test`、`exit_ip_lifecycle_test`，Windows AMD64/ARM64 各自实测原生计数。该保护不修改内核生命周期或 VM 线程创建逻辑。
+
 **上报策略**：两品牌四端的[设备偏好](../../lib/xboard/services/sentry_reporting_preference.dart)缺键默认开启，读取失败本次禁用；允许上报且 DSN 非空才初始化。保存偏好变更后立即停止新的品牌业务捕获，尽力关闭 SDK，须重启生效；`close` 返回不能证明原生崩溃处理器已卸载。用户 2026-10-15 决定继续使用 `sentry_flutter` 9.30.1、CLI 2.58.4，暂缓 10.x，保留原始诊断策略。升级前按[Sentry 兼容核对](https://github.com/wvjh3z/proxy-suite-docs/blob/main/runbooks/SENTRY.md#sentry-sdk-升级前的兼容核对)逐项确认采集和原生依赖。
 
 诊断预算放行后，仅 Windows `processCreationFailed` 且系统错误码为 2 时补查报告时的 Core 文件类型。异步读取后复核启用状态、配置与观察器。报告时文件存在与否不能证明进程创建失败时的文件状态。
@@ -652,6 +660,8 @@ v0.9.2 主库 schema 21 是历史输入；v0.9.3 主库 schema 23，当前 v0.9.
 
 <a id="f23"></a>
 ### F23 底座原生子页及设置恢复
+
+**macOS DNS 历史（A69/B69 后工作区）**：两品牌形态 A 在 `bootstrap` 根容器绑定 [XbMacDnsQueries](../../lib/xboard/shell/adapters/xb_macos_dns_queries.dart)。[事件及列表回归](../../test/xboard/shell/adapters/xb_macos_dns_queries_test.dart)验证逐条通知、计数、倒序查找、暂停快照、容量和 `fullSetup` 清空。同步上游时核查请求页及仪表板仍按节流读取完整快照，时间线仍按索引读取；逐条复制整表的成本较高，详见 [A69/B69 专项](https://github.com/wvjh3z/proxy-suite-docs/blob/main/evidence/sentry-device-statistics-20261112/ab69-review-20261230.md#macos-dns-队列对照)。
 
 **进程查找**：[通用设置](../../lib/views/config/general.dart)关闭“始终查找进程”时，旧对照写 `off`，正式版写 `strict`。现 [配置模型](../../lib/models/clash_config.dart)遇旧 `off` 等未知值或缺键也取 `strict`，不能解释为完全关闭查找。升级要同时核对反序列化、切换写入及 Core 实际参数。
 
@@ -777,7 +787,7 @@ v0.9.2 主库 schema 21 是历史输入；v0.9.3 主库 schema 23，当前 v0.9.
 
 [系统版本支持决定](https://github.com/wvjh3z/proxy-suite-docs/blob/main/CONVENTIONS.md#系统版本支持跟随原版)以原版 **v0.9.2** 为准。[v0.9.2](https://github.com/chen08209/FlClash/blob/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7/README.md) 与[当前底座 v0.9.5](https://github.com/chen08209/FlClash/blob/deba70d80d2af509171f9c6465de9d14719f0399/README.md) 均写 Windows 10+、macOS 12+。声明与成品冲突时保留设备待验，不单独提高品牌系统下限；原版的 Android x86_64、Windows 便携 ZIP 等不自动进入品牌正式发行矩阵。
 
-[正式工作流](../../.github/workflows/release-package.yml)的 Windows/Linux ARM64 使用 Flutter master 固定提交 `ae9b586f34a8443573f82ef57c3bf914a908cbf7`，Runner 分别为 `windows-11-arm`、`ubuntu-24.04-arm`；其余目标（含 macOS ARM64）使用 stable 3.50.1。其他工具版本联查 [native_toolchain](../../tool/native_toolchain.json) 与锁文件。两个品牌共用平台链，各自身份、签名、资源及设备结果按 [STATUS](https://github.com/wvjh3z/proxy-suite-docs/blob/main/STATUS.md) 核对。
+[正式工作流](../../.github/workflows/release-package.yml)的 Windows/Linux ARM64 使用 Flutter master 源码安装通道，固定 stable 3.50.4 提交 `fd84ba6db81a704a5cc59ea539c3ecc244c930b3`，Runner 分别为 `windows-11-arm`、`ubuntu-24.04-arm`；其余目标（含 macOS ARM64）使用 stable 3.50.4。其他工具版本联查 [native_toolchain](../../tool/native_toolchain.json) 与锁文件。两个品牌共用平台链，各自身份、签名、资源及设备结果按 [STATUS](https://github.com/wvjh3z/proxy-suite-docs/blob/main/STATUS.md) 核对。
 
 | 平台 | 当前发行目标/格式 | 源码门槛与依赖 | 实测与待确认 |
 | --- | --- | --- | --- |

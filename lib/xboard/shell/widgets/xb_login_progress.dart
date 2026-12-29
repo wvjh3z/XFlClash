@@ -24,6 +24,7 @@ import '../adapters/xb_nodes_adapter.dart';
 enum _Step { waiting, busy, done, failed }
 
 const _configurationRecoveryFailed = '恢复未完成，请检查线路配置和连接状态';
+const _missingCore = '未找到代理内核文件，请检查安全软件隔离区或重新安装客户端。';
 
 typedef _ProgressDetail = ({
   String lineStatus,
@@ -118,6 +119,8 @@ class _LoginProgressHostState extends ConsumerState<XbLoginProgressHost> {
       xbToast(context, ref.read(subscriptionCoreDisconnectedProvider)
           ? '代理内核未连接，请前往节点页手动重启内核'
           : _configurationRecoveryFailed);
+    }, onMissing: () {
+      if (mounted) xbToast(context, _missingCore);
     });
     ref.listenManual(authStateProvider, (_, next) {
       _reset();
@@ -466,7 +469,9 @@ class XbCoreRestartAction extends ConsumerWidget {
     Future<void> restart() async {
       final applied = await ref.read(xbCoreRestartProvider.notifier).restart(revision);
       if (context.mounted && applied == false) {
-        xbToast(context, ref.read(subscriptionCoreDisconnectedProvider)
+        final missing = await windowsCoreMissingAfterRestart(ref, revision);
+        if (!context.mounted || missing == null) return;
+        xbToast(context, missing ? _missingCore : ref.read(subscriptionCoreDisconnectedProvider)
             ? '代理内核未连接，请检查系统服务后重试'
             : _configurationRecoveryFailed);
       }

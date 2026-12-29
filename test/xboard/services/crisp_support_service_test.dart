@@ -7,6 +7,7 @@ library;
 import 'dart:async';
 
 import 'package:crisp_chat/crisp_chat.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -16,7 +17,7 @@ import 'package:fl_clash/xboard/services/crisp_support_service.dart';
 import 'package:fl_clash/xboard/services/crisp_chat_driver.dart';
 
 class _ResultDriver implements CrispChatDriver {
-  Object? failure;
+  CrispChatException? failure;
   Completer<void>? starting;
   bool failWrite = false;
   int opens = 0;
@@ -86,6 +87,103 @@ void main() {
     test('websiteId 有值 → true', () {
       XboardConfig.bind(cfg(crispWebsiteId: 'ws-abc-123'));
       expect(CrispSupportService.isEnabled, isTrue);
+    });
+  });
+
+  group('Android 3.x', () {
+    const sub = XbDomainSubscription(
+      email: 'fixture@example.invalid', uuid: 'private-test-uuid',
+      planName: 'Basic', totalBytes: 1073741824, usedBytes: 0,
+    );
+    late List<MethodCall> calls;
+    setUp(() async {
+      await CrispSupportService.setDriverForTest(AndroidCrispChatDriver());
+      XboardConfig.bind(cfg(crispWebsiteId: 'site-a'));
+      calls = [];
+      mockCrispChannel((call) {
+        calls.add(call);
+        if (call.method == 'getSessionIdentifier') return 'session-a';
+        return null;
+      });
+    });
+
+    test('preheat has no payload; draft remains in memory until a single explicit open', () async {
+      XboardConfig.bind(cfg(crispWebsiteId: ''));
+      await CrispSupportService.preheatAndroid();
+      expect(calls, isEmpty);
+      XboardConfig.bind(cfg(crispWebsiteId: 'site-a'));
+      await CrispSupportService.preheatAndroid();
+      CrispSupportService.prepareAndroidProfile(sub);
+      final draft = CrispSupportService.prepare(sub);
+      expect(CrispSupportService.prepare(sub), same(draft));
+      expect(calls.single.method, 'preheat');
+      expect(calls.single.arguments, isNull);
+      final first = CrispSupportService.openPrepared(draft);
+      final second = CrispSupportService.openPrepared(draft);
+      expect(second, same(first));
+      expect((await first).opened, isTrue);
+      final args = calls.singleWhere((c) => c.method == 'openCrispChat').arguments as Map;
+      expect(args['websiteId'], 'site-a');
+      expect(args['nickname'], 'fixture');
+      expect(args['account'], isTrue);
+      expect(args['fields'], draft.fields);
+      expect((args['fields'] as Map).keys, unorderedEquals(['Source', 'Email', 'Plan', 'Expires', 'Traffic']));
+      expect(args.toString(), isNot(contains('private-test-uuid')));
+      expect(args.containsKey('tokenId'), isFalse);
+      expect(calls.where((c) => c.method == 'setSessionString'), isEmpty);
+      await CrispSupportService.reset();
+      expect(CrispSupportService.prepare(sub), isNot(same(draft)));
+      expect(calls.last.arguments, {'websiteId': 'site-a'});
+      calls.clear();
+      expect(await CrispSupportService.open(), isTrue);
+      final guest = calls.singleWhere((c) => c.method == 'openCrispChat').arguments as Map;
+      expect(guest['account'], isFalse);
+      expect((guest['fields'] as Map).keys, ['Source']);
+      expect(guest.toString(), isNot(contains('fixture@example.invalid')));
+    });
+
+    test('IP is written only against the ready session and is unbound at logout', () async {
+      final ip = ValueNotifier<String?>('1.2.3.4');
+      addTearDown(ip.dispose);
+      final result = await CrispSupportService.openWithResult(sub: sub, clientIp: ip);
+      expect(result.opened, isTrue);
+      await Future<void>.delayed(Duration.zero);
+      final writes = calls.where((c) => c.method == 'setSessionString');
+      expect(writes.single.arguments, {'sessionId': 'session-a', 'key': 'client_ip', 'value': '1.2.3.4'});
+      ip.value = null;
+      await Future<void>.delayed(Duration.zero);
+      expect((writes.last.arguments as Map)['value'], '');
+      await CrispSupportService.reset();
+      ip.value = '1.2.3.5';
+      await Future<void>.delayed(Duration.zero);
+      expect(writes, hasLength(2));
+    });
+
+    test('preheat failure does not block a tap, closed chat cannot report success', () async {
+      mockCrispChannel((call) {
+        calls.add(call);
+        if (call.method == 'preheat') throw PlatformException(code: 'UNAVAILABLE');
+        if (call.method == 'getSessionIdentifier') throw PlatformException(code: 'CHAT_CLOSED');
+        return null;
+      });
+      await CrispSupportService.preheatAndroid();
+      expect((await CrispSupportService.openWithResult(sub: sub)).failure, CrispChatFailure.windowClosed);
+      expect(calls.where((c) => c.method == 'openCrispChat'), hasLength(1));
+      expect(calls.last.method, 'dismissCrispChat');
+    });
+
+    test('missing WebView is distinct from closing, stale account cannot start a chat', () async {
+      mockCrispChannel((call) {
+        calls.add(call);
+        if (call.method == 'getSessionIdentifier') throw PlatformException(code: 'WEBVIEW_UNAVAILABLE');
+        return null;
+      });
+      final cancelled = await CrispSupportService.openWithResult(sub: sub, isCurrent: () => false);
+      expect(cancelled.failure, CrispChatFailure.cancelled);
+      expect(calls, isEmpty);
+      final result = await CrispSupportService.openWithResult(sub: sub);
+      expect(result.failure, CrispChatFailure.webViewUnavailable);
+      expect(calls.last.method, 'dismissCrispChat');
     });
   });
 

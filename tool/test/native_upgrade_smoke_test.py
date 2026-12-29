@@ -78,6 +78,8 @@ class NativeSmokeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='smoke 中文 ') as folder:
             root = Path(folder)
             tc = root / 'toolchains'
+            (root / 'tool').mkdir()
+            (root / 'tool/native_toolchain.json').write_text('{"flutter":"3.50.99"}', encoding='utf-8')
             for relative in ['go-1.27.1/bin/go', *['rust/cargo/bin/' + x for x in ('rustup', 'cargo', 'rustc')]]:
                 executable = tc / relative
                 executable.parent.mkdir(parents=True, exist_ok=True)
@@ -86,6 +88,8 @@ class NativeSmokeTest(unittest.TestCase):
             with patch.dict(os.environ, {'SENTRY_AUTH_TOKEN': 'test-only-token'}):
                 env = smoke.compiler_environment(root, tc)
             self.assertNotIn('SENTRY_AUTH_TOKEN', env)
+            self.assertEqual(env['FLUTTER_ROOT'], str(tc / 'flutter-3.50.99'))
+            self.assertIn(str(tc / 'flutter-3.50.99/bin'), env['PATH'].split(os.pathsep))
             import json
             for command in ('go', 'cargo'):
                 out = subprocess.check_output([command, '中文 space', '$literal'], env={'PATH': env['PATH']}, text=True)

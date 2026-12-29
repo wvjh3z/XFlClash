@@ -42,6 +42,11 @@ import '../util/money_input.dart';
 
 part 'confirmed_order_decision.dart';
 
+class _OfficialSiteFailure implements Exception {
+  const _OfficialSiteFailure(this.reason);
+  final OfficialSiteFailureReason reason;
+}
+
 /// 使用教程取自知识库的「官方客户端」分类（用户确认的确切分类名）。
 const String _kTutorialCategory = '官方客户端';
 const String _ipTutorialCategory = '改IP教程';
@@ -439,6 +444,17 @@ class XboardServiceImpl
   ) async {
     try {
       return XbResult.success(await body());
+    } on _OfficialSiteFailure catch (failure) {
+      final reason = failure.reason;
+      if (reason == OfficialSiteFailureReason.noWinner) {
+        return const XbFailure(XbNetwork(NetworkErrorKind.unknown, '未找到可用官网'));
+      }
+      SentryBootstrap.recordOfficialSiteFailure(reason);
+      return XbFailure(XbSecurity(switch (reason) {
+        OfficialSiteFailureReason.invalidConfig => '官网地址未配置或无效',
+        OfficialSiteFailureReason.untrustedSelection => '未找到可用官网',
+        _ => '官网快捷登录链接无效',
+      }));
     } on AuthException catch (e) {
       final error = XbUnauthorized(e.message);
       final revision = _sdkRevision;
@@ -1161,8 +1177,9 @@ class XboardServiceImpl
       Uri? site;
       if (quickLogin || select == null) {
         site = webUrl((await _sdk.config.getConfig()).appUrl);
+        if (!current()) throw RequestNotDispatchedException('官网配置已变化');
         if (site == null || site.hasQuery || site.hasFragment) {
-          throw const FormatException('官网地址未配置或无效');
+          throw const _OfficialSiteFailure(OfficialSiteFailureReason.invalidConfig);
         }
       }
       if (!current()) throw RequestNotDispatchedException('登录状态已变化');
@@ -1185,15 +1202,19 @@ class XboardServiceImpl
         ];
         if (candidates.isEmpty) {
           site ??= webUrl((await _sdk.config.getConfig()).appUrl);
-          if (site == null || site.hasQuery || site.hasFragment || !current()) {
-            throw const FormatException('官网地址未配置或无效');
+          if (!current()) throw RequestNotDispatchedException('官网配置已变化');
+          if (site == null || site.hasQuery || site.hasFragment) {
+            throw const _OfficialSiteFailure(OfficialSiteFailureReason.invalidConfig);
           }
           candidates.add(XbOfficialSite(region: XbSiteRegion.overseas, name: '默认官网', base: directory(site)));
         }
         final chosen = await select(List.unmodifiable(candidates));
         if (!current()) throw RequestNotDispatchedException('官网检测已结束');
-        if (chosen == null || !candidates.any((entry) => identical(entry, chosen))) {
-          throw const FormatException('未找到可用官网');
+        if (chosen == null) {
+          throw const _OfficialSiteFailure(OfficialSiteFailureReason.noWinner);
+        }
+        if (!candidates.any((entry) => identical(entry, chosen))) {
+          throw const _OfficialSiteFailure(OfficialSiteFailureReason.untrustedSelection);
         }
         target = chosen.base;
       }
@@ -1203,19 +1224,35 @@ class XboardServiceImpl
         '/api/v1/user/getQuickLoginUrl', {'redirect': 'dashboard'},
         extra: const {'_preserve_envelope': true},
       );
+      if (!current()) throw RequestNotDispatchedException('登录状态已变化');
+      if ((response.containsKey('success') && response['success'] != true) ||
+          (response.containsKey('status') && response['status'] != 'success')) {
+        throw const _OfficialSiteFailure(OfficialSiteFailureReason.envelope);
+      }
       final raw = response['data'];
-      final link = raw is String ? webUrl(raw) : null;
-      final route = link == null ? null : Uri.tryParse(link.fragment);
-      if (!current() ||
-          (response.containsKey('success') && response['success'] != true) ||
-          (response.containsKey('status') && response['status'] != 'success') ||
-          link == null || link.origin != site!.origin ||
-          route == null || route.hasScheme || route.hasAuthority || route.path != '/login' ||
-          (route.queryParameters['verify'] ?? '').trim().isEmpty ||
-          route.queryParametersAll['verify']?.length != 1 ||
-          route.queryParametersAll['redirect']?.length != 1 ||
-          route.queryParameters['redirect'] != 'dashboard') {
-        throw const FormatException('官网快捷登录链接无效');
+      if (raw is! String || raw.trim().isEmpty) {
+        throw const _OfficialSiteFailure(OfficialSiteFailureReason.missingUrl);
+      }
+      final link = webUrl(raw);
+      if (link == null) throw const _OfficialSiteFailure(OfficialSiteFailureReason.invalidUrl);
+      if (link.origin != site!.origin) {
+        throw const _OfficialSiteFailure(OfficialSiteFailureReason.originMismatch);
+      }
+      final route = Uri.tryParse(link.fragment);
+      if (route == null || route.hasScheme || route.hasAuthority || route.path != '/login') {
+        throw const _OfficialSiteFailure(OfficialSiteFailureReason.loginRoute);
+      }
+      try {
+        if (route.queryParametersAll['verify']?.length != 1 ||
+            (route.queryParameters['verify'] ?? '').trim().isEmpty) {
+          throw const _OfficialSiteFailure(OfficialSiteFailureReason.verifyParameter);
+        }
+        if (route.queryParametersAll['redirect']?.length != 1 ||
+            route.queryParameters['redirect'] != 'dashboard') {
+          throw const _OfficialSiteFailure(OfficialSiteFailureReason.redirectParameter);
+        }
+      } on FormatException {
+        throw const _OfficialSiteFailure(OfficialSiteFailureReason.invalidEncoding);
       }
       if (target == null) return link;
       // Only carry the two validated fields to this tap's trusted HTTPS winner.

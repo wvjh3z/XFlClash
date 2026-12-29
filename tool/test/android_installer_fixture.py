@@ -36,6 +36,9 @@ def installer_aot(abi='arm64-v8a'):
 
 
 def write_installer_libraries(archive, abi='arm64-v8a', *, aot=None, missing=None):
+    from check_android_release_contract import CRISP_CONTRACT
+    for path in CRISP_CONTRACT['web_assets']:
+        archive.writestr(path, b'fixture')
     for library in ('libapp.so', 'libflutter.so', 'libclash.so', 'librust_api.so'):
         if library != missing:
             data = aot if library == 'libapp.so' and aot is not None else installer_aot(abi)

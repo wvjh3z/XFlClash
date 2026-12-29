@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:fl_clash/xboard/models/xb_domain_error.dart' show XbNetwork, XbSecurity;
+import 'package:fl_clash/xboard/services/sentry_bootstrap.dart';
+import '../services/sentry_bootstrap_test.dart' show FakeSentryRuntime;
 import 'package:fl_clash/xboard/sdk/xboard_service_impl.dart';
 import 'package:fl_clash/xboard/models/xb_invite.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -99,9 +103,67 @@ void main() {
         expect(result.dataOrNull.toString(), '$base#/login?verify=fixture&redirect=dashboard');
       } else {
         expect(result.dataOrNull, isNull);
+        if (mode == 'no winner') expect(result.errorOrNull, isA<XbNetwork>());
       }
       expect(calls, ['verified', 'fallback', 'wrong issuer', 'conflict'].contains(mode) ? 1 : 0);
       verifyNever(api.getOfficialSites);
     });
   }
+
+  test('no winner is expected; quick-login rejections report fixed reasons only', () async {
+    final runtime = FakeSentryRuntime();
+    SentryBootstrap.resetForTest();
+    SentryBootstrap.setRuntimeForTest(runtime);
+    addTearDown(() async {
+      await SentryBootstrap.setUserOptOut(true);
+      SentryBootstrap.resetForTest();
+    });
+    await SentryBootstrap.installEarly(dsn: 'https://x@sentry.invalid/1', release: 'fixture', environment: 'brand_b');
+    final api = _Sites();
+    when(() => instance.shareLink).thenReturn(api);
+    when(api.getLoginSites).thenAnswer((_) async => []);
+    final unavailable = await service.getOfficialSiteUrl(quickLogin: true, isActive: () => true, select: (_) async => null);
+    expect(unavailable.errorOrNull, isA<XbNetwork>());
+    expect(runtime.errors, isEmpty);
+    expect(runtime.isolatedEvents, isEmpty);
+    verifyNever(() => http.postRequest(any(), any(), extra: envelope));
+    var active = true;
+    when(() => http.postRequest(path, any(), extra: envelope)).thenAnswer((_) async {
+      active = false;
+      return {'data': 'stale-response'};
+    });
+    final stale = await service.getOfficialSiteUrl(quickLogin: true, isActive: () => active);
+    expect(stale.dataOrNull, isNull);
+    expect(runtime.isolatedEvents, isEmpty);
+    expect(runtime.errors, isEmpty);
+    const secret = 'fixture-sensitive';
+    const cases = {
+      'envelope': {'success': false, 'data': secret},
+      'missingUrl': {'data': null},
+      'invalidUrl': {'data': 'http://site.example/#/login?verify=$secret&redirect=dashboard'},
+      'originMismatch': {'data': 'https://other.example/#/login?verify=$secret&redirect=dashboard'},
+      'loginRoute': {'data': '$home#/other?verify=$secret&redirect=dashboard'},
+      'verifyParameter': {'data': '$home#/login?verify=$secret&verify=x&redirect=dashboard'},
+      'redirectParameter': {'data': '$home#/login?verify=$secret&redirect=dashboard&redirect=/other'},
+      'invalidEncoding': {'data': '$home#/login?verify=%FF&redirect=dashboard'},
+    };
+    for (final entry in cases.entries) {
+      when(() => http.postRequest(path, any(), extra: envelope)).thenAnswer((_) async => entry.value);
+      for (var i = 0; i < 2; i++) {
+        final result = await service.getOfficialSiteUrl(quickLogin: true, isActive: () => true);
+        expect(result.errorOrNull, isA<XbSecurity>(), reason: entry.key);
+      }
+      final event = runtime.isolatedEvents.last;
+      expect(event.tags?['official.reason'], entry.key);
+      expect(event.tags!.keys, unorderedEquals(['official.reason', 'xb.platform', 'xb.arch']));
+      expect(event.throwable, isNull);
+      expect(jsonEncode(event.toJson()), isNot(contains(secret)));
+      expect(jsonEncode(event.toJson()), isNot(contains('.example')));
+    }
+    expect(runtime.isolatedEvents, hasLength(cases.length));
+    expect(runtime.errors, isEmpty);
+    await SentryBootstrap.setUserOptOut(true);
+    SentryBootstrap.recordOfficialSiteFailure(OfficialSiteFailureReason.invalidConfig);
+    expect(runtime.isolatedEvents, hasLength(cases.length));
+  });
 }

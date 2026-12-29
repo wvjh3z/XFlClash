@@ -41,6 +41,7 @@ final class CoreStartupDiagnostic {
     this.ipcReadyMs,
     this.leaseAcquiredMs,
     this.peerSeenMs,
+    this.helperFailure,
   });
 
   final CoreStartupStage stage;
@@ -53,6 +54,7 @@ final class CoreStartupDiagnostic {
   final int? ipcReadyMs;
   final int? leaseAcquiredMs;
   final int? peerSeenMs;
+  final HelperStartFailure? helperFailure;
 }
 
 typedef CoreStartupObserver = void Function(CoreStartupDiagnostic diagnostic);
@@ -154,6 +156,18 @@ final class CoreStartupAttempt {
       ipcReadyMs: _ipcReadyMs,
       leaseAcquiredMs: _leaseAcquiredMs,
       peerSeenMs: _peerSeenMs,
+      helperFailure: reason == CoreStartupReason.helperStartFailed && error is HelperException
+          ? HelperStartFailure.fromCode(error.code)
+          : null,
     );
   }
+}
+
+/// Never forward the Helper's untrusted code, message or details verbatim.
+enum HelperStartFailure {
+  invalidRequest, invalidSessionId, coreStopFailed, coreVerificationFailed,
+  processLaunchFailed, internalError, invalidResponse, unexpectedStatus, transportError, other;
+
+  static HelperStartFailure fromCode(String code) =>
+      values.firstWhere((value) => value.name == code, orElse: () => other);
 }

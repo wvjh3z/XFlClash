@@ -9,6 +9,7 @@
 /// 本 provider —— 游客态不应触发 getSubscription（会撞 R10 banner 误弹「登录已过期」）。
 library;
 
+import 'dart:io' show Platform;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../models/xb_domain_subscription.dart';
@@ -19,6 +20,7 @@ import 'subscription_sync_status.dart';
 import 'network_recovery_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart' show NotifierProvider, Notifier, Provider, FutureProvider;
 import '../sdk/xboard_service.dart';
+import '../services/crisp_support_service.dart';
 import '../services/xboard_subscription_service.dart' show XbSyncOutcome;
 import '../util/subscription_cache.dart';
 
@@ -50,6 +52,9 @@ Future<XbDomainSubscription> userProfile(Ref ref) async {
   switch (result) {
     case XbSuccess(:final data):
       ref.read(lastAccountDisplayProvider.notifier).remember(revision, service, data);
+      // Cache only in memory on an existing read. No extra API request, SDK
+      // setter or WebView navigation is allowed from this path.
+      if (Platform.isAndroid) CrispSupportService.prepareAndroidProfile(data);
       return data;
     case XbFailure(:final error):
       recovery(error);

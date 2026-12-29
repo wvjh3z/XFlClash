@@ -374,9 +374,6 @@
     "lib/xboard/widgets/xb_purchase_confirmation.dart": [
       "Row(crossAxisAlignment:CrossAxisAlignment.start,children:[Icon(renew ? Icons.event_repeat_outlined : Icons.warning_amber_rounded,size:16,color:t.onv),"
     ],
-    "lib/xboard/widgets/xb_share_links.dart": [
-      "child: Icon(Icons.link, size: 18, color: t.onv),"
-    ],
     "lib/xboard/widgets/xb_ui_kit.dart": [
       "this.icon = Icons.vpn_key_rounded,"
     ],
@@ -622,9 +619,6 @@
     ],
     "lib/xboard/widgets/xb_purchase_confirmation.dart": [
       "shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(XbTokens.rLg+6)),",
-      "decoration: BoxDecoration("
-    ],
-    "lib/xboard/widgets/xb_share_links.dart": [
       "decoration: BoxDecoration("
     ],
     "lib/xboard/widgets/xb_theme.dart": [
@@ -1183,10 +1177,6 @@
       "Text(renew ? '当前的$planName仍在有效期内。' : '当前套餐「$planName」尚未到期。', textAlign: TextAlign.center, style:TextStyle(color:t.onv,fontSize:13,height:1.4)),",
       "const SizedBox(width:6),Expanded(child: Text.rich(TextSpan(style:TextStyle(color:t.onv,fontSize:12,height:1.55),children:[",
       "TextSpan(text:renew ? '流量重置日不变。' : '覆盖现有套餐',style:TextStyle(color:t.on,fontWeight:FontWeight.w700)),"
-    ],
-    "lib/xboard/widgets/xb_share_links.dart": [
-      "fontSize: 13,",
-      "fontWeight: FontWeight.w600,"
     ],
     "lib/xboard/widgets/xb_startup_screen.dart": [
       "Text(widget.name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),",

@@ -35,8 +35,15 @@ def historical_signer(flavor, certificate):
 
 
 def validate_crisp_contract(contract):
-    if contract.get('schema_version') != 2 or not isinstance(contract.get('resources'), dict) or not contract['resources']:
+    if contract.get('schema_version') != 3 or not isinstance(contract.get('resources'), dict) or not contract['resources']:
         raise ValueError('Invalid Crisp resource mapping schema')
+    assets = contract.get('web_assets')
+    if (not isinstance(assets, list) or not assets
+            or any(not isinstance(path, str) or not path.startswith('assets/crisp-client/')
+                   or '..' in path.split('/') for path in assets)
+            or len(set(assets)) != len(assets)
+            or not all('assets/crisp-client/' + name in assets for name in ('index.html', 'crisp-client.js', 'crisp-client.css'))):
+        raise ValueError('Invalid Crisp web asset inventory')
     for identifier, runtime in contract['resources'].items():
         if not re.fullmatch(r'[a-z]+/[A-Za-z0-9_]+', identifier) or not isinstance(runtime, str) or not re.fullmatch(r'[A-Za-z0-9_.]+', runtime):
             raise ValueError('Invalid Crisp resource name')
@@ -780,6 +787,14 @@ def verify_signature(apk, aapt, expected):
         raise ValueError('APK signer does not match the original brand certificate')
 
 
+def verify_crisp_web_assets(archive):
+    assets = [path for path in archive.namelist() if path.startswith('assets/crisp-client/')]
+    if (len(assets) != len(set(assets)) or
+            not set(CRISP_CONTRACT['web_assets']).issubset(assets) or
+            any(not archive.read(path) for path in CRISP_CONTRACT['web_assets'])):
+        raise ValueError('APK Crisp web assets missing, duplicated or empty')
+
+
 def _verify(apk, build, package, aapt, *, min_sdk, resources_dump):
     with ApkArchive(apk) as archive:
         entries = archive.namelist()
@@ -809,6 +824,7 @@ def _verify(apk, build, package, aapt, *, min_sdk, resources_dump):
             if (package + '/' + suffix).encode() in aot:
                 raise ValueError('APK Dart uses branded native channel: ' + suffix)
         verify_installer_aot(aot, abi, package)
+        verify_crisp_web_assets(archive)
     for suffix in CHANNELS:
         if ('com.follow.clash/' + suffix).encode() + b'\0' not in dex:
             raise ValueError('APK native channel missing: ' + suffix)

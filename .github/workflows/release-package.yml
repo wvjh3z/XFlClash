@@ -217,7 +217,7 @@ jobs:
         if: matrix.platform == 'android'
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.50.1'
+          flutter-version: '3.50.4'
           channel: stable
           cache: false
       - name: Exercise actual distributor with public Android inputs
@@ -634,7 +634,7 @@ jobs:
       - name: Setup Flutter (pinned)
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: ${{ (matrix.platform == 'linux' || matrix.platform == 'windows') && matrix.arch == 'arm64' && 'ae9b586f34a8443573f82ef57c3bf914a908cbf7' || '3.50.1' }}
+          flutter-version: ${{ (matrix.platform == 'linux' || matrix.platform == 'windows') && matrix.arch == 'arm64' && 'fd84ba6db81a704a5cc59ea539c3ecc244c930b3' || '3.50.4' }}
           channel: ${{ (matrix.platform == 'linux' || matrix.platform == 'windows') && matrix.arch == 'arm64' && 'master' || 'stable' }}
           architecture: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
           cache: true

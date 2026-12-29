@@ -1,10 +1,10 @@
 {
-  "flutter": "3.50.1",
+  "flutter": "3.50.4",
   "go": "1.27.1",
   "rust": "1.99.0",
   "android_compile_sdk": 37,
   "android_ndk": "28.2.13676358",
   "ca_url": "https://curl.se/ca/cacert-2026-09-25.pem",
   "ca_sha256": "a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505",
-  "flutter_revision": "ae9b586f34a8443573f82ef57c3bf914a908cbf7"
+  "flutter_revision": "fd84ba6db81a704a5cc59ea539c3ecc244c930b3"
 }

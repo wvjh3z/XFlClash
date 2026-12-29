@@ -15,9 +15,11 @@
 library;
 
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'package:dio/dio.dart' show CancelToken;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart'
     show SdkLogger, TokenStorage, XBoardSDK;
@@ -576,6 +578,17 @@ class XboardModule {
       recoveryRace.onSubscriptionReset = () {
         container.read(subscriptionEndpointProvider.notifier).set('');
       };
+      void warmSupport() {
+        if (!Platform.isAndroid || !CrispSupportService.isEnabled) return;
+        final binding = WidgetsBinding.instance;
+        binding.addPostFrameCallback((_) {
+          if (identical(_raceController, recoveryRace) &&
+              binding.lifecycleState == AppLifecycleState.resumed) {
+            unawaited(CrispSupportService.preheatAndroid());
+          }
+        });
+        binding.ensureVisualUpdate();
+      }
       _lifecycleObserver = XboardLifecycleObserver(
         raceController: _raceController!,
         onRecoverPending: () {
@@ -585,13 +598,17 @@ class XboardModule {
           }
         },
         // Android/Windows 全局前台刷新：登录 gate + 24h 节流，不依赖 Tab 构建。
-        onForegroundRefresh: () => SubscriptionTriggers.onResume(container),
+        onForegroundRefresh: () {
+          warmSupport();
+          SubscriptionTriggers.onResume(container);
+        },
         // 各平台回前台检查更新，独立于账号刷新和移动端 Timer，成功后 24h 节流。
         onForegroundUpdateCheck: () {
           // ignore: discarded_futures
           XbUpdateService.autoCheckThrottled(container);
         },
       )..attach();
+      warmSupport();
 
       // R4.6 step2a：注入 race controller（订阅服务 provider 据此取 subscriptionCandidates）。
       container

@@ -36,9 +36,28 @@ def flutter_engine(host):
 
 
 class CrispCompatibilityTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'JDK required for the Android owner fixture')
+    def test_android_owner_isolated_across_switch_reset_and_failure(self):
+        source = ROOT/'plugins/crisp_chat/android/src/xb/java/com/alaminkarno/flutter_crisp_chat/CrispOwner.java'
+        probe = ROOT/'tool/test/fixtures/crisp_android/CrispOwnerProbe.java'
+        with tempfile.TemporaryDirectory(prefix='crisp-owner-') as tmp:
+            subprocess.run(['javac', '-encoding', 'UTF-8', '-d', tmp, str(source), str(probe)], check=True, timeout=30)
+            subprocess.run(['java', '-cp', tmp, 'com.alaminkarno.flutter_crisp_chat.CrispOwnerProbe'],
+                           check=True, timeout=30)
+
     def test_mobile_source_matches_original_archive(self):
         root=ROOT/'plugins/crisp_chat'
         expected=json.loads((root/'upstream-mobile-sha256.json').read_text(encoding="utf-8"))
+        # 3.x uses a separate Java source set. Keep the 2.x sources and iOS
+        # byte-identical and verify every fork-owned Android file separately.
+        fork=json.loads((root/'android-bridge-sha256.json').read_text(encoding='utf-8'))
+        self.assertEqual(set(fork), {
+            'android/build.gradle', 'android/src/main/AndroidManifest.xml',
+            'android/src/main/res/raw/xb_crisp_keep.xml',
+            'android/src/xb/java/com/alaminkarno/flutter_crisp_chat/CrispOwner.java',
+            'android/src/xb/java/com/alaminkarno/flutter_crisp_chat/FlutterCrispChatPlugin.java',
+        })
+        expected.update(fork)
         actual={}
         for folder in ('android','ios'):
             for p in (root/folder).rglob('*'):
@@ -46,10 +65,8 @@ class CrispCompatibilityTests(unittest.TestCase):
                 name=p.relative_to(root).as_posix()
                 data=p.read_bytes()
                 if name == 'android/build.gradle':
-                    patch=b"im.crisp:crisp-sdk:2.0.25"
-                    self.assertEqual(data.count(patch),1)
-                    # Preserve upstream provenance: only the authorized SDK pin differs.
-                    data=data.replace(patch,b"im.crisp:crisp-sdk:2.0.24")
+                    self.assertEqual(data.count(b"im.crisp:crisp-sdk:3.0.2"),1)
+                    self.assertIn(b"main.java.setSrcDirs(['src/xb/java'])", data)
                 actual[name]=hashlib.sha256(data).hexdigest()
         self.assertEqual(actual,expected)
 

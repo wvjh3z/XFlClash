@@ -18,6 +18,7 @@ import 'package:fl_clash/xboard/providers/account_refresh.dart';
 import 'package:fl_clash/xboard/providers/auth_expiry_notice_provider.dart';
 import 'package:fl_clash/xboard/providers/auth_state_provider.dart';
 import 'package:fl_clash/xboard/providers/xboard_providers.dart';
+import 'package:fl_clash/xboard/providers/windows_pressure_provider.dart';
 import 'package:fl_clash/xboard/util/app_version.dart';
 import 'package:fl_clash/xboard/widgets/xb_center_toast.dart';
 import 'package:fl_clash/xboard/widgets/xb_ui_kit.dart' show XbBrandTheme;
@@ -37,6 +38,9 @@ import 'widgets/xb_login_progress.dart';
 import 'widgets/xb_nav_rail.dart';
 
 enum _ShellTab { home, nodes, shop, mine, settings }
+
+final _visiblePressure = Provider.autoDispose<bool>((ref) =>
+    ref.watch(windowsPressureProvider) && ref.watch(xbWindowVisibleProvider));
 
 /// 形态 A 导航外壳。
 class XboardAppShell extends ConsumerStatefulWidget {
@@ -76,6 +80,7 @@ class _XboardAppShellState extends ConsumerState<XboardAppShell> {
 
   /// 只消费有效会话过期通知；普通登出、登录失败或网络错误不会触发此导航。
   int _lastAuthExpiryNotice = 0;
+  Stopwatch? _pressureNotice;
 
   @override
   void initState() {
@@ -172,6 +177,15 @@ class _XboardAppShellState extends ConsumerState<XboardAppShell> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(_visiblePressure, (_, low) {
+      final previous = _pressureNotice;
+      if (!low || (previous != null && previous.elapsed < const Duration(minutes: 30))) {
+        return;
+      }
+      _pressureNotice = Stopwatch()..start();
+      XbCenterToast.show(context, 'Windows 可用虚拟内存不足，请保存工作并关闭不需要的程序。',
+          duration: const Duration(seconds: 6));
+    });
     if ((_tab == _ShellTab.home || _tab == _ShellTab.mine) &&
         !_contentCanPop && ModalRoute.isCurrentOf(context) != false) {
       ref.watch(accountAutoRefreshProvider);

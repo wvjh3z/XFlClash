@@ -1,8 +1,32 @@
+import 'dart:io';
+
+import 'package:fl_clash/common/path.dart' show appPath;
 import 'package:fl_clash/core/desktop/startup_diagnostic.dart';
+
+enum CoreExecutableObservation { file, notFound, other, unavailable }
+
+enum WindowsRecoveryOutcome {
+  recovered, restartFailed, configurationFailed, authorizationRequired,
+  superseded, alreadyConnected, safeMode, observationTimeout,
+}
+
+Future<CoreExecutableObservation> observeCoreExecutable() async {
+  try {
+    final type = await FileSystemEntity.type(appPath.corePath);
+    if (type == FileSystemEntityType.file) return CoreExecutableObservation.file;
+    if (type == FileSystemEntityType.notFound) return CoreExecutableObservation.notFound;
+    return CoreExecutableObservation.other;
+  } catch (_) {
+    return CoreExecutableObservation.unavailable;
+  }
+}
 
 /// Share the existing desktop observation slot. Local startup handling must
 /// neither enable reporting nor disappear when a user turns reporting off.
 abstract final class DesktopStartupObservers {
+  // The local observer runs first. Pair only the original cold-start failure
+  // with its outcome; a second launch must never inherit the first result.
+  static final recovery = Expando<Future<WindowsRecoveryOutcome>>();
   static CoreStartupObserver? _report;
   static CoreStartupObserver? _local;
   static CoreStartupObserver? _installed;

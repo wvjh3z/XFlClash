@@ -1339,8 +1339,19 @@ class _SupportRowState extends ConsumerState<_SupportRow>
   Future<void> _openSupport(BuildContext context, WidgetRef ref) async {
     final notifier = ref.read(authStateProvider.notifier);
     final revision = notifier.sessionRevision;
+    final guest = widget.isGuest;
+    final container = ProviderScope.containerOf(context, listen: false);
     _pendingSessionRevision = null;
-    bool current() => context.mounted && notifier.sessionRevision == revision;
+    // The SDK may save a new session before the UI observes a revision change.
+    // The IP listener outlives this row, so its guard must not depend on ref.
+    bool accountCurrent() => notifier.isSessionCurrent(revision) &&
+        identical(container.read(authStateProvider.notifier), notifier);
+    bool current() => context.mounted && (guest
+        ? notifier.sessionRevision == revision &&
+            identical(ref.read(authStateProvider.notifier), notifier) &&
+            ref.read(authStateProvider) != AuthState.authenticated
+        : accountCurrent());
+    if (!current()) return;
     try {
       if (CrispSupportService.usesExternalBrowser) {
         var launched = false;
@@ -1357,7 +1368,7 @@ class _SupportRowState extends ConsumerState<_SupportRow>
         return;
       }
       XbDomainSubscription? sub;
-      if (!widget.isGuest) {
+      if (!guest) {
         try {
           final profile = ref.read(userProfileProvider);
           if (profile.hasError && !profile.isLoading) ref.invalidate(userProfileProvider);
@@ -1374,14 +1385,12 @@ class _SupportRowState extends ConsumerState<_SupportRow>
         }
       }
       if (!context.mounted || !current()) return;
-      final container = ProviderScope.containerOf(context, listen: false);
       while (context.mounted && current()) {
         final result = await CrispSupportService.openPrepared(
           ref.read(_supportDraftProvider((revision, sub))),
           isCurrent: current,
           clientIp: sub == null ? null : ref.read(supportExitIpProvider),
-          ipOwnerCurrent: () => container.read(authStateProvider) == AuthState.authenticated &&
-              identical(container.read(authStateProvider.notifier), notifier) && notifier.sessionRevision == revision,
+          ipOwnerCurrent: accountCurrent,
         );
         if (!context.mounted || !current()) return;
         if (result.opened) {

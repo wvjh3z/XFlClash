@@ -16,10 +16,8 @@
 library;
 
 import 'dart:async';
-import 'dart:io' show FileSystemEntity, FileSystemEntityType;
 import 'dart:math';
 
-import 'package:fl_clash/common/path.dart' show appPath;
 import 'package:fl_clash/core/desktop/startup_diagnostic.dart';
 import 'package:flutter/foundation.dart'
     show
@@ -38,8 +36,14 @@ import 'sdk_warning_budget.dart';
 import 'sentry_native_storage.dart';
 import 'sentry_process_tags.dart';
 import 'windows_startup_sample.dart';
+import 'windows_commit.dart';
 
-enum CoreExecutableObservation { file, notFound, other, unavailable }
+export 'desktop_startup_observers.dart' show CoreExecutableObservation;
+
+enum OfficialSiteFailureReason {
+  noWinner, invalidConfig, untrustedSelection, envelope, missingUrl, invalidUrl,
+  originMismatch, loginRoute, verifyParameter, redirectParameter, invalidEncoding,
+}
 
 /// Sentry tag key（DD-23 8 类）。
 class SentryTagKeys {
@@ -88,8 +92,8 @@ abstract interface class SentryBootstrapRuntimePolicy {
 }
 
 @visibleForTesting
-abstract interface class SentryCoreStartupRuntime {
-  Future<void> captureCoreStartup(SentryEvent event);
+abstract interface class SentryDiagnosticRuntime {
+  Future<void> captureIsolated(SentryEvent event);
 }
 
 /// Attach request data to this event only, never the global scope.
@@ -110,7 +114,7 @@ class _SdkRuntime
     implements
         SentryBootstrapRuntime,
         SentryBootstrapRuntimePolicy,
-        SentryCoreStartupRuntime {
+        SentryDiagnosticRuntime {
   const _SdkRuntime();
 
   // Native integration shutdown can swallow errors and some crash handlers
@@ -189,7 +193,7 @@ class _SdkRuntime
   }
 
   @override
-  Future<void> captureCoreStartup(SentryEvent event) async {
+  Future<void> captureIsolated(SentryEvent event) async {
     await Sentry.captureEvent(
       event,
       // A cloned, event-local scope: don't inherit console breadcrumbs,
@@ -252,6 +256,8 @@ class SentryBootstrap {
   static SentryBootstrapRuntime _runtime = const _SdkRuntime();
   static const _coreStartupBudgetKey = 'xb_sentry_core_start_budget_v1';
   static CoreStartupReportBudget _coreStartupBudget = _newCoreStartupBudget();
+  static final _officialReports = <OfficialSiteFailureReason, Duration>{};
+  static int _diagnosticGeneration = 0;
   static const _startupOp = 'app.start.windows';
   static final _startupPerformanceBudget = _newCoreStartupBudget('xb_win_start_perf_v1');
   static WindowsStartupSample? _sample;
@@ -450,6 +456,8 @@ class SentryBootstrap {
   }
 
   static Future<void> _stop() async {
+    _diagnosticGeneration++;
+    _officialReports.clear();
     _enabled = false;
     _sdkWarnings.clear();
     _sample?.cancel();
@@ -572,6 +580,49 @@ class SentryBootstrap {
       (environment == 'brand_a' || environment == 'brand_b') &&
       (platform == 'windows' || platform == 'macos');
 
+  static void recordCommitPressure(
+    CommitSample current, CommitSample? before, int seconds, int cacheBytes,
+  ) {
+    final Object runtime = _runtime;
+    if (!_enabled || runtime is! SentryDiagnosticRuntime ||
+        _tags['xb.platform'] != 'windows' ||
+        !supportsDesktopCoreStartup(_configuration?.environment, 'windows')) {
+      return;
+    }
+    _bestEffort(() => runtime.captureIsolated(SentryEvent(
+      message: SentryMessage('Windows system commit pressure'),
+      fingerprint: ['windows_commit_pressure'],
+      level: SentryLevel.warning,
+      tags: {'xb.platform': 'windows', 'xb.arch': ?_tags['xb.arch']},
+      contexts: Contexts()..['windows_commit'] = {
+        ...current.fields(),
+        'image_cache_before_mib': cacheBytes >> 20,
+        if (before != null) ...{
+          'baseline_age_s': seconds,
+          'baseline': before.fields(),
+        },
+      },
+    )));
+  }
+
+  static void recordOfficialSiteFailure(OfficialSiteFailureReason reason) {
+    final Object runtime = _runtime;
+    if (!_enabled || runtime is! SentryDiagnosticRuntime || reason == OfficialSiteFailureReason.noWinner) return;
+    final now = _clock.elapsed;
+    if (now < (_officialReports[reason] ?? Duration.zero)) return;
+    _officialReports[reason] = now + const Duration(minutes: 10);
+    _bestEffort(() => runtime.captureIsolated(SentryEvent(
+      message: SentryMessage('Official site validation rejected'),
+      level: SentryLevel.warning,
+      fingerprint: ['official_site_validation', reason.name],
+      tags: {
+        'official.reason': reason.name,
+        'xb.platform': ?_tags['xb.platform'],
+        'xb.arch': ?_tags['xb.arch'],
+      },
+    )));
+  }
+
   static void _recordDesktopCoreStartup(CoreStartupDiagnostic diagnostic) {
     final Object runtime = _runtime;
     final configuration = _configuration;
@@ -581,38 +632,38 @@ class SentryBootstrap {
           _tags['xb.platform'],
         ) ||
         DesktopStartupObservers.report != _recordDesktopCoreStartup ||
-        runtime is! SentryCoreStartupRuntime) {
+        runtime is! SentryDiagnosticRuntime) {
       return;
     }
     final reason = diagnostic.reason;
+    final generation = _diagnosticGeneration;
+    final recovery = DesktopStartupObservers.recovery[diagnostic];
     _bestEffort(() async {
       if (!await _coreStartupBudget.reserve(reason.name) ||
-          !_enabled ||
+          !_enabled || generation != _diagnosticGeneration ||
           !identical(configuration, _configuration) ||
           DesktopStartupObservers.report != _recordDesktopCoreStartup) {
         return;
       }
-      // Observe only a failed direct Windows launch, after budget admission.
-      // This says what stat saw at report time, not why CreateProcess failed.
+      // Record only a file type, never a path or a raw launch exception.
       CoreExecutableObservation? executableType;
       if (_tags['xb.platform'] == 'windows' &&
-          diagnostic.reason == CoreStartupReason.processCreationFailed &&
-          diagnostic.osError == 2) {
-        try {
-          final type = await FileSystemEntity.type(appPath.corePath);
-          executableType = type == FileSystemEntityType.file ? CoreExecutableObservation.file
-              : type == FileSystemEntityType.notFound ? CoreExecutableObservation.notFound : CoreExecutableObservation.other;
-        } catch (_) {
-          executableType = CoreExecutableObservation.unavailable;
-        }
-        if (!_enabled || !identical(configuration, _configuration) ||
-            DesktopStartupObservers.report != _recordDesktopCoreStartup) {
-          return;
-        }
+          (reason == CoreStartupReason.helperStartFailed ||
+              (reason == CoreStartupReason.processCreationFailed && diagnostic.osError == 2))) {
+        executableType = await observeCoreExecutable();
       }
-      await runtime.captureCoreStartup(
+      final outcome = await recovery?.timeout(
+        const Duration(seconds: 30),
+        onTimeout: () => WindowsRecoveryOutcome.observationTimeout,
+      );
+      if (!_enabled || generation != _diagnosticGeneration || !identical(configuration, _configuration) ||
+          DesktopStartupObservers.report != _recordDesktopCoreStartup) {
+        return;
+      }
+      await runtime.captureIsolated(
         desktopCoreStartupEvent(
           diagnostic,
+          recovery: outcome,
           executableTypeAtReport: executableType,
           processTags: {
             'xb.platform': _tags['xb.platform']!,
@@ -636,6 +687,7 @@ class SentryBootstrap {
     CoreStartupDiagnostic diagnostic, {
     Map<String, String> processTags = const {},
     CoreExecutableObservation? executableTypeAtReport,
+    WindowsRecoveryOutcome? recovery,
   }) => SentryEvent(
     message: SentryMessage('Desktop Core startup failed'),
     level: SentryLevel.error,
@@ -646,6 +698,8 @@ class SentryBootstrap {
       'core.reason': diagnostic.reason.name,
       'core.stage': diagnostic.stage.name,
       'core.launcher': diagnostic.owner?.name ?? 'unknown',
+      'core.helper_failure': ?diagnostic.helperFailure?.name,
+      'core.recovery': ?recovery?.name,
     },
     contexts: Contexts()
       ..['desktop_core_start'] = {
@@ -863,6 +917,8 @@ class SentryBootstrap {
 
   /// 测试重置。
   static void resetForTest() {
+    _diagnosticGeneration++;
+    _officialReports.clear();
     _sdkWarnings = SdkWarningBudget(() => _clock.elapsed);
     _sample?.cancel();
     _sample = null;

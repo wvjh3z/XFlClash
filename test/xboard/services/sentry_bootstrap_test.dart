@@ -5,6 +5,9 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:fl_clash/core/desktop/startup_diagnostic.dart';
+import 'package:fl_clash/core/desktop/helper_client.dart' show HelperException;
+import 'package:fl_clash/xboard/services/desktop_startup_observers.dart' show DesktopStartupObservers, WindowsRecoveryOutcome;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fl_clash/xboard/models/update_source_failures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/foundation.dart';
@@ -12,8 +15,28 @@ import 'package:sentry_flutter/sentry_flutter.dart';
 import 'package:fl_clash/xboard/services/sentry_bootstrap.dart';
 import 'package:fl_clash/xboard/services/sdk_warning_budget.dart';
 import 'package:fl_clash/xboard/services/sentry_process_tags.dart';
+import 'package:fl_clash/xboard/services/windows_commit.dart';
 
 void main() {
+  test('Helper diagnostics expose only bounded categories and recovery results', () {
+    for (final code in ['transportError', 'invalidResponse', 'coreStopFailed', 'private-path?token=secret']) {
+      final attempt = CoreStartupAttempt()..stage = CoreStartupStage.startProcess;
+      final diagnostic = attempt.failure(HelperException(code: code, message: 'secret', details: 'private-path'));
+      final event = SentryBootstrap.desktopCoreStartupEvent(diagnostic);
+      expect(event.tags?['core.helper_failure'], code.contains('secret') ? 'other' : code);
+      expect(event.tags?['core.recovery'], isNull);
+      expect(jsonEncode(event.toJson()), isNot(contains('secret')));
+      expect(jsonEncode(event.toJson()), isNot(contains('private-path')));
+    }
+    final event = SentryBootstrap.desktopCoreStartupEvent(
+      const CoreStartupDiagnostic(stage: CoreStartupStage.handshake, reason: CoreStartupReason.handshakeTimeout,
+          elapsedMs: 10000, leaseAcquired: true),
+      recovery: WindowsRecoveryOutcome.recovered,
+    );
+    expect(event.tags?['core.recovery'], 'recovered');
+    expect(event.tags?['core.helper_failure'], isNull);
+  });
+
   test('desktop startup diagnostics cover Windows and macOS for both brands', () {
     for (final brand in ['brand_a', 'brand_b']) {
       for (final platform in ['windows', 'macos']) {
@@ -93,6 +116,75 @@ void main() {
     SentryBootstrap.resetForTest();
     FlutterError.onError = originalHandler;
   });
+
+  test('commit pressure is isolated and gated by Windows and opt-out', () async {
+    const sample = CommitSample(limit: 4096 << 20, used: 3900 << 20,
+        physical: 4096 << 20, available: 500 << 20, systemThreads: 1200,
+        privateBytes: 232 << 20, handles: 1063);
+    void submit() => SentryBootstrap.recordCommitPressure(sample, sample, 60, 2 << 20);
+    submit();
+    expect(runtime.isolatedEvents, isEmpty);
+    runtime = _WindowsRuntime();
+    SentryBootstrap.setRuntimeForTest(runtime);
+    await SentryBootstrap.installEarly(
+      dsn: 'https://x@sentry.invalid/1', release: 'fixture', environment: 'brand_a',
+    );
+    SentryBootstrap.setTag('xb.platform', 'linux');
+    submit();
+    expect(runtime.isolatedEvents, isEmpty);
+    SentryBootstrap.setTag('xb.platform', 'windows');
+    SentryBootstrap.setTag('sensitive', 'secret');
+    submit();
+    await Future<void>.delayed(Duration.zero);
+    final event = runtime.isolatedEvents.single;
+    expect(event.fingerprint, ['windows_commit_pressure']);
+    expect(jsonEncode(event.toJson()), isNot(contains('secret')));
+    final fields = event.contexts['windows_commit'] as Map;
+    expect(fields['app_private_mib'], 232);
+    expect(fields['baseline_age_s'], 60);
+    expect(fields['image_cache_before_mib'], 2);
+    expect(fields['baseline'], sample.fields());
+    final closing = SentryBootstrap.setUserOptOut(true);
+    submit();
+    await closing;
+    expect(runtime.isolatedEvents, hasLength(1));
+  });
+
+  for (final optOut in [false, true]) {
+    test('Windows pairs deferred recovery with the original event, optOut=$optOut', () async {
+      SharedPreferences.setMockInitialValues({});
+      runtime = _WindowsRuntime();
+      SentryBootstrap.setRuntimeForTest(runtime);
+      await SentryBootstrap.installEarly(
+        dsn: 'https://x@sentry.invalid/1', release: 'fixture', environment: 'brand_b',
+      );
+      final completion = Completer<WindowsRecoveryOutcome>();
+      final close = DesktopStartupObservers.listenLocally((event) {
+        DesktopStartupObservers.recovery[event] = completion.future;
+      });
+      addTearDown(close);
+      const event = CoreStartupDiagnostic(stage: CoreStartupStage.handshake,
+          reason: CoreStartupReason.handshakeTimeout, elapsedMs: 10000, leaseAcquired: true);
+      desktopCoreStartupObserver!(event);
+      await Future<void>.delayed(Duration.zero);
+      expect(runtime.isolatedEvents, isEmpty);
+      if (optOut) {
+        await SentryBootstrap.setUserOptOut(true);
+        await SentryBootstrap.setUserOptOut(false);
+      }
+      completion.complete(WindowsRecoveryOutcome.recovered);
+      await Future<void>.delayed(Duration.zero);
+      if (optOut) {
+        expect(runtime.isolatedEvents, isEmpty);
+      } else {
+        expect(runtime.isolatedEvents.single.tags?['core.recovery'], 'recovered');
+        desktopCoreStartupObserver!(event);
+        await Future<void>.delayed(Duration.zero);
+        expect(runtime.isolatedEvents, hasLength(1));
+      }
+      await SentryBootstrap.setUserOptOut(true);
+    });
+  }
 
   group('installEarly no-op', () {
     test('dsn null → 不启用', () async {
@@ -892,7 +984,19 @@ class CapturedException {
   final SentryLevel? level;
 }
 
-class FakeSentryRuntime implements SentryBootstrapRuntime {
+class _WindowsRuntime extends FakeSentryRuntime {
+  @override
+  Future<void> initialize(void Function(SentryFlutterOptions) configure) async {
+    await super.initialize(configure);
+    SentryBootstrap.setTag('xb.platform', 'windows');
+  }
+}
+
+class FakeSentryRuntime implements SentryBootstrapRuntime, SentryDiagnosticRuntime {
+  final isolatedEvents = <SentryEvent>[];
+  @override
+  Future<void> captureIsolated(SentryEvent event) async => isolatedEvents.add(event);
+
   int scopeWrites = 0;
   int initializations = 0;
   int closes = 0;

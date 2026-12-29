@@ -1,6 +1,14 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-  package="com.alaminkarno.flutter_crisp_chat">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
 <uses-permission android:name="android.permission.INTERNET"/>
+
+<application>
+    <activity
+        android:name="com.alaminkarno.flutter_crisp_chat.FlutterCrispChatPlugin$ChatActivity"
+        android:exported="false"
+        android:theme="@style/Theme.Crisp.SDK"
+        android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+        android:windowSoftInputMode="adjustResize"/>
+</application>
 
 </manifest>

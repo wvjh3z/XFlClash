@@ -1,7 +1,7 @@
 /// 在线客服接入（Crisp，D9 / 形态 A「帮助与客服」入口）。
 ///
 /// **平台**（spec：支持 Android + macOS + Windows + Linux，不含 iOS）：
-/// - Android：Crisp 原生 SDK（`crisp_chat` 插件透传）。
+/// - Android：Crisp 3.x 官方 WebView 组件，点击后再由 SDK 合并并持久化待提交资料。
 /// - macOS / Windows / Linux：Crisp Web Chat SDK 套 `desktop_webview_window` 嵌入窗口
 ///   （WebView 不可用时返回失败，不跳转运营后台）。
 ///
@@ -82,9 +82,31 @@ class CrispSupportService {
   static bool get isEnabled =>
       XboardConfig.current.crispWebsiteId.trim().isNotEmpty;
 
-  static CrispChatDriver _driver = Platform.isAndroid || Platform.isIOS
-      ? NativeCrispChatDriver()
-      : DesktopCrispChatDriver();
+  static CrispChatDriver _driver = Platform.isAndroid
+      ? AndroidCrispChatDriver()
+      : Platform.isIOS ? NativeCrispChatDriver() : DesktopCrispChatDriver();
+  static Expando<CrispSupportDraft> _drafts = Expando<CrispSupportDraft>();
+
+  static Future<void> preheatAndroid() async {
+    final driver = _driver;
+    if (driver is! AndroidCrispChatDriver || !isEnabled) return;
+    try {
+      await driver.preheat();
+    } catch (_) {
+      // An unavailable WebView must not block startup or disable a later tap.
+    }
+  }
+
+  static void prepareAndroidProfile(XbDomainSubscription profile) {
+    try {
+      if (_driver is AndroidCrispChatDriver && isEnabled) {
+        _drafts[profile] = _makeDraft(profile);
+      }
+    } catch (_) {
+      // Optional preparation cannot turn an otherwise valid profile into a failure.
+    }
+  }
+
   static Future<void> _queue = Future.value();
   static Future<bool>? _opening;
   static Future<CrispOpenResult>? _resultOpening;
@@ -114,6 +136,8 @@ class CrispSupportService {
           if (sent == value) return;
           if (driver is DesktopCrispChatDriver) {
             if (!await driver.setClientIpForSession(sid, value)) return;
+          } else if (driver is AndroidCrispChatDriver) {
+            await driver.setClientIpForSession(sid, value);
           } else {
             await driver.setString('client_ip', value);
           }
@@ -130,6 +154,7 @@ class CrispSupportService {
 
   @visibleForTesting
   static Future<void> setDriverForTest(CrispChatDriver driver) async {
+    _drafts = Expando<CrispSupportDraft>();
     _unbindIp();
     _generation++;
     if (!_cancel.isCompleted) _cancel.complete();
@@ -167,6 +192,13 @@ class CrispSupportService {
   }
 
   static CrispSupportDraft prepare(XbDomainSubscription? sub) {
+    if (sub != null && _driver is AndroidCrispChatDriver) {
+      return _drafts[sub] ?? _makeDraft(sub);
+    }
+    return _makeDraft(sub);
+  }
+
+  static CrispSupportDraft _makeDraft(XbDomainSubscription? sub) {
     final email = sub?.email.trim();
     return CrispSupportDraft._(
       email == null || email.isEmpty ? null : User(email: email, nickName: email.split('@').first,
@@ -225,14 +257,18 @@ class CrispSupportService {
         events = _driver.sessionLoaded.listen((_) {
           if (!readySignal.isCompleted) readySignal.complete();
         }, onError: (Object _) {});
-        await _driver.open(
-          CrispConfig(
-            websiteID: websiteId,
-            user: draft.user,
-            sessionSegment: sourcePlatform,
-            enableNotifications: false,
-          ),
+        final config = CrispConfig(
+          websiteID: websiteId,
+          user: draft.user,
+          sessionSegment: sourcePlatform,
+          enableNotifications: false,
         );
+        final activeDriver = _driver;
+        if (activeDriver is AndroidCrispChatDriver) {
+          await activeDriver.openWithFields(config, draft.fields, draft.hasAccount);
+        } else {
+          await activeDriver.open(config);
+        }
         if (!current()) return cancelled;
         failure = CrispChatFailure.sessionNotReady;
         final deadline = Stopwatch()..start();
@@ -244,9 +280,11 @@ class CrispSupportService {
           if (!current()) return cancelled;
           if (sid != null && sid.isNotEmpty) {
             failure = CrispChatFailure.sessionDataFailed;
-            for (final entry in draft.fields.entries) {
-              if (!current()) return cancelled;
-              await _driver.setString(entry.key, entry.value);
+            if (activeDriver is! AndroidCrispChatDriver) {
+              for (final entry in draft.fields.entries) {
+                if (!current()) return cancelled;
+                await activeDriver.setString(entry.key, entry.value);
+              }
             }
             if (!current()) return cancelled;
             final driver = _driver;
@@ -286,6 +324,13 @@ class CrispSupportService {
         if (!opened && generation == _generation && driver is DesktopCrispChatDriver) {
           await driver.dismissFailedOpen(cancelled: !current());
         }
+        if (!opened && generation == _generation && driver is AndroidCrispChatDriver) {
+          try {
+            await driver.dismiss();
+          } catch (_) {
+            // The engine or Activity may already have detached.
+          }
+        }
       }
     });
     _resultOpening = future;
@@ -299,6 +344,7 @@ class CrispSupportService {
 
   /// Invalidate pending work immediately; serialize native reset after in-flight writes.
   static Future<void> reset() {
+    _drafts = Expando<CrispSupportDraft>();
     _unbindIp();
     _generation++;
     if (!_cancel.isCompleted) _cancel.complete();
