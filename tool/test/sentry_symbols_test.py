@@ -387,17 +387,88 @@ class SymbolAuditTest(unittest.TestCase):
 
 
 class CliMetadataTest(unittest.TestCase):
-    def test_macos_intel_late_processing_requires_fresh_receipt_and_complete_inventory(self):
-        # A68 #254: CLI 2.58.4 returned generic processing failure at 305.637s.
-        # Run main's actual staging, architecture selection and upload loop.
+    def test_android_dual_arm_late_processing_keeps_batch_and_confirmation(self):
+        # A70/B70: one upload, six native companions and one Dart file per ABI.
+        failure = 'some symbols did not process correctly'
+        abis = ('arm64-v8a', 'armeabi-v7a')
+        for brand, seconds, arches, first, retry, inventory, success in [
+            ('brand_a', 303.214, abis, failure, True, True, True),
+            ('brand_b', 306.767, abis, failure, True, True, True),
+            ('brand_b', 300, abis, failure, True, False, False),
+            ('brand_a', 299.9, abis, failure, False, False, False),
+            ('brand_a', 305, abis[:1], failure, False, False, False),
+            ('brand_a', 305, abis + ('x86_64',), failure, False, False, False),
+            ('brand_b', 305, abis, 'HTTP 403: ' + failure, False, False, False),
+        ]:
+            with self.subTest(brand=brand, seconds=seconds, arches=arches, first=first), \
+                    tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                files, native, dart = [], [], []
+                for arch in arches:
+                    for index in range(7):
+                        path = root / f'{arch}-{index}.debug'
+                        path.write_bytes(path.name.encode())
+                        files.append(path)
+                        (dart if index == 6 else native).append({
+                            'architecture': arch,
+                            'debug_ids': [f'12345678-1234-1234-1234-{len(files):012x}-1'],
+                        })
+                now = [0.0]
+                commands = []
+                def invoke(cmd, **kwargs):
+                    if cmd[1:] == ['--version']:
+                        return subprocess.CompletedProcess(cmd, 0, 'sentry-cli 2.58.4', '')
+                    commands.append(cmd)
+                    self.assertLessEqual(kwargs['timeout'], 900 - now[0])
+                    self.assertEqual(cmd[cmd.index('--wait-for')+1], '300')
+                    self.assertIn('--no-sources', cmd)
+                    self.assertEqual({cmd[i+1] for i,v in enumerate(cmd) if v == '--id'},
+                                     {item['debug_ids'][0] for item in native + dart})
+                    self.assertEqual({p.read_bytes() for p in Path(cmd[-1]).glob('*/*')},
+                                     {p.read_bytes() for p in files})
+                    now[0] += seconds
+                    if len(commands) == 1:
+                        return subprocess.CompletedProcess(cmd, 1, '', first)
+                    return subprocess.CompletedProcess(cmd, 0, '> File processing complete:', '')
+                with mock.patch.object(symbols, 'audit_elf_native', return_value=(
+                         [p for p in files if not p.name.endswith('-6.debug')], native, [])), \
+                     mock.patch.object(symbols, 'collect_companions', return_value=(files[6::7], dart)), \
+                     mock.patch.object(symbols.shutil, 'which', return_value='fixture-cli'), \
+                     mock.patch.object(symbols.subprocess, 'run', side_effect=invoke), \
+                     mock.patch.object(symbols.time, 'monotonic', side_effect=lambda: now[0]), \
+                     mock.patch.object(symbols.time, 'sleep', side_effect=lambda d: now.__setitem__(0, now[0]+d)), \
+                     mock.patch.dict(os.environ, {'SENTRY_AUTH_TOKEN': 'fixture-only'}), \
+                     mock.patch.object(symbols, 'confirm_symbol_inventory') as confirm:
+                    if not inventory:
+                        confirm.side_effect = symbols.UploadError('symbols_unconfirmed_before_deadline', phase='confirmation')
+                    result = symbols.main(['--platform','android','--flavor',brand,
+                                           '--build-root',tmp,'--evidence',str(root/'result.json')])
+                self.assertEqual(commands, [commands[0]] * (2 if retry else 1))
+                self.assertEqual(result, 0 if success else 1)
+                if retry:
+                    confirm.assert_called_once()
+                    self.assertEqual(confirm.call_args.args[:2], (symbols.PROJECTS[brand], native + dart))
+                else:
+                    confirm.assert_not_called()
+
+    def test_desktop_late_processing_requires_fresh_receipt_and_complete_inventory(self):
+        for platform, arch in [
+            ('windows', 'x86_64'), ('windows', 'arm64'),
+            ('linux', 'x64'), ('linux', 'arm64'),
+            ('macos', 'x86_64'), ('macos', 'arm64'),
+        ]:
+            with self.subTest(platform=platform, arch=arch):
+                self._check_desktop_upload(platform, arch)
+
+    def _check_desktop_upload(self, platform, arch):
+        # Reproduce A68 #254 through the real staging and upload loop on each target.
         failed = subprocess.CompletedProcess([], 1, '', 'Error: some symbols did not process correctly')
         done = subprocess.CompletedProcess([], 0, '> Nothing to upload, all files are on the server', '')
-        for arch, elapsed, second, confirm_ok, expected in [
-            ('x86_64', 305.637, done, True, 0),
-            ('x86_64', 300, done, False, 1),
-            ('x86_64', 305.637, failed, False, 1),
-            ('x86_64', 299.9, None, False, 1),
-            ('arm64', 305.637, None, False, 1),
+        for elapsed, second, confirm_ok, expected in [
+            (305.637, done, True, 0),
+            (300, done, False, 1),
+            (305.637, failed, False, 1),
+            (299.9, None, False, 1),
         ]:
             with self.subTest(arch=arch, elapsed=elapsed, second=second, confirm_ok=confirm_ok), \
                  tempfile.TemporaryDirectory() as tmp:
@@ -405,7 +476,14 @@ class CliMetadataTest(unittest.TestCase):
                 files = [root / 'runner.dSYM', root / 'dart.symbols']
                 for path in files:
                     path.write_bytes(b'fixture')
-                native = [{'target': 'runner', 'architecture': arch, 'debug_ids': [DEBUG_ID]}]
+                if platform == 'windows':
+                    native = [{'target': 'FlClash', 'architectures': [arch], 'debug_ids': [DEBUG_ID]}]
+                    audit = 'audit_windows'
+                else:
+                    target = 'runner' if platform == 'macos' else 'FlClash'
+                    native = [{'target': target, 'architecture': arch, 'debug_ids': [DEBUG_ID]}]
+                    audit = 'audit_macos' if platform == 'macos' else 'audit_elf_native'
+                audited = (files[:1], native) if platform == 'windows' else (files[:1], native, [])
                 dart = [{'architecture': arch, 'debug_ids': [OTHER_ID]}]
                 evidence = root / 'result.json'
                 clock = [0.0]
@@ -424,7 +502,8 @@ class CliMetadataTest(unittest.TestCase):
                     clock[0] += elapsed
                     return failed if len(uploads) == 1 else second
 
-                with mock.patch.object(symbols, 'audit_macos', return_value=(files[:1], native, [])), \
+                with mock.patch.object(symbols, audit, return_value=audited), \
+                     mock.patch.object(symbols, '_windows_native_limits', return_value=[]), \
                      mock.patch.object(symbols, 'collect_companions', return_value=(files[1:], dart)), \
                      mock.patch.object(symbols.shutil, 'which', return_value='fixture-cli'), \
                      mock.patch.object(symbols.subprocess, 'run', side_effect=invoke), \
@@ -434,7 +513,7 @@ class CliMetadataTest(unittest.TestCase):
                      mock.patch.object(symbols, 'confirm_symbol_inventory') as confirm:
                     if not confirm_ok:
                         confirm.side_effect = symbols.UploadError('symbols_unconfirmed_before_deadline', phase='confirmation')
-                    result = symbols.main(['--platform', 'macos', '--flavor', 'brand_a',
+                    result = symbols.main(['--platform', platform, '--flavor', 'brand_a',
                                            '--build-root', tmp, '--evidence', str(evidence)])
                 self.assertEqual(uploads, [uploads[0]] * (2 if second else 1))
                 self.assertEqual(result, expected)
@@ -501,7 +580,7 @@ class CliMetadataTest(unittest.TestCase):
         self.assertTrue(all(0 < c.kwargs['timeout'] <= 900 for c in run.call_args_list))
         self.assertEqual([c.kwargs['timeout'] for c in run.call_args_list], [900, 888, 873])
 
-    def test_linux_long_processing_failure_requires_a_new_cli_receipt(self):
+    def test_long_processing_failure_requires_a_new_cli_receipt(self):
         failed = subprocess.CompletedProcess([], 1, '', 'some symbols did not process correctly')
         done = subprocess.CompletedProcess([], 0, '> File processing complete:', '')
         for seconds, responses, success in [(302.5, [failed, done], True),
@@ -523,6 +602,39 @@ class CliMetadataTest(unittest.TestCase):
                         symbols.run_cli('cli', args, retry_late_processing=True)
                 self.assertFalse(responses)
                 self.assertTrue(all(c.args == run.call_args.args for c in run.call_args_list))
+
+    def test_processing_retry_uses_per_call_threshold_and_shared_upload_budget(self):
+        late = 'some symbols did not process correctly'
+        for attempts, success in [
+            ([(4, 'connection reset'), (300, late), (1, '')], True),
+            ([(300, late), (4, 'HTTP 503'), (1, '')], True),
+            ([(299, 'connection reset'), (2, late)], False),
+            ([(300, late), (300, late)], False),
+            ([(899, late)], False),
+            ([(305, 'invalid debug: ' + late)], False),
+            ([(305, 'HTTP 403: ' + late)], False),
+        ]:
+            with self.subTest(attempts=attempts):
+                clock = [0]
+                pending = list(attempts)
+                args = ['debug-files', 'upload', '--wait-for', '300', '--id', DEBUG_ID, '/stage']
+
+                def invoke(cmd, **kwargs):
+                    self.assertEqual(cmd, ['cli', *args])
+                    self.assertEqual(kwargs['timeout'], 900 - clock[0])
+                    duration, error = pending.pop(0)
+                    clock[0] += duration
+                    return subprocess.CompletedProcess(cmd, int(bool(error)), '', error)
+
+                with mock.patch.object(symbols.subprocess, 'run', side_effect=invoke), \
+                     mock.patch.object(symbols.time, 'monotonic', side_effect=lambda: clock[0]), \
+                     mock.patch.object(symbols.time, 'sleep', side_effect=lambda d: clock.__setitem__(0, clock[0]+d)):
+                    if success:
+                        symbols.run_cli('cli', args, retry_late_processing=True)
+                    else:
+                        with self.assertRaises(symbols.UploadError):
+                            symbols.run_cli('cli', args, retry_late_processing=True)
+                self.assertFalse(pending)
 
     def test_upload_permanent_errors_never_retry(self):
         for error in ['HTTP status: 401', 'HTTP status: 403', 'invalid debug', 'unclassified', 'HTTP status: 429']:

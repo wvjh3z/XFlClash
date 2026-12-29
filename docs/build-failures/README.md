@@ -2,6 +2,20 @@
 
 ## 构建与验收事件复盘
 
+### v0.9.5 · A70/B70 Android 符号处理失败
+
+**后续统一修订**：以下跨平台复查描述修订前的对照。双品牌七个正式目标现共用同一恢复策略。桌面依据审计后的主程序架构集合，Android 保留双 ARM 限制。`CliMetadataTest.test_desktop_late_processing_requires_fresh_receipt_and_complete_inventory` 覆盖六个桌面目标，修前四个缺口共 12 个子场景失败，修后通过。混合错误实验覆盖网络错误在处理失败之前和之后、前次耗时不累计、连续处理失败只重试一次、剩余预算不足、权限及无效符号优先拒绝。符号专项 153 项通过、4 项条件跳过，正式共享预检 417 项通过。未执行在线上传或构建。
+
+跨平台复查：按正式 `Prepare, audit and upload matching Sentry symbols` 步骤的时间区间过滤日志，排除共享预检模拟输出。B70 Linux AMD64 确实遇到同类错误，重试一次后第 8 轮确认 14/14；上传阶段共 305.654 秒。A70 Linux AMD64 289.661 秒，A/B Linux ARM64 分别 4.686、271.477 秒，三者首次确认均 14/14。两品牌 Windows AMD64 均 16/16，ARM64 均 14/14，上传耗时 4.688–7.359 秒。macOS 未获运行器，没有本轮处理回执。
+
+以当前工作区 `main()` 上传入口模拟七个目标，替换本地审计输入、CLI 和库存响应，分别重放 305 秒通用失败、299 秒快速失败、403 混合失败、明确处理超时和 503。仅 Android 双 ARM、Linux AMD64 和 macOS Intel 在第一类故障下重试；Windows 两架构、Linux ARM64、macOS ARM64 直接失败。其余四种场景各平台表现一致：快速失败和 403 拒绝，明确处理超时进入逐项确认，503 按既有规则重试。没有修改其他平台策略。
+
+2026-12-30，客户端 `1bdc97d7`。[A70 #257](https://github.com/wvjh3z/XFlClash/actions/runs/52624980458/job/162852280771) 与 [B70 #258](https://github.com/wvjh3z/XFlClash/actions/runs/52624980491/job/162852240467) 第一次尝试的证据附件 `18189399198`、`18190647538`：均已审计 ARMv7、ARM64 各 6 个原生伴随文件和 1 个 Dart 文件，共 14 个 ID。CLI 2.58.4 首次上传分别耗时 303.214、306.767 秒后报 `symbol_processing_failed`，退出 1。旧入口仅对 Linux x64 与 macOS Intel 启用迟到回执恢复，Android 直接终止。未取得服务端内部原因，不能由耗时断定符号已处理成功。
+
+`tool/upload_sentry_symbols.py` 对本地审计后架构集合恰为 `arm` 和 `arm64` 的 Android 批次复用一次同批重试，保持 300 秒门槛、900 秒总预算、同一项目、同一 ID 及文件集和逐项确认。`tool.test.sentry_symbols_test.CliMetadataTest` 从主入口重放，修前两品牌和 300 秒边界共三个子场景失败，修后通过；快速失败、403、单架构、额外架构不启用，确认缺项仍失败。用两份真实清单配模拟服务端库存，均 14/14 放行、13/14 拒绝。符号相关 152 项通过、4 项条件跳过，`python3 -B tool/check_release_workflow.py` 416 项通过。
+
+原运行均已失败结束，四个桌面 Windows/Linux 目标成功，两种 macOS 均未获运行器。每份草稿保留 7/11，未发布。按用户要求停止跟踪，不重试。修订未在正式构建上传验证，旧运行重跑仍使用旧源码。
+
 ### v0.9.5 · 运行期诊断验证
 
 IPC 附加专项首次使用精简副本，`helper_client_test.dart` 找不到 `services/helper/src/service/peer.rs`，同时缺少 `flavors/brand_a/assets/` 目录。仅从当前提交导出已跟踪的 `services/helper` 与对应资源，未带入私有配置，transport、RPC、launcher、helper、协议共 99 项复跑通过。

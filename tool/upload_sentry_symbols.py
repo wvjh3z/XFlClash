@@ -69,10 +69,8 @@ def run_cli(cli: str, arguments: list[str], *, retry_late_processing: bool = Fal
         if not upload or not result.returncode:
             break
         failure = cli_failure(result.returncode, result.stdout, result.stderr)
-        # The staged companions and explicit ID filter are unchanged. Retry
-        # Linux x64 #194 and macOS Intel #254: generic processing failure after
-        # its wait window. Elapsed time is not proof of success. Allow one new
-        # receipt for exactly these files; the normal GET confirmation still follows.
+        # A late processing failure can be transient. Retry the same files
+        # and IDs once; elapsed time never replaces the normal GET confirmation.
         retryable = failure.category in {"transport_error", "server_error"}
         if (retry_late_processing and failure.category == "symbol_processing_failed"
                 and time.monotonic() - started >= CLI_PROCESSING_WAIT_SECONDS):
@@ -882,10 +880,13 @@ def main(argv: list[str] | None = None) -> int:
                 upload_arguments.append(str(stage))
                 upload_started = time.monotonic()
                 try:
-                    # Restrict late-processing recovery to audited single-arch
-                    # runners. A universal dependency does not identify the app.
-                    if ((args.platform == "linux" and dart_architectures == {"x64"})
-                            or (args.platform == "macos" and dart_architectures == {"x86_64"})):
+                    # Every official desktop job ships one runner architecture;
+                    # Android uploads both ARM ABIs in a single audited batch.
+                    release_batch = (dart_architectures == {"arm", "arm64"}
+                                     if args.platform == "android"
+                                     else len(dart_architectures) == 1 and
+                                     dart_architectures <= {"x64", "x86_64", "arm64"})
+                    if release_batch:
                         output = run_cli(cli, upload_arguments, retry_late_processing=True)
                     else:
                         output = run_cli(cli, upload_arguments)
