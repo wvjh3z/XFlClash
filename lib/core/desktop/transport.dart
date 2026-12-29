@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:rust_api/rust_api.dart';
+import 'package:fl_clash/xboard/services/runtime_evidence.dart';
 
 typedef IpcServerBinder = Future<IpcServer> Function(String address);
 
@@ -172,8 +173,10 @@ final class IpcCoreTransport implements DesktopCoreTransport {
   void _handleEvent(IpcEvent event) {
     switch (event.kind) {
       case IpcEventKind.connected:
+        RuntimeEvidence.windows?.connected();
         _connect(event.pid);
       case IpcEventKind.message:
+        RuntimeEvidence.windows?.received();
         _frames.add(event.payload);
       case IpcEventKind.disconnected:
         final error = event.error;
@@ -289,6 +292,7 @@ final class IpcCoreTransport implements DesktopCoreTransport {
       );
     }
     server.send(message: frame);
+    RuntimeEvidence.windows?.sent();
   }
 
   @override

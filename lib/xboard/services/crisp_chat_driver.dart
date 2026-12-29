@@ -109,6 +109,8 @@ class AndroidCrispChatDriver extends NativeCrispChatDriver {
 
   Future<void> preheat() => _channel.invokeMethod<void>('preheat');
 
+  Future<Object?> diagnosticHints() => _channel.invokeMethod<Object?>('diagnosticHints');
+
   Future<void> openWithFields(CrispConfig config, Map<String, String> fields, bool account) =>
       _channel.invokeMethod<void>('openCrispChat', {
         'websiteId': config.websiteID,

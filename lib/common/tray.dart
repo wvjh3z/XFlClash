@@ -1,5 +1,6 @@
 import 'package:fl_clash/xboard/config/xb_mode_policy.dart';
 import 'package:fl_clash/xboard/config/desktop_policy.dart';
+import 'package:fl_clash/xboard/services/runtime_evidence.dart';
 import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
@@ -124,6 +125,7 @@ class AppTray implements TrayPort {
     if (_isShutDown || !isMacOS) {
       return;
     }
+    RuntimeEvidence.mac?.title();
     await Tray.instance.setTitle(showTrayTitle ? traffic.trayTitle : '');
   }
 

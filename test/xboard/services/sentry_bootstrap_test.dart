@@ -16,6 +16,7 @@ import 'package:fl_clash/xboard/services/sentry_bootstrap.dart';
 import 'package:fl_clash/xboard/services/sdk_warning_budget.dart';
 import 'package:fl_clash/xboard/services/sentry_process_tags.dart';
 import 'package:fl_clash/xboard/services/windows_commit.dart';
+import 'package:fl_clash/xboard/services/runtime_evidence.dart';
 
 void main() {
   test('Helper diagnostics expose only bounded categories and recovery results', () {
@@ -115,6 +116,40 @@ void main() {
     }
     SentryBootstrap.resetForTest();
     FlutterError.onError = originalHandler;
+  });
+
+  test('runtime diagnostics attach only to enabled Android and stop on opt-out', () async {
+    runtime = _AndroidRuntime();
+    SentryBootstrap.setRuntimeForTest(runtime);
+    await SentryBootstrap.installEarly(
+      dsn: 'https://x@sentry.invalid/1', release: 'fixture', environment: 'brand_b',
+    );
+    final monitor = RuntimeEvidence.android!;
+    expect(RuntimeEvidence.mac, isNull);
+    expect(RuntimeEvidence.windows, isNull);
+    monitor.action(RuntimeAction.nodeSelection);
+    // ignore: deprecated_member_use
+    final captured = runtime.scope.extra['xb_runtime'];
+    expect(jsonDecode(captured as String)['action'], 'nodeSelection');
+    final closing = SentryBootstrap.setUserOptOut(true);
+    expect(RuntimeEvidence.android, isNull);
+    monitor.action(RuntimeAction.chat);
+    // ignore: deprecated_member_use
+    expect(runtime.scope.extra['xb_runtime'], captured);
+    await closing;
+  });
+
+  test('IPC loss queued before opt-out is suppressed', () async {
+    runtime = _WindowsRuntime();
+    SentryBootstrap.setRuntimeForTest(runtime);
+    await SentryBootstrap.installEarly(
+      dsn: 'https://x@sentry.invalid/1', release: 'fixture', environment: 'brand_a',
+    );
+    RuntimeEvidence.windows!..connected()..received()..lost(true);
+    await SentryBootstrap.setUserOptOut(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(runtime.isolatedEvents, isEmpty);
+    expect(RuntimeEvidence.windows, isNull);
   });
 
   test('commit pressure is isolated and gated by Windows and opt-out', () async {
@@ -982,6 +1017,14 @@ class CapturedException {
   final StackTrace? stackTrace;
   final String? message;
   final SentryLevel? level;
+}
+
+class _AndroidRuntime extends FakeSentryRuntime {
+  @override
+  Future<void> initialize(void Function(SentryFlutterOptions) configure) async {
+    await super.initialize(configure);
+    SentryBootstrap.setTag('xb.platform', 'android');
+  }
 }
 
 class _WindowsRuntime extends FakeSentryRuntime {

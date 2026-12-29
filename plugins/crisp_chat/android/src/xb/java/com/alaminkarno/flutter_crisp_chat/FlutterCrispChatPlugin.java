@@ -46,6 +46,7 @@ public final class FlutterCrispChatPlugin implements FlutterPlugin, ActivityAwar
     private static Launch active;
     private static boolean warmed;
     private static boolean warming;
+    private static boolean warmFailed;
     private Context context;
     private Activity activity;
     private MethodChannel channel;
@@ -112,6 +113,7 @@ public final class FlutterCrispChatPlugin implements FlutterPlugin, ActivityAwar
                 Crisp.INSTANCE.preheat(context, true);
                 warmed = true;
             } catch (RuntimeException | LinkageError ignored) {
+                warmFailed = true;
                 // Optional warm-up; opening still attempts normal initialization.
             }
             return false;
@@ -211,6 +213,19 @@ public final class FlutterCrispChatPlugin implements FlutterPlugin, ActivityAwar
                 case "preheat":
                     preheat();
                     break;
+                case "diagnosticHints":
+                    Map<String, Object> hints = new HashMap<>();
+                    hints.put("warm", warmed ? "ready" : warmFailed ? "failed" : "skipped");
+                    if (android.os.Build.VERSION.SDK_INT >= 26) {
+                        android.content.pm.PackageInfo provider =
+                                android.webkit.WebView.getCurrentWebViewPackage();
+                        if (provider != null && provider.versionName != null) {
+                            String major = provider.versionName.split("\\.", 2)[0];
+                            if (major.matches("[0-9]{1,3}")) hints.put("major", Integer.parseInt(major));
+                        }
+                    }
+                    result.success(hints);
+                    return;
                 case "registerCrispEventListener":
                 case "unregisterCrispEventListener":
                     break; // The view owns its callbacks.

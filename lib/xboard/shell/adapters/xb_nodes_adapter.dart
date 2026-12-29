@@ -25,6 +25,7 @@ import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/enum/enum.dart' show CoreStatus, GroupType, GroupName, Mode, RuleTarget;
 import 'package:material_ui/material_ui.dart';
 import '../../config/xb_global_policy.dart' show xbGlobalIcon;
+import '../../services/runtime_evidence.dart';
 import '../../providers/auth_state_provider.dart';
 import '../../providers/network_recovery_provider.dart';
 import '../../providers/subscription_sync_status.dart';
@@ -1105,6 +1106,7 @@ class XbNodesAdapter {
         ? (ref.read(proxyNameProvider(groupName)) == proxyName ? '' : proxyName)
         : proxyName;
     // v0.9.1 changeProxyDebounce owns the optimistic selection and rollback.
+    RuntimeEvidence.android?.action(RuntimeAction.nodeSelection);
     ref
         .read(proxiesActionProvider.notifier)
         .changeProxyDebounce(groupName, next, fastReadback: true);

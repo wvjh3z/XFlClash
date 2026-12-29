@@ -2,6 +2,12 @@
 
 ## 构建与验收事件复盘
 
+### v0.9.5 · 运行期诊断验证
+
+IPC 附加专项首次使用精简副本，`helper_client_test.dart` 找不到 `services/helper/src/service/peer.rs`，同时缺少 `flavors/brand_a/assets/` 目录。仅从当前提交导出已跟踪的 `services/helper` 与对应资源，未带入私有配置，transport、RPC、launcher、helper、协议共 99 项复跑通过。
+
+客户端 `38f93e14` 后隔离验证：Android 首轮专用缓存缺 Kotlin DSL 6.7.6，改用用户级缓存后仍缺 Flutter 3.50.4 的 `flutter_embedding_debug`。按锁定引擎提交解析依赖后 `:crisp_chat:assembleDebug :crisp_chat:assembleRelease` 成功，未编译品牌客户端。新测试冗余导入移除后分析通过。Linux 首次 Crashpad 夹具可见转储与事件附件，回环 HTTP 接收器只解析 Content-Length，遗漏 chunked 请求。补分块解码再解 gzip 后，开启同步的真实 POST 有新增快照，关闭同步仍有转储但无快照。Android 观察器的 `setContexts` 未覆盖 NDK，改用固定 JSON extra 后真实 Java 观察器转发给测试接口；真机待验。
+
 ### v0.9.5 · A70/B70 提交前发行专项
 
 精简测试副本缺少已跟踪的 `flavors/brand_a/windows_installer.yaml`，安装器元数据 2 项、系统图标注入 14 项均因同一路径失败。对照真实检出核验完整隔离副本两品牌的 `windows_installer.yaml` 字节一致，复跑安装器、品牌注入、发行上下文、守卫和动态文案 121 项通过。品牌启动 5 项、协议 44 项通过。以后运行发行专项使用包含已跟踪 `flavors/` 的完整快照，不复制真实凭据。未派发构建。

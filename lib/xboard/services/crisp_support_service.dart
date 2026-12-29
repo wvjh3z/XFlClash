@@ -41,6 +41,7 @@ import '../util/format.dart' show xbDate;
 import 'crisp_chat_driver.dart';
 import 'crisp_navigation.dart';
 import 'crisp_appimage_browser.dart';
+import 'runtime_evidence.dart';
 
 export 'crisp_chat_driver.dart' show CrispChatFailure;
 
@@ -234,6 +235,10 @@ class CrispSupportService {
       );
     }
     if (_resultOpening != null) return _resultOpening!;
+    final evidence = RuntimeEvidence.android;
+    final timing = evidence == null ? null : (Stopwatch()..start());
+    int? launchedMs;
+    evidence?.action(RuntimeAction.chat);
     _unbindIp();
     final generation = _generation;
     final cancellation = _cancel.future;
@@ -266,6 +271,7 @@ class CrispSupportService {
         final activeDriver = _driver;
         if (activeDriver is AndroidCrispChatDriver) {
           await activeDriver.openWithFields(config, draft.fields, draft.hasAccount);
+          launchedMs = timing?.elapsedMilliseconds;
         } else {
           await activeDriver.open(config);
         }
@@ -335,8 +341,20 @@ class CrispSupportService {
     });
     _resultOpening = future;
     unawaited(
-      future.then((_) {
+      future.then((result) {
         if (identical(_resultOpening, future)) _resultOpening = null;
+        final driver = _driver;
+        if (evidence != null && identical(evidence, RuntimeEvidence.android) &&
+            driver is AndroidCrispChatDriver && generation == _generation &&
+            result.failure != CrispChatFailure.cancelled &&
+            result.failure != CrispChatFailure.windowClosed) {
+          unawaited(evidence.chat(
+            elapsedMs: timing!.elapsedMilliseconds,
+            launchedMs: launchedMs,
+            failure: result.failure,
+            readHints: driver.diagnosticHints,
+          ));
+        }
       }),
     );
     return future;

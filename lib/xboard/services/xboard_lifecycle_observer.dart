@@ -16,6 +16,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/widgets.dart';
 
 import 'endpoint_race_controller.dart';
+import 'runtime_evidence.dart';
 
 class XboardLifecycleObserver with WidgetsBindingObserver {
   XboardLifecycleObserver({
@@ -60,7 +61,11 @@ class XboardLifecycleObserver with WidgetsBindingObserver {
   }
 
   @override
+  void didHaveMemoryPressure() => RuntimeEvidence.android?.memoryWarning();
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    RuntimeEvidence.android?.lifecycle(state);
     _race.setPanelForeground(state == AppLifecycleState.resumed);
     switch (state) {
       case AppLifecycleState.paused:

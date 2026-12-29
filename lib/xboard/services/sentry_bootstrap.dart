@@ -16,7 +16,9 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
+import 'dart:ui' show ImageFilter;
 
 import 'package:fl_clash/core/desktop/startup_diagnostic.dart';
 import 'package:flutter/foundation.dart'
@@ -37,6 +39,8 @@ import 'sentry_native_storage.dart';
 import 'sentry_process_tags.dart';
 import 'windows_startup_sample.dart';
 import 'windows_commit.dart';
+import 'windows_disk_evidence.dart';
+import 'runtime_evidence.dart';
 
 export 'desktop_startup_observers.dart' show CoreExecutableObservation;
 
@@ -402,6 +406,7 @@ class SentryBootstrap {
         options.sendDefaultPii = configuration.sendDefaultPii;
         options.tracesSampleRate = configuration.tracesSampleRate;
         if (_tags['xb.platform'] == 'windows') {
+          options.addEventProcessor(WindowsDiskEvidence(() => _enabled));
           options.tracesSampler = (context) =>
               context.transactionContext.operation == _startupOp ? 1.0 : 0.0;
           options.beforeSendTransaction = (transaction, _) {
@@ -435,6 +440,7 @@ class SentryBootstrap {
         await _runtime.configureScope((scope) => _tags.forEach(scope.setTag));
       }
       _enabled = !_restartRequired;
+      if (_enabled) _installRuntimeEvidence(configuration.environment);
       if (_enabled && supportsDesktopCoreStartup(
         configuration.environment,
         _tags['xb.platform'],
@@ -456,6 +462,7 @@ class SentryBootstrap {
   }
 
   static Future<void> _stop() async {
+    RuntimeEvidence.stop();
     _diagnosticGeneration++;
     _officialReports.clear();
     _enabled = false;
@@ -579,6 +586,64 @@ class SentryBootstrap {
   ) =>
       (environment == 'brand_a' || environment == 'brand_b') &&
       (platform == 'windows' || platform == 'macos');
+
+  static void _installRuntimeEvidence(String? brand) {
+    if (brand != 'brand_a' && brand != 'brand_b') return;
+    final Object runtime = _runtime;
+    if (runtime is! SentryDiagnosticRuntime) return;
+    final platform = _tags['xb.platform'];
+    final generation = _diagnosticGeneration;
+    bool current() => _enabled && _diagnosticGeneration == generation;
+    final evidence = RuntimeEvidence(
+      snapshot: (data) {
+        if (!current()) return;
+        _bestEffort(() => _runtime.configureScope((scope) {
+          if (current()) writeRuntimeSnapshot(scope, data);
+        }));
+      },
+      report: (signal, fields) {
+        if (!current()) return;
+        if (signal == RuntimeSignal.ipcLost) {
+          try {
+            final sample = WindowsCommitReader.read();
+            if (sample != null) {
+              if (sample.remaining < (128 << 20)) return;
+              fields.addAll(sample.fields());
+            }
+          } catch (_) {
+            // Keep the IPC classification even when counters are unavailable.
+          }
+        }
+        _bestEffort(() => runtime.captureIsolated(SentryEvent(
+          message: SentryMessage('Client runtime: ${signal.name}'),
+          level: signal == RuntimeSignal.chatReady ? SentryLevel.info : SentryLevel.warning,
+          fingerprint: ['xb_runtime', signal.name],
+          tags: {
+            'xb.platform': ?platform, 'xb.arch': ?_tags['xb.arch'],
+            'xb.signal': signal.name,
+          },
+          contexts: Contexts()..['xb_runtime'] = fields,
+        )));
+      },
+    );
+    switch (platform) {
+      case 'android':
+        RuntimeEvidence.android = evidence;
+        evidence.renderer(ImageFilter.isShaderFilterSupported);
+      case 'windows':
+        RuntimeEvidence.windows = evidence;
+      case 'macos':
+        RuntimeEvidence.mac = evidence..startHeartbeat();
+    }
+  }
+
+  @visibleForTesting
+  static void writeRuntimeSnapshot(Scope scope, Map<String, Object> data) {
+    // sentry-android-ndk 8.56.0 mirrors extras but not custom contexts.
+    // A single replacement also keeps timestamps out of indexed tags.
+    // ignore: deprecated_member_use
+    _bestEffort(() => scope.setExtra('xb_runtime', jsonEncode(data)));
+  }
 
   static void recordCommitPressure(
     CommitSample current, CommitSample? before, int seconds, int cacheBytes,
@@ -889,6 +954,7 @@ class SentryBootstrap {
     if (_restartRequired) return Future.error(const SentryRestartRequiredException());
     if (optedOut ||
         (preferenceChangesRequireRestart && _userOptedOut != optedOut)) {
+      RuntimeEvidence.stop();
       _enabled = false;
     }
     return _serialize(() async {
@@ -917,6 +983,7 @@ class SentryBootstrap {
 
   /// 测试重置。
   static void resetForTest() {
+    RuntimeEvidence.stop();
     _diagnosticGeneration++;
     _officialReports.clear();
     _sdkWarnings = SdkWarningBudget(() => _clock.elapsed);

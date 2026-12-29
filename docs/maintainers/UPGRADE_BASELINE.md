@@ -639,6 +639,8 @@ v0.9.2 主库 schema 21 是历史输入；v0.9.3 主库 schema 23，当前 v0.9.
 <a id="f22"></a>
 ### F22 异常分类、Sentry与符号链
 
+`38f93e14` 后运行期诊断：核对 Windows IPC 与 macOS 分发/托盘四处只读观察点，保留 `runtime_evidence_test.dart` 的授权、限频、聚合和隐私边界。Android 要验证 NDK 收到 `extra.xb_runtime`，不能以 Flutter scope 或 nativeSdkIntegration 标记代替真实崩溃验证。随 Flutter 升级复核 `ImageFilter.isShaderFilterSupported` 与 Impeller 的对应关系。客服原生桥接只在采样命中后返回预热状态与 WebView 主版本。
+
 **Windows 运行期提交压力**：两品牌外壳监听 [WindowsPressureMonitor](../../lib/xboard/providers/windows_pressure_provider.dart)，沿用 `ffi` 读取[系统与当前进程计数](../../lib/xboard/services/windows_commit.dart)。保留可见窗口提醒、图片缓存回收、自动出口 IP 延迟与恢复、手动重试和独立的 Sentry 授权检查。升级后复跑 `windows_commit_test`、`sentry_bootstrap_test`、`auth_expiry_navigation_test`、`exit_ip_lifecycle_test`，Windows AMD64/ARM64 各自实测原生计数。该保护不修改内核生命周期或 VM 线程创建逻辑。
 
 **上报策略**：两品牌四端的[设备偏好](../../lib/xboard/services/sentry_reporting_preference.dart)缺键默认开启，读取失败本次禁用；允许上报且 DSN 非空才初始化。保存偏好变更后立即停止新的品牌业务捕获，尽力关闭 SDK，须重启生效；`close` 返回不能证明原生崩溃处理器已卸载。用户 2026-10-15 决定继续使用 `sentry_flutter` 9.30.1、CLI 2.58.4，暂缓 10.x，保留原始诊断策略。升级前按[Sentry 兼容核对](https://github.com/wvjh3z/proxy-suite-docs/blob/main/runbooks/SENTRY.md#sentry-sdk-升级前的兼容核对)逐项确认采集和原生依赖。

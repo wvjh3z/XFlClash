@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/xboard/services/runtime_evidence.dart';
 
 import 'launcher.dart';
 import 'model.dart';
@@ -474,6 +475,7 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
     );
     _publish(DesktopCoreFailed(failure));
     _crashes.add(failure);
+    RuntimeEvidence.windows?.lost(code == 'transport_failed');
     _crashCleanupDue = true;
     _wake();
   }

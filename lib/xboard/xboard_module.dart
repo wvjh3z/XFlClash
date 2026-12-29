@@ -26,7 +26,9 @@ import 'package:flutter_xboard_sdk/flutter_xboard_sdk.dart'
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../providers/config.dart' show appSettingProvider;
-import '../providers/app.dart' show initProvider;
+import '../providers/app.dart' show initProvider, coreStatusProvider;
+import '../enum/enum.dart' show CoreStatus;
+import 'services/runtime_evidence.dart';
 import 'config/xboard_config.dart';
 import 'l10n/content_language.dart';
 import 'models/bootstrap_payload.dart';
@@ -117,6 +119,7 @@ class XboardModule {
 
   /// Brand network/routing observer; closed before the race controller.
   static XboardNetworkObserver? _networkObserver;
+  static ProviderSubscription<CoreStatus>? _coreEvidence;
   static ProviderSubscription<XbConfirmedRoute?>? _nodeRoute;
 
   /// R4.6 step2b-fix：authState 监听句柄（登录/冷启动跃迁 → 订阅同步，dispose 时关）。
@@ -608,6 +611,13 @@ class XboardModule {
           XbUpdateService.autoCheckThrottled(container);
         },
       )..attach();
+      if (RuntimeEvidence.android != null) {
+        _coreEvidence = container.listen(coreStatusProvider, (_, next) {
+          RuntimeEvidence.android?.core(next);
+        }, fireImmediately: true);
+        final lifecycle = WidgetsBinding.instance.lifecycleState;
+        if (lifecycle != null) RuntimeEvidence.android?.lifecycle(lifecycle);
+      }
       warmSupport();
 
       // R4.6 step2a：注入 race controller（订阅服务 provider 据此取 subscriptionCandidates）。
@@ -754,6 +764,9 @@ class XboardModule {
     _nodeRoute?.close();
     _nodeRoute = null;
     _networkObserver?.dispose();
+    _coreEvidence?.close();
+    _coreEvidence = null;
+    RuntimeEvidence.stop();
     _networkObserver = null;
     _authStateListener?.close();
     _authStateListener = null;

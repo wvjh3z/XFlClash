@@ -15,6 +15,7 @@ import 'package:fl_clash/xboard/config/xboard_config.dart';
 import 'package:fl_clash/xboard/models/xb_domain_subscription.dart';
 import 'package:fl_clash/xboard/services/crisp_support_service.dart';
 import 'package:fl_clash/xboard/services/crisp_chat_driver.dart';
+import 'package:fl_clash/xboard/services/runtime_evidence.dart';
 
 class _ResultDriver implements CrispChatDriver {
   CrispChatException? failure;
@@ -140,6 +141,27 @@ void main() {
       expect(guest['account'], isFalse);
       expect((guest['fields'] as Map).keys, ['Source']);
       expect(guest.toString(), isNot(contains('fixture@example.invalid')));
+    });
+
+    test('Android reports only timings and bounded WebView hints after readiness', () async {
+      final reports = <Map<String, Object>>[];
+      RuntimeEvidence.android = RuntimeEvidence(random: () => 0, snapshot: (_) {},
+          report: (_, fields) => reports.add(fields));
+      addTearDown(RuntimeEvidence.stop);
+      mockCrispChannel((call) {
+        if (call.method == 'getSessionIdentifier') return 'session-secret';
+        if (call.method == 'diagnosticHints') {
+          expect(call.arguments, isNull);
+          return {'warm': 'ready', 'major': 130, 'path': 'secret'};
+        }
+        return null;
+      });
+      expect((await CrispSupportService.openWithResult(sub: sub)).opened, isTrue);
+      await Future<void>.delayed(Duration.zero);
+      expect(reports.single.keys, unorderedEquals(['preheat','webview_major','launch_ms','elapsed_ms']));
+      expect(reports.single['webview_major'], 130);
+      expect(reports.toString(), isNot(contains('secret')));
+      expect(reports.toString(), isNot(contains('fixture')));
     });
 
     test('IP is written only against the ready session and is unbound at logout', () async {

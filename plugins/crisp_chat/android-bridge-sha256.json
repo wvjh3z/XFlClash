@@ -2,6 +2,6 @@
   "android/build.gradle": "92196a7ea9da46442e2c425f306042c3f128c1380dab81c2be1c29538f2d3a0a",
   "android/src/main/AndroidManifest.xml": "704d2678d20d1c581fcb49ef63e2f137ef318c86613931d5ad54a592e229c26d",
   "android/src/main/res/raw/xb_crisp_keep.xml": "fe8c8b106aa8bbd4590e13546751d37f54b0e1cfd3b748a35cc7d96f81d97e97",
-  "android/src/xb/java/com/alaminkarno/flutter_crisp_chat/FlutterCrispChatPlugin.java": "88ae59b22f68057ec12571fa77d12555416213cdc22e41690c572ad505251191",
+  "android/src/xb/java/com/alaminkarno/flutter_crisp_chat/FlutterCrispChatPlugin.java": "5c436f66a887242431bb77c3ae2643de99e496af17bd3136d4543f478407f22b",
   "android/src/xb/java/com/alaminkarno/flutter_crisp_chat/CrispOwner.java": "c303a3d12a8553da6e52bee03ca91f880dcfd17cb335499e921cc7d1f4d866e4"
 }

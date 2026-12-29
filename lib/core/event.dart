@@ -4,6 +4,7 @@ import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:flutter/foundation.dart';
+import 'package:fl_clash/xboard/services/runtime_evidence.dart';
 
 List<CoreEvent> coreEventsFromData(Object? data) {
   final items = data is List ? data : [data];
@@ -55,6 +56,8 @@ class CoreEventManager {
 
   CoreEventManager._() {
     _controller.stream.listen((event) {
+      final metrics = RuntimeEvidence.mac;
+      final start = metrics?.beginEvent(event.type == CoreEventType.dns);
       for (final CoreEventListener listener in List.of(_listeners)) {
         try {
           switch (event.type) {
@@ -118,6 +121,7 @@ class CoreEventManager {
           );
         }
       }
+      if (start != null) metrics!.endEvent(start);
     });
   }
 

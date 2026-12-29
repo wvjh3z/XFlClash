@@ -7,6 +7,7 @@ import 'package:fl_clash/providers/state.dart'
     show isStartProvider, suspendProvider;
 import '../providers/xboard_connectivity_provider.dart';
 import 'endpoint_race_controller.dart';
+import 'runtime_evidence.dart';
 
 class XboardNetworkObserver {
   XboardNetworkObserver(
@@ -19,6 +20,11 @@ class XboardNetworkObserver {
       final previous = _active;
       _active = active;
       if (previous != active) {
+        final evidence = RuntimeEvidence.android;
+        evidence?.vpn(active);
+        if (previous != null) {
+          evidence?.action(active ? RuntimeAction.vpnStart : RuntimeAction.vpnStop);
+        }
         _race.setVpnActive(active, rerace: false);
         // Initial false is already the controller default; bootstrap owns its race.
         if (previous != null || active) {
@@ -67,6 +73,9 @@ class XboardNetworkObserver {
         // The platform first reports its current interface, not a change.
         // Startup may already have account, catalog and notice reads in flight.
         final initialOnline = _physical == null && physical.isNotEmpty;
+        RuntimeEvidence.android?.network(physical.isEmpty ? ConnectivityResult.none :
+            physical.length == 1 ? physical.single : null);
+        if (_physical != null) RuntimeEvidence.android?.action(RuntimeAction.networkChange);
         _physical = key;
         if (!initialOnline) {
           _race.networkChanged(rerace: false);
